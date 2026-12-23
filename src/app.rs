@@ -34,6 +34,8 @@ pub struct App {
     books: HashMap<Symbol, (f64, f64)>,
     levels_open: bool,
     smc_open: bool,
+    colours_open: bool,
+    look_name: String,
     /// Text of the six level boxes while the window is open.
     level_text: [String; 6],
     symbols: BTreeMap<u8, Vec<String>>,
@@ -56,7 +58,7 @@ pub struct App {
     replayed: Instant,
     signals_open: bool,
     /// Theme blend and motion flag last applied to the style.
-    styled: (f32, bool),
+    styled: (f32, bool, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
     toast_text: String,
@@ -118,7 +120,7 @@ impl App {
         let path = std::env::var_os("OPENVIEW_STATE").map(PathBuf::from).unwrap_or_else(State::path);
         let state = State::load(&path);
         let light = if state.dark { 0.0 } else { 1.0 };
-        theme::apply(&cc.egui_ctx, light, state.motion);
+        theme::apply(&cc.egui_ctx, light, state.motion, &state.look);
         let ctx = cc.egui_ctx.clone();
         let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(100)));
         let saved = serde_json::to_string(&state).unwrap_or_default();
@@ -134,6 +136,8 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             smc_open: false,
+            colours_open: false,
+            look_name: String::new(),
             level_text: Default::default(),
             symbols: BTreeMap::new(),
             status: BTreeMap::new(),
@@ -153,7 +157,7 @@ impl App {
             toast: None,
             replayed: Instant::now(),
             signals_open: false,
-            styled: (-1.0, true),
+            styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
             toast_text: String::new(),
             picking_last: "",
@@ -382,6 +386,10 @@ impl App {
                     ui.separator();
                     if ui.button("Structure and zones").on_hover_text("BOS, CHoCH, FVG, order blocks, zones, pivot: switches and colours").clicked() {
                         self.smc_open = true;
+                        ui.close();
+                    }
+                    if ui.button("Colours").on_hover_text("Candles, background, lines: your own colours, saved by name").clicked() {
+                        self.colours_open = true;
                         ui.close();
                     }
                     if ui.button("Edit levels").on_hover_text("Type your own support, pivot and resistance prices").clicked() {
@@ -861,6 +869,69 @@ impl App {
         self.smc_open &= open;
     }
 
+    fn colours_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        let t = motion::presence(ctx, egui::Id::unique("colours-t"), self.colours_open);
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        let state = &mut self.state;
+        let name = &mut self.look_name;
+        dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            let tall = ui.ctx().content_rect().height() - 160.0;
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, look) in openview::look::builtin() {
+                        if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
+                            state.look = look;
+                        }
+                    }
+                });
+                if !state.looks.is_empty() {
+                    let mut gone = None;
+                    for (label, look) in &state.looks {
+                        ui.horizontal(|ui| {
+                            if ui.button(label).on_hover_text("Use your saved look").clicked() {
+                                state.look = look.clone();
+                            }
+                            if ui.small_button(icon::TRASH).on_hover_text("Delete this look").clicked() {
+                                gone = Some(label.clone());
+                            }
+                        });
+                    }
+                    if let Some(g) = gone {
+                        state.looks.remove(&g);
+                    }
+                }
+                ui.separator();
+                egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (id, label) in openview::look::SLOTS {
+                        ui.label(label);
+                        let now = pal.slot(id);
+                        let mut c = [now.r(), now.g(), now.b()];
+                        if ui.color_edit_button_srgb(&mut c).changed() {
+                            state.look.insert(id.to_string(), c);
+                        }
+                        if state.look.contains_key(id) && ui.small_button(icon::ARROW_COUNTER_CLOCKWISE).on_hover_text("Back to the theme colour").clicked() {
+                            state.look.remove(id);
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new("Zone and structure colours are under Structure and zones.").size(11.0));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(name).hint_text("Name this look").desired_width(170.0));
+                    if ui.button("Save").on_hover_text("Keep these colours under that name").clicked() && !name.trim().is_empty() {
+                        state.looks.insert(name.trim().to_string(), state.look.clone());
+                        name.clear();
+                    }
+                });
+            });
+        });
+        self.colours_open &= open;
+    }
+
     fn levels_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("levels-t"), self.levels_open);
         if t <= 0.0 {
@@ -961,6 +1032,7 @@ impl App {
                 let studies: Vec<_> = pane.studies.iter().map(|s| (&s.id, s.params.iter().map(|p| p.to_bits()).collect::<Vec<_>>())).collect();
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
+                format!("{:?}", self.state.look).hash(&mut h);
                 format!("{:?}", cx.smc).hash(&mut h);
                 h.finish()
             };
@@ -1065,11 +1137,12 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
-        if (light, self.state.motion) != self.styled {
-            theme::apply(&ctx, light, self.state.motion);
-            self.styled = (light, self.state.motion);
+        let look = format!("{:?}", self.state.look);
+        if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
+            theme::apply(&ctx, light, self.state.motion, &self.state.look);
+            self.styled = (light, self.state.motion, look);
         }
-        let pal = theme::blend(light);
+        let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
         egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
         egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
@@ -1084,6 +1157,7 @@ impl eframe::App for App {
         self.alert_window(&ctx);
         self.levels_window(&ctx);
         self.smc_window(&ctx);
+        self.colours_window(&ctx, pal);
         self.signal_window(&ctx);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
