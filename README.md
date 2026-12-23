@@ -77,7 +77,7 @@ On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (n
 
 ## 🎯 Accuracy
 
-59 indicator series are tested bar by bar against [TA-Lib](https://ta-lib.org/) (`tests/reference.py`). The others follow TradingView definitions and are checked for sane output only.
+Checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 102 indicators match a public library (TA-Lib, pandas-ta, ta, finta, tulipy, scipy), 31 match a published formula only, 8 have no public reference.
 
 ## 📁 Project layout
 
