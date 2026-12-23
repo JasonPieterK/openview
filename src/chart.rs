@@ -431,7 +431,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         for z in &o.zones {
             let color = if z.bullish { pal.up } else { pal.down };
-            let (a, b) = (x(z.start as f32), plot_right);
+            // Zones that are still open run to the price axis.
+            let (a, b) = (x(z.start as f32), if z.end + 1 >= n { plot_right } else { x(z.end as f32) });
             if z.top == z.bottom {
                 let y = scale.y(z.top);
                 clip.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(1.0, color.gamma_multiply(0.7)));

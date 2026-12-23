@@ -1,6 +1,6 @@
 """Compare every indicator, on real market data, with public libraries.
 
-    pip install numpy pandas TA-Lib pandas-ta-classic ta finta tulipy scipy backtesting
+    pip install numpy pandas TA-Lib pandas-ta-classic ta finta tulipy scipy talipp smartmoneyconcepts backtesting
     cargo build --release --example dump && python tests/compare.py
 
 Data: GOOG daily and EURUSD hourly, bundled with the `backtesting` package (not copied here).
@@ -9,11 +9,17 @@ import json, math, pathlib, subprocess, sys, tempfile, warnings
 import numpy as np, pandas as pd, talib as T, pandas_ta_classic as P, ta, tulipy as U
 from finta import TA as F
 from scipy.signal import argrelextrema
+from smartmoneyconcepts import smc
+from talipp.indicators import ZigZag
+from talipp.indicators.ZigZag import PivotType
+from talipp.indicators.FibonacciRetracement import FibonacciRetracement as Fib
+from talipp.ohlcv import OHLCV
 from backtesting.test import GOOG, EURUSD
 
 warnings.filterwarnings("ignore")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKIP = 400  # warm-up bars: seeding differs between libraries and must have died out
+TOLERANCE = 1e-8  # relative; rounding noise only
 
 
 def dump(df):
@@ -99,6 +105,14 @@ def refs(df):
     add("vwap", "pandas-ta", lambda: P.vwap(dt.high, dt.low, dt.close, dt.volume, anchor="D"))
     add("vwap_week", "pandas-ta", lambda: P.vwap(dt.high, dt.low, dt.close, dt.volume, anchor="W"))
     add("vwap_bands", "pandas-ta", lambda: P.vwap(dt.high, dt.low, dt.close, dt.volume, anchor="D"), 1)
+    def vwap_band(sign):
+        day, tp = df.index.to_period("D"), ((df.High + df.Low + df.Close) / 3)
+        total = lambda x: x.groupby(day).cumsum()
+        mean = total(tp * df.Volume) / total(df.Volume)
+        var = total(tp * tp * df.Volume) / total(df.Volume) - mean ** 2
+        return mean + sign * 2 * np.sqrt(var.clip(lower=0))
+    add("vwap_bands", "TradingView rule", lambda: vwap_band(1), 0)
+    add("vwap_bands", "TradingView rule", lambda: vwap_band(-1), 2)
     st = lambda: P.supertrend(H, L, C, length=10, multiplier=3.0)
     add("supertrend", "pandas-ta", lambda: col(st(), "SUPERTl"), 0)
     add("supertrend", "pandas-ta", lambda: col(st(), "SUPERTs"), 1)
@@ -322,33 +336,168 @@ def refs(df):
 
     def fractal(series, sign):
         s = series * sign
-        hit = (s > s.shift(1)) & (s > s.shift(2)) & (s >= s.shift(-1)) & (s >= s.shift(-2))
+        hit = (s > s.shift(1)) & (s > s.shift(2)) & (s > s.shift(-1)) & (s > s.shift(-2))
         return series.where(hit)
-    for i, (series, cmp) in enumerate([(H, np.greater), (L, np.less)]):
-        add("swings", "scipy", lambda: series.where(series.index.isin(argrelextrema(series.values, cmp, order=5)[0])), i)
+    for i in (0, 1):
+        add("swings", "TA-Lib", lambda: pivot_marks(h, l, i, 5), i)
     add("fractals", "Williams rule", lambda: fractal(H, 1), 0)
     for i, (series, cmp) in enumerate([(H, np.greater), (L, np.less)]):
         add("swings", "scipy", lambda: series.where(series.index.isin(argrelextrema(series.values, cmp, order=5)[0])), i)
     add("fractals", "Williams rule", lambda: fractal(L, -1), 1)
+    add_talib(add, o, h, l, c, v, C)
     return R
+
+
+def zigzag_talipp(h, l):
+    bars = [OHLCV(a, a, b, b, 0, time=None) for a, b in zip(h, l)]
+    index = {id(bar): i for i, bar in enumerate(bars)}
+    pivots = ZigZag(0.01, 0, input_values=bars).output_values
+    out = np.full(len(h), np.nan)
+    pts = [(index[id(p.ohlcv)], p.ohlcv.high if p.type == PivotType.HIGH else p.ohlcv.low) for p in pivots]
+    for (a, pa), (b, pb) in zip(pts, pts[1:]):
+        out[a:b + 1] = np.linspace(pa, pb, b - a + 1)
+    return out
+
+
+def vervoort(h, l, c):
+    """Sylvain Vervoort's ATR trailing stop, as in the published "UT Bot" Pine script."""
+    atr, out, stop = T.ATR(h, l, c, 14), np.full(len(c), np.nan), 0.0
+    for i in range(1, len(c)):
+        if not np.isfinite(atr[i]):
+            continue
+        loss = 3 * atr[i]
+        if c[i] > stop and c[i - 1] > stop:
+            stop = max(stop, c[i] - loss)
+        elif c[i] < stop and c[i - 1] < stop:
+            stop = min(stop, c[i] + loss)
+        else:
+            stop = c[i] - loss if c[i] > stop else c[i] + loss
+        out[i] = stop
+    return out
+
+
+def pivot_marks(h, l, side, k):
+    flags = np.nan_to_num(T.FRACTAL(h, l, k, k)[side])
+    return np.where(np.r_[flags[k:], np.zeros(k)] != 0, (h, l)[side], np.nan)
+
+
+def add_talib(add, o, h, l, c, v, C):
+    """TA-Lib 0.8 versions of studies that older libraries lack."""
+    def a(key, fn, plot=0):
+        add(key, "TA-Lib", fn, plot)
+    add("zigzag", "talipp", lambda: zigzag_talipp(h, l))
+    add("atr_trail", "Vervoort rule", lambda: vervoort(h, l, c))
+    a("alma", lambda: T.ALMA(c, 21, 6.0, 0.85))
+    a("frama", lambda: T.FRAMA(h, l, 16))
+    a("mcginley", lambda: T.MCGD(c, 14))
+    for i in (0, 1):
+        a("chandelier", lambda: T.CE(h, l, c, 22, 3.0)[i], i)
+        a("kroll", lambda: T.CKSP(h, l, c, 10, 1.0, 9)[i], i)
+        a("fisher", lambda: T.FISHER(h, l, 9)[i], i)
+        a("klinger", lambda: T.KVO(h, l, c, v, 34, 55, 13)[i], i)
+        a("fractals", lambda: pivot_marks(h, l, i, 2), i)
+        a("elder_ray", lambda: T.ERI(h, l, c, 13)[i], i)
+        a("vortex", lambda: T.VORTEX(h, l, c, 14)[i], i)
+        a("wavetrend", lambda: T.WAVETREND(h, l, c, 10, 21, 4)[i], i)
+    for i in (0, 1, 2):
+        a("keltner", lambda: T.KC(h, l, c, 20, 20, 2.0)[i], i)
+        a("donchian", lambda: T.DONCHIAN(h, l, 20)[i], i)
+        a("envelope", lambda: T.MAENV(c, 20, 2.5, 2.5, 0)[i], i)
+    a("connors", lambda: T.CRSI(c, 3, 2, 100))
+    a("cmo", lambda: T.CMOU(c, 9))
+    a("tsi", lambda: T.TSI(c, 25, 13))
+    a("dpo", lambda: T.DPO(c, 21))
+    a("eom", lambda: T.EMV(h, l, v, 14, 10000.0))
+    a("imi", lambda: T.IMI(o, c, 14))
+    a("rvol", lambda: T.RVOL(v, 20))
+    a("percentrank", lambda: T.PERCENTRANK(c, 100))
+    a("pvi", lambda: T.PVI(c, v))
+    a("nvi", lambda: T.NVI(c, v))
+    a("rvi", lambda: T.RVI(c, 14, 10))
+    a("er", lambda: T.ER(c, 10))
+    a("force", lambda: T.EFI(c, v, 13))
+    a("psy", lambda: T.PSY(c, 12))
+    on = lambda: np.where(T.SQZMOM(h, l, c, 20, 2.0, 20, 2.0, 1.5, 1.0)[1] >= 2, 0.0, np.nan)
+    add("squeeze", "TA-Lib", on, 1)
+    a("chop", lambda: T.CHOP(h, l, c, 14))
+    a("coppock", lambda: T.COPPOCK(c, 10, 11, 14))
+
+
+def zone_refs(df, ours):
+    """Studies that draw boxes and levels: {id: (library, expected set, our set)}."""
+    d = df.reset_index(drop=True).rename(columns=str.lower)
+    n = len(d)
+    h, l = d.high.values, d.low.values
+    num = lambda x: round(float(x), 9)
+    # Ours: (start, top, bottom, bullish) plus (end, label) for breaks.
+    mine = {i: {(z[0], num(z[2]), num(z[3]), z[4]) for z in ours[i]["zones"]} for i in ("fvg", "orderblocks", "sr", "autofib")}
+    mine["bos"] = {(z[0], z[1], num(z[2]), z[4], z[5]) for z in ours["bos"]["zones"]}
+    want = {}
+
+    f = smc.fvg(d)
+    want["fvg"] = ("smartmoneyconcepts", {(i, num(f.Top[i]), num(f.Bottom[i]), bool(f.FVG[i] == 1)) for i in f.index[f.FVG.notna() & (f.MitigatedIndex == 0)]})
+
+    # smartmoneyconcepts keeps prices as float32: give it data that float32 holds exactly enough.
+    sw = smc.swing_highs_lows(d, swing_length=5)
+    ob = smc.ob(d, sw)
+    live = ob.index[ob.OB.notna() & (ob.MitigatedIndex == 0)]
+    top = lambda i: max(ob.Top[i], ob.Bottom[i])
+    bottom = lambda i: min(ob.Top[i], ob.Bottom[i])
+    want["orderblocks"] = ("smartmoneyconcepts", {(i, num(top(i)), num(bottom(i)), bool(ob.OB[i] == 1)) for i in live})
+
+    b = smc.bos_choch(d, sw)
+    rows = set()
+    for i in b.index[b.BOS.notna() | b.CHOCH.notna()]:
+        choch = not math.isnan(b.CHOCH[i])
+        # It keeps the level as float32, so a close exactly on the level can count as a break.
+        level, up = round(float(b.Level[i]), 6), (b.CHOCH[i] if choch else b.BOS[i]) == 1
+        broke = next(j for j in range(i + 2, n) if (d.close[j] > level if up else d.close[j] < level))
+        rows.add((i, broke, num(b.Level[i]), bool((b.CHOCH[i] if choch else b.BOS[i]) == 1), "CHoCH" if choch else "BOS"))
+    want["bos"] = ("smartmoneyconcepts", rows)
+
+    fh, fl = T.FRACTAL(h, l, 10, 10)  # flags sit on the confirming bar
+    highs = np.flatnonzero(np.nan_to_num(fh)) - 10
+    lows = np.flatnonzero(np.nan_to_num(fl)) - 10
+    want["sr"] = ("TA-Lib", {(int(i), num(h[i]), num(h[i]), False) for i in highs} | {(int(i), num(l[i]), num(l[i]), True) for i in lows})
+
+    hh, ll = T.MAX(h, 150)[-1], T.MIN(l, 150)[-1]
+    hi = n - 150 + int(np.argmax(h[-150:]))
+    lo = n - 150 + int(np.argmin(l[-150:]))
+    up = lo < hi
+    a, z = (hh, ll) if up else (ll, hh)
+    ratios = [0.0] + [getattr(Fib, k) for k in ("R0_236", "R0_382", "R0_5", "R0_618", "R0_786", "R1")]
+    want["autofib"] = ("TA-Lib + talipp ratios", {(min(hi, lo), num(a + (z - a) * r), num(a + (z - a) * r), bool(up)) for r in ratios})
+
+    return {k: (lib, expected, mine[k]) for k, (lib, expected) in want.items()}
+
+
+def same_zones(expected, got):
+    """Equal sets, allowing the float32 rounding inside smartmoneyconcepts."""
+    a, b = sorted(expected), sorted(got)
+    return len(a) == len(b) > 0 and all(
+        all(abs(x - y) <= 1e-6 * max(1, abs(x)) if isinstance(x, float) else x == y for x, y in zip(p, q))
+        for p, q in zip(a, b)
+    )
 
 
 def compare(got, want):
     g = np.array([np.nan if x is None else x for x in got], float)[SKIP:]
     w = want[SKIP:]
     both = np.isfinite(g) & np.isfinite(w)
-    one_sided = int((np.isfinite(w) & ~np.isfinite(g)).sum())
-    if both.sum() < 50:
+    # A value on one side only is a failure too, so sparse marks cannot pass by omission.
+    one_sided = int((np.isfinite(w) != np.isfinite(g)).sum())
+    if both.sum() < min(50, max(1, int(np.isfinite(w).sum()))) or not both.any():
         return False, "no overlap"
     scale = np.maximum(np.abs(w[both]), np.std(w[both]))
     err = np.abs(g[both] - w[both]) / np.maximum(scale, 1e-12)
-    ok = err.max() <= 1e-6 and one_sided <= 0.002 * len(w)
+    ok = err.max() <= TOLERANCE and one_sided == 0
     return bool(ok), f"max {err.max():.2g}, median {np.median(err):.2g}, missing {one_sided}"
 
 
 def main():
     results = {}  # (id, plot) -> {dataset: (library or None, detail)}
     ids = []
+    unchecked = set()
     for name, df in [("GOOG daily", GOOG), ("EURUSD hourly", EURUSD)]:
         ours = dump(df)
         ids = list(ours)
@@ -357,6 +506,15 @@ def main():
             tried = [(lib, *compare(got, s)) for lib, s in candidates]
             good = [lib for lib, ok, _ in tried if ok]
             results.setdefault((ind, plot), {})[name] = (good, "; ".join(f"{lib}: {d}" for lib, ok, d in tried if not ok))
+        for ind, (lib, expected, got) in zone_refs(df, ours).items():
+            ok = same_zones(expected, got)
+            detail = "" if ok else f"{lib}: expected {len(expected)}, got {len(got)}, common {len(expected & got)}"
+            results.setdefault((ind, 0), {})[name] = ([lib] if ok else [], detail)
+        # Every drawn series needs a reference, not only the first.
+        for ind, o in ours.items():
+            for plot, p in enumerate(o["plots"]):
+                if (ind, plot) not in results and any(x is not None for x in p["v"]):
+                    unchecked.add((ind, p["name"]))
 
     matched, failed = {}, {}
     for (ind, plot), by in results.items():
@@ -369,12 +527,13 @@ def main():
     none = [i for i in ids if i not in matched and i not in bad]
     for key, why in failed.items():
         print("MISMATCH", key, why)
+    print("series without reference:", sorted(unchecked))
     print(f"{len(ids)} indicators: {len(ok)} match, {len(bad)} mismatch, {len(none)} without reference: {none}")
     report(ids, matched, results, none)
     return ids, ok, matched, failed, none
 
 
-FORMULA = {"TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
+FORMULA = {"Vervoort rule", "TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
 
 
 def report(ids, matched, results, none):
@@ -384,20 +543,30 @@ def report(ids, matched, results, none):
     lines = [
         "# Indicator accuracy", "",
         "Real data: GOOG daily (2,148 bars) and EURUSD hourly (5,000 bars). Default settings.",
-        "Pass: every bar after a 400-bar warm-up within 0.0001% of the reference, on both sets.",
+        "Pass: every drawn series matches bar for bar after a 400-bar warm-up (relative error up to 1e-8,",
+        "gaps in the same places); boxes and levels match as sets over the whole history.",
         "Reproduce: `python tests/compare.py`.", "",
         "| Result | Indicators |", "|---|---|",
         f"| Match a public library | {len(by_lib)} |",
-        f"| Match a published formula only (no library has the same definition) | {len(by_rule)} |",
-        f"| No public reference, unit tests only | {len(none)} |",
+        f"| Match a published formula (no library has the same definition) | {len(by_rule)} |",
+        f"| Not verified | {len(none)} |",
         f"| Total | {len(ids)} |", "",
-        "Where only some plots have a library (for example a signal line), the indicator counts as formula only.",
-        "Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.", "",
+        "If any one series of an indicator has only a formula, it counts as formula.", "",
+        "## The eight that had no reference before", "", "| Indicator | Reference |", "|---|---|",
+        "| `frama` | TA-Lib `FRAMA` (John Ehlers, median price) |",
+        "| `zigzag` | talipp `ZigZag` |",
+        "| `orderblocks` | smartmoneyconcepts `ob` |",
+        "| `fvg` | smartmoneyconcepts `fvg` |",
+        "| `bos` | smartmoneyconcepts `bos_choch`, with its float32 level read at full precision |",
+        "| `sr` | TA-Lib `FRACTAL` pivots |",
+        "| `autofib` | TA-Lib `MAX`/`MIN`, talipp Fibonacci ratios |",
+        "| `atr_trail` | Sylvain Vervoort's rule as in the UT Bot Pine script (no library has it) |", "",
+        "Order blocks, fair value gaps and breaks use swings that need later bars to confirm,",
+        "so old marks can change. That is how the reference defines them.", "",
         "## Per indicator", "", "| Indicator | Matches |", "|---|---|",
     ]
     lines += [f"| `{i}` | {', '.join(sorted({x for l in matched[i].values() for x in l}))} |" for i in ids if i in matched]
-    lines += ["", "## No public reference", "", ", ".join(f"`{i}`" for i in none), "",
-              "## Libraries that differ from the TradingView definition", "",
+    lines += ["", "## Libraries that differ from the matching source", "",
               "OpenView follows the matching source above where these disagree.", ""]
     lines += [f"- `{i}`: {lib}" for i, lib in differs]
     (ROOT / "docs").mkdir(exist_ok=True)
