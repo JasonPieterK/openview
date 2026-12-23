@@ -1,0 +1,85 @@
+[
+  {
+    "VarDecl": {
+      "name": "a",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "op": "GreaterEq",
+          "right": {
+            "Variable": {
+              "name": "open"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "b",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "op": "LessEq",
+          "right": {
+            "Variable": {
+              "name": "open"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "c",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "GreaterEq",
+              "right": {
+                "Literal": {
+                  "Int": 100
+                }
+              }
+            }
+          },
+          "op": "And",
+          "right": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "LessEq",
+              "right": {
+                "Literal": {
+                  "Int": 200
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+]

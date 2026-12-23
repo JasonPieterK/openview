@@ -1,0 +1,101 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Ternary": {
+          "condition": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "Greater",
+              "right": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            }
+          },
+          "then_expr": {
+            "Literal": {
+              "Int": 1
+            }
+          },
+          "else_expr": {
+            "Literal": {
+              "Int": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "result",
+      "type_annotation": null,
+      "initializer": {
+        "Ternary": {
+          "condition": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "Greater",
+              "right": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            }
+          },
+          "then_expr": {
+            "Literal": {
+              "Int": 1
+            }
+          },
+          "else_expr": {
+            "Ternary": {
+              "condition": {
+                "Binary": {
+                  "left": {
+                    "Variable": {
+                      "name": "close"
+                    }
+                  },
+                  "op": "Less",
+                  "right": {
+                    "Variable": {
+                      "name": "open"
+                    }
+                  }
+                }
+              },
+              "then_expr": {
+                "Unary": {
+                  "op": "Neg",
+                  "expr": {
+                    "Literal": {
+                      "Int": 1
+                    }
+                  }
+                }
+              },
+              "else_expr": {
+                "Literal": {
+                  "Int": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+]

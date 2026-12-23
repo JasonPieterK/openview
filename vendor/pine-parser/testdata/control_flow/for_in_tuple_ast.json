@@ -1,0 +1,106 @@
+[
+  {
+    "VarDecl": {
+      "name": "arr",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "from"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 10
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 20
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 30
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "sum",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "ForIn": {
+      "index_var": "i",
+      "item_var": "value",
+      "collection": {
+        "Variable": {
+          "name": "arr"
+        }
+      },
+      "body": [
+        {
+          "Assignment": {
+            "target": {
+              "Variable": {
+                "name": "sum"
+              }
+            },
+            "value": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "sum"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Binary": {
+                    "left": {
+                      "Variable": {
+                        "name": "i"
+                      }
+                    },
+                    "op": "Mul",
+                    "right": {
+                      "Variable": {
+                        "name": "value"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

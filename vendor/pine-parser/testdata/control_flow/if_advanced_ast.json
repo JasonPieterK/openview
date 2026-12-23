@@ -1,0 +1,231 @@
+[
+  {
+    "VarDecl": {
+      "name": "ocCount",
+      "type_annotation": null,
+      "initializer": {
+        "Unary": {
+          "op": "Neg",
+          "expr": {
+            "Literal": {
+              "Int": 1
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Index": {
+                  "expr": {
+                    "Variable": {
+                      "name": "open"
+                    }
+                  },
+                  "index": {
+                    "Literal": {
+                      "Int": 1
+                    }
+                  },
+                  "id": 1
+                }
+              },
+              "op": "Eq",
+              "right": {
+                "Variable": {
+                  "name": "close"
+                }
+              }
+            }
+          },
+          "op": "Or",
+          "right": {
+            "Binary": {
+              "left": {
+                "Index": {
+                  "expr": {
+                    "Variable": {
+                      "name": "close"
+                    }
+                  },
+                  "index": {
+                    "Literal": {
+                      "Int": 1
+                    }
+                  },
+                  "id": 2
+                }
+              },
+              "op": "Eq",
+              "right": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "Assignment": {
+            "target": {
+              "Variable": {
+                "name": "ocCount"
+              }
+            },
+            "value": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "ocCount"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Literal": {
+                    "Int": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": null
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "hCount",
+      "type_annotation": null,
+      "initializer": {
+        "Unary": {
+          "op": "Neg",
+          "expr": {
+            "Literal": {
+              "Int": 1
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "open"
+                }
+              },
+              "op": "Eq",
+              "right": {
+                "Variable": {
+                  "name": "high"
+                }
+              }
+            }
+          },
+          "op": "And",
+          "right": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "Eq",
+              "right": {
+                "Variable": {
+                  "name": "high"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "Assignment": {
+            "target": {
+              "Variable": {
+                "name": "hCount"
+              }
+            },
+            "value": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "hCount"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Literal": {
+                    "Int": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": null
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "flag",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Bool": true
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Unary": {
+          "op": "Not",
+          "expr": {
+            "Variable": {
+              "name": "flag"
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "VarDecl": {
+            "name": "x",
+            "type_annotation": null,
+            "initializer": {
+              "Literal": {
+                "Int": 100
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": null
+    }
+  }
+]

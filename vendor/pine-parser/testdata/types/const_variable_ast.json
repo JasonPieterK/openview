@@ -1,0 +1,26 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_qualifier": "Const",
+      "type_annotation": "int",
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "y",
+      "type_qualifier": "Const",
+      "type_annotation": "string",
+      "initializer": {
+        "Literal": {
+          "String": "hello"
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,58 @@
+[
+  {
+    "VarDecl": {
+      "name": "close",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "open",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 5
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "IfExpr": {
+          "condition": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "close"
+                }
+              },
+              "op": "Greater",
+              "right": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            }
+          },
+          "then_expr": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "else_if_branches": [],
+          "else_expr": null
+        }
+      }
+    }
+  }
+]

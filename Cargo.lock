@@ -2701,8 +2701,6 @@ dependencies = [
 [[package]]
 name = "pine-interpreter"
 version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15f1be74ed4ef84b30e6de870bb0f624509425b003adb3cd0b990825ef2a95d3"
 dependencies = [
  "pine-ast",
  "pine-broker",
@@ -2759,8 +2757,6 @@ dependencies = [
 [[package]]
 name = "pine-parser"
 version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3637be9b2ddd56089438b5fd231cc967854abde3730bb9de96e763a599ab502"
 dependencies = [
  "clap",
  "eyre",

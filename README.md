@@ -34,7 +34,7 @@ Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md
 
 ## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Every indicator you reach for
 
-Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Some version 6 features (user methods, method calls on a matrix, polylines) and tables are not supported, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
+Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Polylines are drawn as straight lines without fill. Tables are not drawn, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
 
 <p align="center"><img src="assets/screenshots/indicators.jpg" width="820" alt="Bollinger Bands, MACD and Stochastic"></p>
 
@@ -334,7 +334,7 @@ The site is in `site/`. cPanel Git Version Control deploys it from the `deploy-w
 
 ## <img src="assets/icons/scales.svg" width="22" height="22" alt=""> License and credits
 
-Pine Script runs on [Pinecone](https://github.com/ferranbt/pinecone) (`pine-lang`, MPL-2.0). Its built-ins are included in `vendor/pine-builtins` with two small fixes (MPL-2.0 too).
+Pine Script runs on [Pinecone](https://github.com/ferranbt/pinecone) (`pine-lang`, MPL-2.0). Its built-ins, interpreter and parser are included in `vendor/` with small fixes (MPL-2.0 too).
 
 [MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya. Published and developed by Jason.
 
