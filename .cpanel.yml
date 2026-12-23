@@ -1,0 +1,5 @@
+---
+deployment:
+  tasks:
+    - export DEPLOYPATH=$HOME/openview.360framed.com/
+    - /bin/cp -R site/. $DEPLOYPATH
