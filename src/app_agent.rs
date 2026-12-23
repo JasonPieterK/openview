@@ -364,7 +364,7 @@ impl App {
                 let at = at.filter(|v| v.len() == tool.points()).ok_or_else(|| format!("{} needs {} points [time, price]", tool.name(), tool.points()))?;
                 let text = a["text"].as_str().unwrap_or(if tool == Tool::Text { "Text" } else { "" }).chars().take(200).collect();
                 let list = self.state.drawings.entry(dkey).or_default();
-                list.push(Drawing { tool, at, text });
+                list.push(Drawing { tool, at, text, look: Default::default() });
                 Ok(format!("drawing #{} added", list.len() - 1))
             }
             "remove" => {
@@ -491,12 +491,12 @@ impl App {
                 price(r.bottom + 0.08 * span)
             );
         }
-        if let Some((_, a, b)) = v.fib.filter(|_| smc.fib.on) {
-            let levels: Vec<String> = openview::smc::RETRACEMENT.iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
+        if let Some((_, _, a, b)) = v.fib.filter(|_| smc.fib.on) {
+            let levels: Vec<String> = openview::smc::shown(&smc.fib_levels, false).iter().map(|l| format!("{}={}", l.ratio, price(b + (a - b) * l.ratio))).collect();
             out += &format!("\nfibonacci: {}", levels.join(" "));
         }
         if let Some((_, a, b, c)) = v.ext.filter(|_| smc.fib_ext.on) {
-            let levels: Vec<String> = openview::smc::EXTENSION.iter().map(|r| format!("{r}={}", price(c + (b - a) * r))).collect();
+            let levels: Vec<String> = openview::smc::shown(&smc.fib_levels, true).iter().map(|l| format!("{}={}", l.ratio, price(c + (b - a) * l.ratio))).collect();
             out += &format!("\nfibonacci extension: {}", levels.join(" "));
         }
         let set = self.state.levels.get(&drawing_key(&p.symbol)).copied().unwrap_or_default();

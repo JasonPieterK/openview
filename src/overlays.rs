@@ -141,17 +141,17 @@ fn zigzag(b: &[Bar], deviation: f64, depth: usize) -> Vec<(usize, f64, bool)> {
 }
 
 /// The last swing leg: (start bar, start price, end price).
-pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64)> {
+pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, usize, f64, f64)> {
     let legs = zigzag(b, deviation, depth);
     let n = legs.len();
-    (n >= 2).then(|| (legs[n - 2].0, legs[n - 2].1, legs[n - 1].1))
+    (n >= 2).then(|| (legs[n - 2].0, legs[n - 1].0, legs[n - 2].1, legs[n - 1].1))
 }
 
-/// The last three swing points for an extension: (bar of the third, A, B, C).
-pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64, f64)> {
+/// The last three swing points for an extension: their bars, then A, B, C.
+pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<([usize; 3], f64, f64, f64)> {
     let legs = zigzag(b, deviation, depth);
     let n = legs.len();
-    (n >= 3).then(|| (legs[n - 1].0, legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
+    (n >= 3).then(|| ([legs[n - 3].0, legs[n - 2].0, legs[n - 1].0], legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
 }
 
 pub const LEVEL_NAMES: [&str; 6] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2"];
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn swing_leg_and_range() {
         let b = path(&legs(&[100.0, 130.0, 80.0, 120.0, 95.0, 110.0], 20));
-        let (_, from, to) = swing_fib(&b, 3.0, 10).unwrap();
+        let (_, _, from, to) = swing_fib(&b, 3.0, 10).unwrap();
         assert_eq!((from, to), (120.5, 94.5));
         let r = swing_range(&b, 10).unwrap();
         assert!((r.top, r.bottom, r.bearish) == (120.5, 94.5, true));

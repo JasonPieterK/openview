@@ -10,9 +10,35 @@ pub struct Item {
     pub color: [u8; 3],
 }
 
-pub const FIB_COLORS: [[u8; 3]; 8] = [[120, 123, 134], [242, 54, 69], [255, 152, 0], [76, 175, 80], [8, 153, 129], [100, 181, 246], [149, 117, 205], [41, 98, 255]];
-pub const RETRACEMENT: [f64; 8] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618];
-pub const EXTENSION: [f64; 8] = [0.0, 0.382, 0.618, 1.0, 1.272, 1.618, 2.0, 2.618];
+/// One Fibonacci level: shared by the drawing tools and both automatic sets.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub ratio: f64,
+    pub color: [u8; 3],
+    /// Shown on a retracement.
+    pub on: bool,
+    /// Shown on an extension.
+    pub ext: bool,
+}
+
+const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
+    Level { ratio, color, on, ext }
+}
+
+/// TradingView's levels and colours.
+pub const LEVELS: [Level; 11] = [
+    level(0.0, [120, 123, 134], true, true), level(0.236, [242, 54, 69], true, false), level(0.382, [129, 199, 132], true, false),
+    level(0.5, [76, 175, 80], true, false), level(0.618, [8, 153, 129], true, true), level(0.786, [100, 181, 246], true, false),
+    level(1.0, [120, 123, 134], true, true), level(1.272, [255, 152, 0], false, true), level(1.618, [41, 98, 255], true, true),
+    level(2.618, [242, 54, 69], true, true), level(4.236, [233, 30, 99], true, true),
+];
+
+/// The levels switched on for one kind, smallest first.
+pub fn shown(levels: &[Level; 11], extension: bool) -> Vec<Level> {
+    let mut v: Vec<Level> = levels.iter().copied().filter(|l| if extension { l.ext } else { l.on }).collect();
+    v.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
+    v
+}
 
 macro_rules! items {
     ($($field:ident $color:expr, $name:literal, $help:literal;)*) => {
@@ -28,15 +54,14 @@ macro_rules! items {
             pub range_len: usize,
             pub fib_deviation: f64,
             pub fib_depth: usize,
-            /// One colour per Fibonacci level, smallest level first.
-            pub fib_colors: [[u8; 3]; 8],
+            pub fib_levels: [Level; 11],
         }
 
         impl Default for Smc {
             fn default() -> Self {
                 Smc {
                     $($field: Item { on: false, label: true, color: $color },)*
-                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_colors: FIB_COLORS,
+                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS,
                 }
             }
         }
@@ -60,8 +85,8 @@ items! {
     equilibrium [134, 137, 147], "Equilibrium", "The middle of the current range.";
     discount [38, 198, 218], "Discount zone", "The bottom of the current range: price is cheap here.";
     extremes [149, 117, 205], "Strong and weak high/low", "A weak high or low is likely to be broken. A strong one is likely to hold.";
-    fib [100, 181, 246], "Auto Fib retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
-    fib_ext [41, 98, 255], "Auto Fib extension", "Targets measured from the last three swing points: how far the next move may reach.";
+    fib [100, 181, 246], "Auto Fib Retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
+    fib_ext [41, 98, 255], "Auto Fib Extension", "Targets measured from the last three swing points: how far the next move may reach.";
     resistance [178, 40, 60], "Resistance", "Prices above, where rising price often stops.";
     pivot [240, 150, 20], "Pivot point", "The average of yesterday's high, low and close. Above it leans up, below it leans down.";
     support [20, 130, 170], "Support", "Prices below, where falling price often stops.";
@@ -85,6 +110,9 @@ impl Smc {
         }
         self.ob_show = self.ob_show.clamp(1, 50);
         self.fvg_show = self.fvg_show.clamp(1, 50);
+        if self.fib_levels.iter().any(|l| !l.ratio.is_finite()) {
+            self.fib_levels = LEVELS;
+        }
         if !(0.1..=50.0).contains(&self.fib_deviation) {
             self.fib_deviation = 3.0;
         }

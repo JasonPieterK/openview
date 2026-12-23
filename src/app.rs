@@ -116,6 +116,8 @@ mod home;
 mod settings;
 #[path = "symbols.rs"]
 mod symbols;
+#[path = "drawbar.rs"]
+mod drawbar;
 #[path = "pine_editor.rs"]
 mod pine_editor;
 #[path = "trade.rs"]
@@ -879,6 +881,8 @@ impl App {
                 ui.separator();
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 let favorites = &mut self.state.favorites;
+                let fib_on = self.state.smc.fib.on;
+                let fib_ext = &mut self.state.smc.fib_ext.on;
                 let right = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(right, 440.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right);
@@ -892,8 +896,21 @@ impl App {
                         // Typing searches everything.
                         (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
                     }).collect();
+                    let extension = "auto fib extension";
+                    if matches!(self.category, "All" | "Structure") && q.is_empty() || !q.is_empty() && extension.contains(&q) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            if ui.add(egui::Button::new("Auto Fib Extension").frame_when_inactive(false).min_size(vec2(200.0, 30.0)).right_text("")).clicked() {
+                                *fib_ext = true;
+                                self.views[self.active].dirty = true;
+                            }
+                            if *fib_ext {
+                                ui.label(RichText::new(format!("{} added", icon::CHECK)).size(11.0).color(pal.mute));
+                            }
+                        });
+                    }
                     for ind in &list {
-                        let used = studies.iter().filter(|s| s.id == ind.id).count();
+                        let used = studies.iter().filter(|s| s.id == ind.id).count() + usize::from(ind.id == "autofib" && fib_on);
                         ui.horizontal(|ui| {
                             let starred = favorites.iter().position(|f| f == ind.id);
                             let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
@@ -1223,10 +1240,18 @@ impl App {
                 row(ui, "Zone range swing size", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
                 row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                 row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
-                ui.horizontal(|ui| {
-                    ui.add_sized([190.0, 22.0], egui::Label::new("Fibonacci level colours"));
-                    for (k, c) in smc.fib_colors.iter_mut().enumerate() {
-                        ui.color_edit_button_srgb(c).on_hover_text(format!("Level {}: retracement {}, extension {}", k + 1, openview::smc::RETRACEMENT[k], openview::smc::EXTENSION[k]));
+                ui.label("Fibonacci levels").on_hover_text("Used by both automatic sets and the drawing tools");
+                egui::Grid::new("fib-levels").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for head in ["Level", "Colour", "Retracement", "Extension"] {
+                        ui.label(head);
+                    }
+                    ui.end_row();
+                    for l in smc.fib_levels.iter_mut() {
+                        ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
+                        ui.color_edit_button_srgb(&mut l.color);
+                        ui.checkbox(&mut l.on, "");
+                        ui.checkbox(&mut l.ext, "");
+                        ui.end_row();
                     }
                 });
                 if ui.button("Reset colours and sizes").clicked() {
@@ -1456,6 +1481,15 @@ impl App {
     }
 
     fn charts(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        // "Auto Fib Retracement" from the list, an old layout or an agent is the
+        // chart's own TradingView-style set, not a second indicator.
+        for (k, pane) in self.state.layout.panes.iter_mut().enumerate() {
+            if pane.studies.iter().any(|s| s.id == "autofib") {
+                pane.studies.retain(|s| s.id != "autofib");
+                self.state.smc.fib.on = true;
+                self.views[k].dirty = true;
+            }
+        }
         let full = ui.available_rect_before_wrap();
         let count = self.state.layout.count;
         let (cols, rows) = match count {
@@ -1541,7 +1575,6 @@ impl App {
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
-            let mut delete = false;
             for a in actions {
                 match a {
                     Action::Focus => {
@@ -1576,7 +1609,6 @@ impl App {
                         }
                     }
                     Action::OpenStructure => self.smc_open = true,
-                    Action::DeleteDrawing => delete = true,
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -1592,13 +1624,10 @@ impl App {
                 }
             }
             self.state.layout.panes[i] = pane;
-            if delete {
-                self.active = i;
-                self.delete_selected();
-            }
         }
         self.ghosts.keep_cells(count);
         self.ghosts.paint_cells(ui.painter());
+        self.drawing_bars(ui.ctx(), pal, full);
         // Text of the selected label drawing.
         let key = drawing_key(&self.state.layout.panes[self.active].symbol);
         if let Some(d) = self.selected.and_then(|i| self.state.drawings.get_mut(&key)?.get_mut(i)).filter(|d| d.tool == Tool::Text) {

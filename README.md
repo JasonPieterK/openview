@@ -230,7 +230,7 @@ Buy and sell marks with a stop and three targets. Off by default, closed candles
 
 ## <img src="assets/icons/pencil-line.svg" width="22" height="22" alt=""> Draw your own view
 
-21 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, price labels and measure.
+21 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, price labels and measure. A floating, movable bar holds the common tools. Click a drawing to select it: a bar gives templates, line and text colour with opacity, width, style, settings, alert, lock, delete and clone.
 
 <p align="center"><img src="assets/screenshots/draw.jpg" width="820" alt="Drawings"></p>
 

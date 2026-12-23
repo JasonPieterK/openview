@@ -50,8 +50,8 @@ pub struct View {
     pub visible: (usize, usize),
     /// Swing zones, swing Fibonacci and automatic key levels.
     pub range: Option<Range>,
-    pub fib: Option<(usize, f64, f64)>,
-    pub ext: Option<(usize, f64, f64, f64)>,
+    pub fib: Option<(usize, usize, f64, f64)>,
+    pub ext: Option<([usize; 3], f64, f64, f64)>,
     pub levels: [Option<f64>; 6],
     /// Breaks of structure, order blocks and gaps, and named swing points.
     pub breaks: Vec<Zone>,
@@ -167,7 +167,6 @@ pub enum Action {
     ToggleStudy(usize),
     HideFib(bool),
     OpenStructure,
-    DeleteDrawing,
 }
 
 /// What a MetaTrader chart can trade.
@@ -516,12 +515,17 @@ fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: im
             }
         }
         Style::Marks => {
-            let d = half.clamp(1.5, 3.5);
+            let d = half.clamp(1.0, 2.0);
             for i in from..to.min(values.len()) {
-                if values[i].is_finite() {
-                    let c = pos2(x(i), s.y(values[i]));
-                    painter.line_segment([c - vec2(d, 0.0), c + vec2(d, 0.0)], Stroke::new(1.3, color));
-                    painter.line_segment([c - vec2(0.0, d), c + vec2(0.0, d)], Stroke::new(1.3, color));
+                let v = values[i];
+                if !v.is_finite() {
+                    continue;
+                }
+                let same = |j: usize| values.get(j).is_some_and(|w| *w == v);
+                if i > 0 && same(i - 1) {
+                    painter.line_segment([pos2(x(i - 1), s.y(v)), pos2(x(i), s.y(v))], Stroke::new(1.0, color.gamma_multiply(0.7)));
+                } else if !same(i + 1) {
+                    painter.circle_filled(pos2(x(i), s.y(v)), d, color.gamma_multiply(0.8));
                 }
             }
         }
@@ -688,7 +692,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let press = ui.input(|i| i.pointer.press_origin());
     let under = |p: Pos2| {
         let at = (p.x, p.y);
-        let handle = |h: &(f32, f32)| (h.0 - at.0).hypot(h.1 - at.1) <= 10.0;
+        let handle = |h: &(f32, f32)| (h.0 - at.0).hypot(h.1 - at.1) <= 12.0;
         let selected = cx.selected.filter(|&i| view.hits.get(i).is_some_and(|d| d.0.iter().any(handle)));
         selected
             .or_else(|| view.hits.iter().rposition(|d| d.0.iter().any(handle) || draw::hit(&d.1, at)))
@@ -696,7 +700,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     };
     if resp.drag_started_by(egui::PointerButton::Primary) && !drawing_tool {
         if let Some((i, point)) = press.and_then(under).filter(|g| g.0 < cx.drawings.len()) {
-            view.grab = Some(Grab { drawing: i, point, from: cx.drawings[i].at.clone() });
+            if !cx.drawings[i].look.locked {
+                view.grab = Some(Grab { drawing: i, point, from: cx.drawings[i].at.clone() });
+            }
             *cx.selected = Some(i);
         }
     } else if !drawing_tool && view.grab.is_none() && hover.and_then(under).is_some() {
@@ -825,12 +831,19 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         extras::zones(&area, r, x(r.start as f32), |v| scale.y(v), zone_items);
     }
     let (fib, fib_in) = show_of("fib", smc.fib);
-    if let Some((start, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
-        extras::fib(&area, x(start as f32), a, |r| b + (a - b) * r, &openview::smc::RETRACEMENT, &smc.fib_colors, |v| scale.y(v), fib.label, fib_in);
+    if let Some((i, j, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
+        let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b))];
+        extras::fib(&area, &swing, |r| b + (a - b) * r, &openview::smc::shown(&smc.fib_levels, false), |v| scale.y(v), fib.label, fib_in);
     }
     let (ext, ext_in) = show_of("fib-ext", smc.fib_ext);
-    if let Some((start, a, b, c)) = view.ext.filter(|_| ext_in > 0.0) {
-        extras::fib(&area, x(start as f32), c, |r| c + (b - a) * r, &openview::smc::EXTENSION, &smc.fib_colors, |v| scale.y(v), ext.label, ext_in);
+    if let Some(([i, j, k], a, b, c)) = view.ext.filter(|_| ext_in > 0.0) {
+        let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b)), pos2(x(k as f32), scale.y(c))];
+        // Extension levels start at the third point.
+        let from = [pos2(swing[2].x, swing[2].y)];
+        extras::fib(&area, &from, |r| c + (b - a) * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), ext.label, ext_in);
+        let mut p = clip.clone();
+        p.multiply_opacity(ext_in);
+        p.extend(Shape::dashed_line(&swing, Stroke::new(1.0, pal.mute), 5.0, 4.0));
     }
     // Structure: order blocks, gaps, breaks and swing names.
     let end_x = |z: &Zone| if z.end + 1 >= n { plot_right } else { x(z.end as f32) };
@@ -1018,7 +1031,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 .chain(["TP1", "TP2", "TP3"].into_iter().zip(s.tp).map(|(l, p)| (l, p, if s.buy { buy } else { sell })))
             {
                 let y = scale.y(price_at);
-                over.extend(Shape::dashed_line(&[pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.75)), 5.0, 3.0));
+                over.line_segment([pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.6)));
                 over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}", price(price_at)), mono(10.5), color);
             }
         }
@@ -1054,7 +1067,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     for level in &cx.alerts {
         let y = scale.y(*level);
         if y > main.top() && y < main.bottom() {
-            painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0]), 6.0, 4.0));
+            painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0].gamma_multiply(0.8)));
             tag(&painter, pos2(plot_right, y), &format!("Alert {}", price(*level)), pal.series[0], pal.panel);
         }
     }
@@ -1081,7 +1094,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let color = if last.c >= last.o { pal.up } else { pal.down };
     let y = scale.y(last.c);
     if inside(last.c) {
-        painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.7)), 3.0, 3.0));
+        painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.45)));
         let mut text = price(last.c);
         if let Some(c) = cx.change {
             text += &format!("\n{c:+.2}%");
@@ -1150,7 +1163,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     actions.push(Action::Trade(crate::app::trade::Ask::Modify { ticket: p.ticket, sl, tp }));
                 }
                 let stroke = Stroke::new(if res.hovered() || dragged.is_some() { 1.8 } else { 1.0 }, color);
-                painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], stroke, 7.0, 3.0));
+                painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], stroke);
                 let text = match k {
                     0 => format!("{side} {}   {total:+.2}", p.volume),
                     _ => {
@@ -1192,7 +1205,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let s = Scale { lo: a - pad, hi: b + pad, top: r.top() + 2.0, bottom: r.bottom() - 2.0, log: false };
         let c = painter.with_clip_rect(r);
         for &level in &o.levels {
-            c.extend(Shape::dashed_line(&[pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line), 4.0, 4.0));
+            c.line_segment([pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line));
             painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
         }
         paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
@@ -1288,7 +1301,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     cx.pending.push(Anchor { t: at.t, p: scale.value(p.y) });
                 }
                 if resp.drag_stopped() && cx.pending.len() > 1 {
-                    cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text: String::new() });
+                    cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text: String::new(), look: Default::default() });
                     actions.push(Action::ToolDone);
                 }
             } else {
@@ -1303,7 +1316,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     cx.pending.push(at);
                     if cx.pending.len() >= tool.points() {
                         let text = if tool == Tool::Text { "Text".to_string() } else { String::new() };
-                        cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text });
+                        cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text, look: Default::default() });
                         *cx.selected = Some(cx.drawings.len() - 1);
                         actions.push(Action::ToolDone);
                     }
@@ -1313,64 +1326,62 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     preview.push(at);
                 }
                 if !preview.is_empty() {
-                    shapes.push((Drawing { tool, at: preview, text: String::new() }, true));
+                    shapes.push((Drawing { tool, at: preview, text: String::new(), look: Default::default() }, true));
                 }
             }
         }
         if tool == Tool::Brush && !cx.pending.is_empty() {
-            shapes.push((Drawing { tool, at: cx.pending.clone(), text: String::new() }, true));
+            shapes.push((Drawing { tool, at: cx.pending.clone(), text: String::new(), look: Default::default() }, true));
         }
     }
     let mut hit = None;
     for (i, (d, selected)) in shapes.iter().enumerate() {
         let pts: Vec<(f32, f32)> = d.at.iter().map(to_px).collect();
-        let prims = draw::primitives(d, &pts, area, |p| scale.y(p));
+        let prims = draw::primitives(d, &pts, area, &cx.smc.fib_levels, |p| scale.y(p));
         if cx.tool.is_none() && resp.clicked() && pointer.is_some_and(|p| draw::hit(&prims, (p.x, p.y))) {
             hit = Some(i);
         }
-        let width = if *selected { 2.0 } else { 1.3 };
+        let look = d.look;
+        let rgba = |c: [u8; 4]| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+        let line = look.color.map_or(pal.accent, rgba);
+        let ink = look.text.map_or(pal.ink, rgba);
+        let width = look.width.clamp(0.5, 8.0);
+        let stroke = |points: &[Pos2], color: Color32| match look.dash {
+            1 => clip.add(Shape::Vec(Shape::dashed_line(points, Stroke::new(width, color), 7.0, 5.0))),
+            2 => clip.add(Shape::Vec(Shape::dashed_line(points, Stroke::new(width, color), width.max(1.0), 3.0))),
+            _ => clip.add(Shape::line(points.to_vec(), Stroke::new(width, color))),
+        };
+        let pt = |p: &(f32, f32)| pos2(p.0, p.1);
         for s in &prims {
-            let st = Stroke::new(width, pal.accent);
             match s {
                 Prim::Line(a, b) => {
-                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], st);
+                    stroke(&[pt(a), pt(b)], line);
                 }
                 Prim::Level(a, b, k) => {
-                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], Stroke::new(width, extras::rgb(draw::FIB[*k].1)));
+                    stroke(&[pt(a), pt(b)], extras::rgb(cx.smc.fib_levels[*k].color));
                 }
                 Prim::Fill(q) => {
-                    clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), pal.accent.gamma_multiply(0.10), Stroke::NONE));
+                    clip.add(Shape::convex_polygon(q.iter().map(pt).collect(), line.gamma_multiply(0.12), Stroke::NONE));
                 }
                 Prim::Band(q, k) => {
-                    clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), extras::rgb(draw::FIB[*k].1).gamma_multiply(0.14), Stroke::NONE));
+                    clip.add(Shape::convex_polygon(q.iter().map(pt).collect(), extras::rgb(cx.smc.fib_levels[*k].color).gamma_multiply(0.14), Stroke::NONE));
                 }
                 Prim::Tag(a, t, k) => {
-                    let room = a.0 - main.left() > 90.0;
-                    let at = pos2(if room { a.0 } else { main.left() + 4.0 }, a.1);
-                    clip.text(at, if room { Align2::RIGHT_CENTER } else { Align2::LEFT_BOTTOM }, t, mono(10.5), extras::rgb(draw::FIB[*k].1));
+                    let at = pos2(a.0.max(main.left()) + 8.0, a.1 - 1.0);
+                    clip.text(at, Align2::LEFT_BOTTOM, t, mono(10.5), look.text.map_or(extras::rgb(cx.smc.fib_levels[*k].color), rgba));
                 }
                 Prim::Path(v) => {
-                    clip.add(Shape::line(v.iter().map(|p| pos2(p.0, p.1)).collect(), st));
+                    stroke(&v.iter().map(pt).collect::<Vec<_>>(), line);
                 }
                 Prim::Label(a, t) => {
                     let anchor = if a.0 > plot_right - 60.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                    clip.text(pos2(a.0, a.1 - 2.0), anchor, t, mono(11.0), pal.ink);
+                    clip.text(pos2(a.0, a.1 - 2.0), anchor, t, mono(11.0), ink);
                 }
             }
         }
         if *selected {
             for p in pts.iter().take(8) {
-                let h = Rect::from_center_size(pos2(p.0, p.1), vec2(7.0, 7.0));
-                clip.rect_filled(h, 1.0, pal.panel);
-                clip.rect_stroke(h, 1.0, Stroke::new(1.2, pal.accent), StrokeKind::Inside);
-            }
-            if i < cx.drawings.len() && cx.tool.is_none() && view.grab.is_none() {
-                if let Some(p) = pts.first() {
-                    let at = Rect::from_center_size(pos2(p.0.clamp(main.left() + 20.0, main.right() - 20.0), (p.1 - 24.0).max(main.top() + 14.0)), vec2(26.0, 22.0));
-                    if ui.put(at, egui::Button::new(icon::TRASH).fill(pal.panel2)).on_hover_text("Delete this drawing (Del)").clicked() {
-                        actions.push(Action::DeleteDrawing);
-                    }
-                }
+                clip.circle(pos2(p.0, p.1), 5.0, pal.panel, Stroke::new(1.5, pal.accent));
             }
         }
         if i < cx.drawings.len() {
@@ -1490,7 +1501,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         pos.y += 18.0;
     }
-    for (ext, on, name) in [(false, smc.fib.on, "Fib Retracement (auto)"), (true, smc.fib_ext.on, "Fib Extension (auto)")] {
+    for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
         if on {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
             if edit {

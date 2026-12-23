@@ -1,5 +1,6 @@
 //! Drawing tools: anchors in (time, price), geometry in screen pixels.
 
+use crate::smc::Level;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -84,6 +85,27 @@ pub struct Drawing {
     pub at: Vec<Anchor>,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// How one drawing is painted. Unset colours follow the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Line colour with opacity (red, green, blue, alpha; not premultiplied).
+    pub color: Option<[u8; 4]>,
+    pub text: Option<[u8; 4]>,
+    pub width: f32,
+    /// 0 solid, 1 dashed, 2 dotted.
+    pub dash: u8,
+    pub locked: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { color: None, text: None, width: 1.5, dash: 0, locked: false }
+    }
 }
 
 type P = (f32, f32);
@@ -103,23 +125,19 @@ pub enum Prim {
     Tag(P, String, usize),
 }
 
-/// TradingView's Fibonacci levels and their colours.
-pub const FIB: [(f64, [u8; 3]); 11] = [
-    (0.0, [120, 123, 134]), (0.236, [242, 54, 69]), (0.382, [255, 152, 0]), (0.5, [76, 175, 80]), (0.618, [8, 153, 129]),
-    (0.786, [100, 181, 246]), (1.0, [120, 123, 134]), (1.272, [255, 235, 59]), (1.618, [41, 98, 255]), (2.618, [242, 54, 69]), (4.236, [233, 30, 99]),
-];
-
 /// Lines, bands and captions for one set of levels between `x0` and `x1`.
-fn levels(o: &mut Vec<Prim>, ratios: &[usize], x0: f32, x1: f32, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+fn levels(o: &mut Vec<Prim>, table: &[Level; 11], extension: bool, x0: f32, x1: f32, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+    let mut order: Vec<usize> = (0..table.len()).filter(|&i| if extension { table[i].ext } else { table[i].on }).collect();
+    order.sort_by(|&a, &b| table[a].ratio.total_cmp(&table[b].ratio));
     let mut before: Option<f32> = None;
-    for &i in ratios {
-        let p = price_at(FIB[i].0);
+    for i in order {
+        let p = price_at(table[i].ratio);
         let yy = y(p);
         if let Some(b) = before {
             o.push(Prim::Band([(x0, b), (x1, b), (x1, yy), (x0, yy)], i));
         }
         o.push(Prim::Level((x0, yy), (x1, yy), i));
-        o.push(Prim::Tag((x0 - 4.0, yy), format!("{}({})", FIB[i].0, num(p)), i));
+        o.push(Prim::Tag((x0, yy), format!("{}({})", table[i].ratio, num(p)), i));
         before = Some(yy);
     }
 }
@@ -151,7 +169,7 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 }
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
-pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) -> Vec<Prim> {
+pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &[Level; 11], y: impl Fn(f64) -> f32) -> Vec<Prim> {
     use Prim::{Label, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();
@@ -208,14 +226,14 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
             o.push(Line(a, z));
             // 0 sits at the second anchor, 1 at the first, as on TradingView.
             let at = |k: f64| price(1) + (price(0) - price(1)) * k;
-            levels(&mut o, &[0, 1, 2, 3, 4, 5, 6, 8, 9, 10], a.0.min(z.0), a.0.max(z.0), at, &y);
+            levels(&mut o, table, false, a.0.min(z.0), a.0.max(z.0), at, &y);
         }
         Tool::FibExtension => {
             o.push(Line(a, z));
             if pts.len() > 2 {
                 o.push(Line(z, w));
                 let at = |k: f64| price(2) + (price(1) - price(0)) * k;
-                levels(&mut o, &[0, 4, 6, 7, 8, 9, 10], w.0, w.0 + (z.0 - a.0).abs().max(120.0), at, &y);
+                levels(&mut o, table, true, w.0, w.0 + (z.0 - a.0).abs().max(120.0), at, &y);
             }
         }
         Tool::FibFan => {
@@ -303,13 +321,24 @@ fn seg_dist(p: P, a: P, b: P) -> f32 {
 }
 
 /// Is the pointer on any stroke or label of the drawing?
+fn inside(p: P, q: &[P; 4]) -> bool {
+    let mut odd = false;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 3) % 4]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 pub fn hit(prims: &[Prim], p: P) -> bool {
     prims.iter().any(|s| match s {
         Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
         Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
         Prim::Tag(a, t, _) => p.0 <= a.0 && p.0 >= a.0 - 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 7.0,
-        Prim::Fill(_) | Prim::Band(..) => false,
+        Prim::Fill(q) | Prim::Band(q, _) => inside(p, q),
     })
 }
 
@@ -322,9 +351,9 @@ mod tests {
         for tool in Tool::ALL {
             let n = tool.points().min(4);
             let at: Vec<Anchor> = (0..n).map(|i| Anchor { t: 60 * i as i64, p: 100.0 + i as f64 }).collect();
-            let d = Drawing { tool, at, text: "note".into() };
+            let d = Drawing { tool, at, text: "note".into(), look: Default::default() };
             let pts: Vec<P> = (0..n).map(|i| (100.0 + 50.0 * i as f32, 200.0 - 20.0 * i as f32 * i as f32)).collect();
-            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), |p| (500.0 - p * 3.0) as f32);
+            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), &crate::smc::LEVELS, |p| (500.0 - p * 3.0) as f32);
             assert!(!prims.is_empty(), "{tool:?}");
             let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_) | Prim::Band(..))).unwrap() {
                 Prim::Line(a, b) | Prim::Level(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
@@ -339,8 +368,8 @@ mod tests {
 
     #[test]
     fn fib_levels_run_from_second_anchor_to_first() {
-        let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new() };
-        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), |p| (200.0 - p) as f32);
+        let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new(), look: Default::default() };
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, |p| (200.0 - p) as f32);
         let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Tag(_, s, _) = p { Some(s.as_str()) } else { None }).collect();
         assert!(labels.contains(&"0.618(138.200)"), "{labels:?}");
     }
