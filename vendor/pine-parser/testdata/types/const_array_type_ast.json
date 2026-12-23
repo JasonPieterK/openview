@@ -1,0 +1,85 @@
+[
+  {
+    "VarDecl": {
+      "name": "myArray",
+      "type_qualifier": "Const",
+      "type_annotation": "int[]",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "from"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 1
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 2
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 3
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "names",
+      "type_qualifier": "Const",
+      "type_annotation": "string[]",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "from"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "String": "Alice"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "String": "Bob"
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      }
+    }
+  }
+]

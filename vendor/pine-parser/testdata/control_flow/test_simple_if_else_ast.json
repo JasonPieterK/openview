@@ -1,0 +1,102 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "y",
+      "type_annotation": null,
+      "initializer": {
+        "Index": {
+          "expr": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "index": {
+            "Literal": {
+              "Int": 1
+            }
+          },
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "x"
+            }
+          },
+          "op": "Greater",
+          "right": {
+            "Literal": {
+              "Int": 5
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "VarDecl": {
+            "name": "y",
+            "type_annotation": null,
+            "initializer": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "x"
+                  }
+                },
+                "op": "Mul",
+                "right": {
+                  "Literal": {
+                    "Int": 2
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": [
+        {
+          "VarDecl": {
+            "name": "y",
+            "type_annotation": null,
+            "initializer": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "x"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Literal": {
+                    "Int": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

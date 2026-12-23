@@ -1,0 +1,99 @@
+[
+  {
+    "TypeDecl": {
+      "name": "pivotPoint",
+      "fields": [
+        {
+          "name": "x",
+          "type_annotation": "int",
+          "default_value": null
+        },
+        {
+          "name": "y",
+          "type_annotation": "float",
+          "default_value": null
+        }
+      ]
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "foundPoint",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "pivotPoint"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 100
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Number": 50.5
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "namedPoint",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "pivotPoint"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "args": [
+            {
+              "Named": {
+                "name": "x",
+                "value": {
+                  "Literal": {
+                    "Int": 200
+                  }
+                }
+              }
+            },
+            {
+              "Named": {
+                "name": "y",
+                "value": {
+                  "Literal": {
+                    "Number": 75.0
+                  }
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      }
+    }
+  }
+]

@@ -453,6 +453,15 @@ mod tests {
     }
 
     #[test]
+    fn version_6_methods_and_polylines() {
+        let script = "//@version=6\nindicator(\"m\", overlay=true)\nmethod twice(float x) => x * 2\nplot(close.twice())\nm = matrix.new<float>(1, 1, close)\nplot(matrix.sum(m, m).get(0, 0))\nif barstate.islast\n    pts = array.new<chart.point>()\n    pts.push(chart.point.from_index(bar_index - 5, low))\n    pts.push(chart.point.from_index(bar_index - 2, high))\n    pts.push(chart.point.from_index(bar_index, low))\n    p = polyline.new(pts)\n    polyline.delete(p)\n    polyline.new(pts)\n";
+        let (_, out) = run(script, &[], &bars(), &Vec::new()).unwrap();
+        let twice = bars()[199].c * 2.0;
+        assert_eq!((out.plots[0].values[199], out.plots[1].values[199]), (twice, twice));
+        assert_eq!(out.art.iter().filter(|a| matches!(a, Art::Line { .. })).count(), 2);
+    }
+
+    #[test]
     fn other_timeframes_libraries_and_strategies() {
         let (_, out) = run("//@version=5\nindicator(\"h\")\nplot(request.security(syminfo.tickerid, \"15\", close))\n", &[], &bars(), &Vec::new()).unwrap();
         assert!(out.plots[0].values[199].is_finite(), "higher timeframe");

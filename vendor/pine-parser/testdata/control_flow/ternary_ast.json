@@ -1,0 +1,64 @@
+[
+  {
+    "VarDecl": {
+      "name": "result",
+      "type_annotation": null,
+      "initializer": {
+        "Ternary": {
+          "condition": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "x"
+                }
+              },
+              "op": "Greater",
+              "right": {
+                "Literal": {
+                  "Int": 5
+                }
+              }
+            }
+          },
+          "then_expr": {
+            "Literal": {
+              "Int": 10
+            }
+          },
+          "else_expr": {
+            "Literal": {
+              "Int": 20
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "color",
+      "type_annotation": null,
+      "initializer": {
+        "Ternary": {
+          "condition": {
+            "Variable": {
+              "name": "isGreen"
+            }
+          },
+          "then_expr": {
+            "Variable": {
+              "name": "green"
+            }
+          },
+          "else_expr": {
+            "Variable": {
+              "name": "red"
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

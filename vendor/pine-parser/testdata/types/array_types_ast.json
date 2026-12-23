@@ -1,0 +1,92 @@
+[
+  {
+    "VarDecl": {
+      "name": "numbers",
+      "type_annotation": "int[]",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "new_int"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 0
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "prices",
+      "type_annotation": "float[]",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "new_float"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 5
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "names",
+      "type_annotation": "string[]",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "new_string"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 10
+                }
+              }
+            }
+          ],
+          "id": 3
+        }
+      }
+    }
+  }
+]

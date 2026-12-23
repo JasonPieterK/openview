@@ -1,0 +1,81 @@
+[
+  {
+    "VarDecl": {
+      "name": "sum",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      }
+    }
+  },
+  {
+    "For": {
+      "var_name": "i",
+      "from": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "to": {
+        "Literal": {
+          "Int": 5
+        }
+      },
+      "body": [
+        {
+          "For": {
+            "var_name": "j",
+            "from": {
+              "Literal": {
+                "Int": 0
+              }
+            },
+            "to": {
+              "Literal": {
+                "Int": 3
+              }
+            },
+            "body": [
+              {
+                "Assignment": {
+                  "target": {
+                    "Variable": {
+                      "name": "sum"
+                    }
+                  },
+                  "value": {
+                    "Binary": {
+                      "left": {
+                        "Variable": {
+                          "name": "sum"
+                        }
+                      },
+                      "op": "Add",
+                      "right": {
+                        "Binary": {
+                          "left": {
+                            "Variable": {
+                              "name": "i"
+                            }
+                          },
+                          "op": "Mul",
+                          "right": {
+                            "Variable": {
+                              "name": "j"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+]

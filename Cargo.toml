@@ -69,3 +69,5 @@ winresource = "0.1"
 # pine-builtins 0.2.6 (MPL-2.0) with one change: plot() returns an id for fill().
 [patch.crates-io]
 pine-builtins = { path = "vendor/pine-builtins" }
+pine-interpreter = { path = "vendor/pine-interpreter" }
+pine-parser = { path = "vendor/pine-parser" }
