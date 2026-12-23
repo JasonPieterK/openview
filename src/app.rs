@@ -35,6 +35,11 @@ pub struct App {
     levels_open: bool,
     smc_open: bool,
     colours_open: bool,
+    agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
+    agent_open: bool,
+    /// What the agent changed, and the states to go back to.
+    log: Vec<(Instant, String)>,
+    undo: Vec<State>,
     look_name: String,
     /// Text of the six level boxes while the window is open.
     level_text: [String; 6],
@@ -68,6 +73,9 @@ pub struct App {
     /// A watchlist row that is closing before it is removed.
     leaving: Option<(Symbol, Instant)>,
 }
+
+#[path = "app_agent.rs"]
+mod app_agent;
 
 fn src_id(s: Source) -> u8 {
     s as u8
@@ -137,6 +145,15 @@ impl App {
             levels_open: false,
             smc_open: false,
             colours_open: false,
+            agent: {
+                // The demo never listens unless a test asks for it.
+                let wanted = !demo || std::env::var_os("OPENVIEW_AGENT_FILE").is_some();
+                let ctx = cc.egui_ctx.clone();
+                wanted.then(|| openview::agent::serve(openview::agent::info_path(), move || ctx.request_repaint()).ok()).flatten()
+            },
+            agent_open: false,
+            log: Vec::new(),
+            undo: Vec::new(),
             look_name: String::new(),
             level_text: Default::default(),
             symbols: BTreeMap::new(),
@@ -566,6 +583,11 @@ impl App {
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(11.5)).color(pal.mute));
+                let label = if self.state.agent_control { "Agent on" } else { "Agent" };
+                let color = if self.state.agent_control { pal.accent } else { pal.mute };
+                if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(11.5).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
+                    self.agent_open = !self.agent_open;
+                }
                 ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(11.5), |ui| {
                     if self.state.alerts.is_empty() {
                         ui.label("No alerts. Use Alert in the top bar.");
@@ -712,7 +734,11 @@ impl App {
             self.editing = None;
             return;
         };
-        let Some(def) = by_id(&study.id) else { return };
+        let Some(def) = by_id(&study.id) else {
+            // A formula indicator has nothing to tune here.
+            self.editing = None;
+            return;
+        };
         let mut changed = false;
         dialog(ctx, def.name, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             study.params.resize(def.params.len(), 0.0);
@@ -1021,6 +1047,7 @@ impl App {
                 index: i,
                 signals: &self.state.signals,
                 smc: &self.state.smc,
+                custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
@@ -1033,7 +1060,7 @@ impl App {
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
-                format!("{:?}", cx.smc).hash(&mut h);
+                format!("{:?}{:?}", cx.smc, cx.custom).hash(&mut h);
                 h.finish()
             };
             let layer = ui.layer_id();
@@ -1130,10 +1157,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump(ctx);
+        self.wishes();
+        self.serve_agent(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.pump(&ctx);
-        self.wishes();
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
@@ -1158,6 +1189,7 @@ impl eframe::App for App {
         self.levels_window(&ctx);
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
+        self.agent_window(&ctx);
         self.signal_window(&ctx);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {

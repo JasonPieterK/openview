@@ -28,6 +28,19 @@
 
 The installer is not code signed, so Windows SmartScreen can show a warning.
 
+## Control it with your agent
+
+A local agent such as Claude Code can read the chart as text and change anything in the app: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each change live, with a log and undo. It cannot trade.
+
+1. In OpenView, press **Agent** at the bottom and switch control on.
+2. Copy the command shown there into a terminal. With the default install folder:
+
+```
+claude mcp add openview -- "%LOCALAPPDATA%\Programs\OpenView\OpenView.exe" --mcp
+```
+
+It listens on this computer only, protected by a random token. Keep OpenView open while the agent works.
+
 ## ✨ Features
 
 | | |
