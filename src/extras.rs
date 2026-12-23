@@ -1,0 +1,158 @@
+//! Painting of the chart extras: zones, Fibonacci, key levels, tags and watermark.
+
+use crate::chart::price;
+use crate::theme::{bold, mono, Palette};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke, StrokeKind};
+use openview::overlays::{Range, LEVEL_NAMES};
+use openview::smc::Item;
+
+pub struct Area<'a> {
+    pub painter: &'a egui::Painter,
+    pub pal: Palette,
+    /// The price pane without its axis.
+    pub main: Rect,
+}
+
+/// A price label waiting for its place on the axis.
+pub struct Tag {
+    pub y: f32,
+    pub text: String,
+    pub fill: Color32,
+    pub ink: Color32,
+}
+
+/// Draw axis labels top to bottom, pushing apart the ones that would overlap.
+pub fn tags(painter: &egui::Painter, x: f32, mut list: Vec<Tag>) {
+    list.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut floor = f32::MIN;
+    for t in list {
+        let g = painter.layout_no_wrap(t.text, mono(11.0), t.ink);
+        let h = g.size().y + 4.0;
+        let top = (t.y - 9.0).max(floor);
+        let r = Rect::from_min_size(pos2(x, top), vec2(g.size().x + 10.0, h.max(18.0)));
+        painter.rect_filled(r, 3.0, t.fill);
+        painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, t.ink);
+        floor = r.bottom() + 1.0;
+    }
+}
+
+pub fn rgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Premium, equilibrium and discount shading with strong and weak extremes.
+pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(Item, f32); 4]) {
+    let span = r.top - r.bottom;
+    let mid = (r.top + r.bottom) / 2.0;
+    let x = from_x.max(a.main.left());
+    let right = a.main.right();
+    let bands = [("Premium", r.top, r.top - 0.08 * span), ("Equilibrium", mid + 0.035 * span, mid - 0.035 * span), ("Discount", r.bottom + 0.08 * span, r.bottom)];
+    for ((name, hi, lo), (item, fade)) in bands.into_iter().zip(items) {
+        if fade <= 0.0 {
+            continue;
+        }
+        let mut p = a.painter.clone();
+        p.multiply_opacity(fade);
+        let band = Rect::from_x_y_ranges(x..=right, y(hi)..=y(lo));
+        p.rect_filled(band, 0.0, rgb(item.color).gamma_multiply(0.22));
+        if item.label {
+            p.text(band.center(), Align2::CENTER_CENTER, name, mono(11.0), a.pal.ink);
+        }
+    }
+    let (item, fade) = items[3];
+    if fade > 0.0 {
+        let mut p = a.painter.clone();
+        p.multiply_opacity(fade);
+        let (high, low) = if r.bearish { ("Strong high", "Weak low") } else { ("Weak high", "Strong low") };
+        for (name, at, above) in [(high, r.top, -1.0), (low, r.bottom, 1.0)] {
+            p.hline(x..=right, y(at), Stroke::new(1.2, rgb(item.color)));
+            if item.label {
+                p.text(pos2(right - 60.0, y(at) + 8.0 * above), Align2::CENTER_CENTER, name, mono(10.5), rgb(item.color));
+            }
+        }
+    }
+}
+
+/// Retracement lines with coloured bands between them, labelled at the right.
+pub fn fib(a: &Area, from_x: f32, from: f64, to: f64, y: impl Fn(f64) -> f32, item: Item, fade: f32) {
+    let mut p = a.painter.clone();
+    p.multiply_opacity(fade);
+    let x = from_x.max(a.main.left());
+    let right = a.main.right();
+    let color = rgb(item.color);
+    let mut prev = None;
+    // 0 is where the swing ended, 1 where it began.
+    for (k, ratio) in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].into_iter().enumerate() {
+        let v = to + (from - to) * ratio;
+        let at = y(v);
+        if let Some(before) = prev {
+            let tint = if k % 2 == 0 { 0.07 } else { 0.03 };
+            p.rect_filled(Rect::from_x_y_ranges(x..=right, f32::min(before, at)..=f32::max(before, at)), 0.0, color.gamma_multiply(tint));
+        }
+        p.hline(x..=right, at, Stroke::new(1.0, color));
+        if item.label {
+            p.text(pos2(right - 4.0, at - 6.0), Align2::RIGHT_CENTER, format!("{ratio} ({})", price(v)), mono(10.0), color);
+        }
+        prev = Some(at);
+    }
+}
+
+/// Named support and resistance lines; returns their axis tags.
+pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items: [(Item, f32); 3]) -> Vec<Tag> {
+    let mut out = Vec::new();
+    for (k, (name, v)) in LEVEL_NAMES.iter().zip(values).enumerate() {
+        let (item, fade) = items[match k {
+            0..=2 => 0,
+            3 => 1,
+            _ => 2,
+        }];
+        let Some(v) = v.filter(|_| fade > 0.0) else { continue };
+        let at = y(v);
+        if at < a.main.top() || at > a.main.bottom() {
+            continue;
+        }
+        let mut p = a.painter.clone();
+        p.multiply_opacity(fade);
+        let color = rgb(item.color);
+        let line = Stroke::new(if k == 3 { 3.0 } else { 2.0 }, color);
+        if item.label {
+            // The line breaks around its name.
+            let g = p.layout_no_wrap(name.to_uppercase(), bold(14.0), color);
+            let mid = a.main.left() + a.main.width() * 0.5;
+            let half = g.size().x / 2.0 + 26.0;
+            p.hline(a.main.left()..=mid - half, at, line);
+            p.hline(mid + half..=a.main.right(), at, line);
+            for side in [-1.0, 1.0] {
+                let c = pos2(mid + side * (g.size().x / 2.0 + 13.0), at);
+                let d = 4.0;
+                p.add(Shape::convex_polygon(vec![c - vec2(d, 0.0), c - vec2(0.0, d), c + vec2(d, 0.0), c + vec2(0.0, d)], color, Stroke::NONE));
+            }
+            p.galley(pos2(mid - g.size().x / 2.0, at - g.size().y / 2.0), g, color);
+        } else {
+            p.hline(a.main.x_range(), at, line);
+        }
+        out.push(Tag { y: at, text: price(v), fill: color.gamma_multiply(fade), ink: Color32::WHITE });
+    }
+    out
+}
+
+/// A filled price box such as an order block, or a dashed structure line.
+pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str) {
+    // An empty label draws the shape alone.
+    if r.height() < 0.5 {
+        painter.extend(Shape::dashed_line(&[r.left_center(), r.right_center()], Stroke::new(1.0, color), 6.0, 4.0));
+        painter.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, label, mono(10.0), color);
+    } else {
+        painter.rect_filled(r, 0.0, color.gamma_multiply(0.24));
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, color.gamma_multiply(0.6)), StrokeKind::Inside);
+        painter.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, label, mono(10.0), color);
+    }
+}
+
+pub fn watermark(a: &Area, title: &str, under: &str, ink: Color32, fade: f32) {
+    let size = (a.main.width() / 11.0).clamp(22.0, 72.0);
+    let color = ink.gamma_multiply(0.16 * fade);
+    let c = a.main.center();
+    a.painter.text(c, Align2::CENTER_BOTTOM, title, FontId { size, ..bold(size) }, color);
+    a.painter.text(c + vec2(0.0, 6.0), Align2::CENTER_TOP, under, bold(size * 0.5), color);
+}

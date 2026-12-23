@@ -122,7 +122,8 @@ void OnTimer()
         {
          int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
          quotes += symbol + "," + DoubleToString(SymbolInfoDouble(symbol, SYMBOL_BID), digits) + "," +
-                   DoubleToString(iOpen(symbol, PERIOD_D1, 0), digits) + "\n";
+                   DoubleToString(iOpen(symbol, PERIOD_D1, 0), digits) + "," +
+                   DoubleToString(SymbolInfoDouble(symbol, SYMBOL_ASK), digits) + "\n";
         }
      }
    FileClose(h);

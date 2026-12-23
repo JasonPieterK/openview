@@ -10,6 +10,7 @@ use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::{by_id, ALL};
 use openview::signals;
+use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -30,6 +31,11 @@ pub struct App {
     feeds: Feeds,
     bars: HashMap<Key, Vec<Bar>>,
     quotes: HashMap<Symbol, (f64, f64)>,
+    books: HashMap<Symbol, (f64, f64)>,
+    levels_open: bool,
+    smc_open: bool,
+    /// Text of the six level boxes while the window is open.
+    level_text: [String; 6],
     symbols: BTreeMap<u8, Vec<String>>,
     status: BTreeMap<u8, (bool, String)>,
     views: Vec<View>,
@@ -83,6 +89,11 @@ fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool
 
 /// A window that eases in from just below its place and eases out again.
 #[allow(clippy::too_many_arguments)]
+/// A question mark that explains something hard on hover.
+fn help(ui: &mut egui::Ui, explain: &str) {
+    ui.add(egui::Label::new(RichText::new(icon::QUESTION).size(15.0)).sense(Sense::hover())).on_hover_text(explain);
+}
+
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::window(&ctx.global_style()).multiply_with_opacity(t);
     egui::Window::new(title)
@@ -120,6 +131,10 @@ impl App {
             feeds,
             bars: HashMap::new(),
             quotes: HashMap::new(),
+            books: HashMap::new(),
+            levels_open: false,
+            smc_open: false,
+            level_text: Default::default(),
             symbols: BTreeMap::new(),
             status: BTreeMap::new(),
             active: 0,
@@ -191,6 +206,9 @@ impl App {
                     }
                     self.quotes.insert(symbol, (last, change));
                 }
+                Event::BidAsk(symbol, bid, ask) => {
+                    self.books.insert(symbol, (bid, ask));
+                }
                 Event::Symbols(src, names) => {
                     self.symbols.insert(src_id(src), names);
                 }
@@ -255,7 +273,7 @@ impl App {
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
             if wide {
                 for (k, t) in TIMEFRAMES.iter().enumerate() {
-                    if ui.selectable_label(tf == k, t.0).clicked() {
+                    if ui.selectable_label(tf == k, t.0).on_hover_text("Time in each candle").clicked() {
                         self.state.layout.panes[i].tf = k;
                         self.views[i].reset();
                     }
@@ -272,11 +290,12 @@ impl App {
             }
             ui.separator();
             let kind = self.state.layout.panes[i].kind;
-            egui::ComboBox::from_id_salt("kind").selected_text(kind.name()).show_ui(ui, |ui| {
+            let kinds = egui::ComboBox::from_id_salt("kind").selected_text(kind.name()).show_ui(ui, |ui| {
                 for k in ChartType::ALL {
                     ui.selectable_value(&mut self.state.layout.panes[i].kind, k, k.name());
                 }
             });
+            kinds.response.on_hover_text("Chart type");
             if self.state.layout.panes[i].kind != kind {
                 self.views[i].born = Instant::now();
             }
@@ -328,11 +347,11 @@ impl App {
                             self.set_count(n);
                         }
                     }
-                    ui.checkbox(&mut self.state.motion, "Animations");
+                    ui.checkbox(&mut self.state.motion, "Animations").on_hover_text("Turn off if the app feels slow");
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
-                        if ui.button("Save").clicked() && !self.layout_name.trim().is_empty() {
+                        if ui.button("Save").on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
                             self.state.saved.insert(self.layout_name.trim().to_string(), self.state.layout.clone());
                             self.layout_name.clear();
                         }
@@ -354,6 +373,26 @@ impl App {
                         });
                     }
                 });
+                ui.menu_button(label(icon::STAR, "My setup"), |ui| {
+                    if ui.button("Apply my daily setup").on_hover_text("MA cross, RSI, structure, zones, Fibonacci and levels in one tap").clicked() {
+                        self.state.apply_setup(self.active);
+                        self.views.iter_mut().for_each(|v| v.dirty = true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Structure and zones").on_hover_text("BOS, CHoCH, FVG, order blocks, zones, pivot: switches and colours").clicked() {
+                        self.smc_open = true;
+                        ui.close();
+                    }
+                    if ui.button("Edit levels").on_hover_text("Type your own support, pivot and resistance prices").clicked() {
+                        let set = self.state.levels.get(&drawing_key(&self.state.layout.panes[self.active].symbol)).copied().unwrap_or_default();
+                        self.level_text = set.map(|v| if v > 0.0 { v.to_string() } else { String::new() });
+                        self.levels_open = true;
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text("My setup, structure and zones");
                 let p = &mut self.state.layout.panes[self.active];
                 ui.toggle_value(&mut p.percent, "%").on_hover_text("Percent scale");
                 ui.toggle_value(&mut p.log, "Log").on_hover_text("Logarithmic scale");
@@ -498,7 +537,7 @@ impl App {
                 ui.set_opacity(t);
                 ui.separator();
                 let v = &mut self.views[self.active];
-                if ui.button(if v.playing { icon::PAUSE } else { icon::PLAY }).clicked() {
+                if ui.button(if v.playing { icon::PAUSE } else { icon::PLAY }).on_hover_text("Play or pause the replay").clicked() {
                     v.playing = !v.playing;
                 }
                 if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
@@ -509,7 +548,7 @@ impl App {
                     v.replay = v.replay.map(|n| n + 1);
                     v.dirty = true;
                 }
-                if ui.button("Exit replay").clicked() {
+                if ui.button("Exit replay").on_hover_text("Back to live prices").clicked() {
                     v.replay = None;
                     v.playing = false;
                     v.dirty = true;
@@ -528,7 +567,7 @@ impl App {
                         ui.horizontal(|ui| {
                             let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
                             ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
-                            if ui.small_button(icon::TRASH).clicked() {
+                            if ui.small_button(icon::TRASH).on_hover_text("Delete this alert").clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -726,20 +765,24 @@ impl App {
         let s = &mut self.state.signals;
         dialog(ctx, "OpenView Signals", "signal-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.set_width(300.0);
-            ui.checkbox(&mut s.on, "Show buy and sell signals");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.on, "Show buy and sell signals").on_hover_text("Marks on the chart, from closed candles only");
+                help(ui, "A line follows price at a distance. When price closes across it you get a Buy or Sell mark, with a stop on the line and three targets. It does not predict the market.");
+            });
             ui.separator();
-            let row = |ui: &mut egui::Ui, name: &str, w: egui::DragValue| {
+            let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
                 ui.horizontal(|ui| {
                     ui.add_sized([150.0, 22.0], egui::Label::new(name));
-                    ui.add(w);
+                    ui.add(w).on_hover_text("Drag, or double-click to type");
+                    help(ui, explain);
                 });
             };
-            row(ui, "ATR length", egui::DragValue::new(&mut s.atr_len).range(1..=500));
-            row(ui, "ATR multiplier", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
+            row(ui, "ATR length", "Candles used to measure the usual price swing (average true range).", egui::DragValue::new(&mut s.atr_len).range(1..=500));
+            row(ui, "ATR multiplier", "Distance of the line from price, in usual swings. Bigger gives fewer signals.", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
             ui.checkbox(&mut s.ema_filter, "Trend filter: buy above the EMA, sell below");
-            row(ui, "EMA length", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
+            row(ui, "EMA length", "The moving average used to judge the trend.", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
             for (k, tp) in s.tp.iter_mut().enumerate() {
-                row(ui, &format!("TP{} (times the risk)", k + 1), egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
+                row(ui, &format!("TP{} (times the risk)", k + 1), "Target distance, as a multiple of the distance to the stop.", egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
             }
             ui.separator();
             for (name, color) in [("Buy colour", &mut s.buy_color), ("Sell colour", &mut s.sell_color)] {
@@ -764,6 +807,92 @@ impl App {
             });
         }
         self.signals_open &= open;
+    }
+
+    fn smc_window(&mut self, ctx: &egui::Context) {
+        let t = motion::presence(ctx, egui::Id::unique("smc-t"), self.smc_open);
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        let before = self.state.smc.clone();
+        let smc = &mut self.state.smc;
+        dialog(ctx, "Structure and zones", "smc", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            let tall = ui.ctx().content_rect().height() - 160.0;
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
+                egui::Grid::new("smc-items").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (name, explain, item) in smc.items() {
+                        ui.checkbox(&mut item.on, name).on_hover_text(explain);
+                        help(ui, explain);
+                        ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
+                        ui.checkbox(&mut item.label, "Label").on_hover_text("Show its name on the chart");
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([190.0, 22.0], egui::Label::new(name));
+                        ui.add(w).on_hover_text("Drag, or double-click to type");
+                        help(ui, explain);
+                    });
+                };
+                const SWING: &str = "Candles on each side that make a swing point. Bigger shows fewer, stronger points.";
+                row(ui, "BOS / CHoCH swing size", SWING, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
+                row(ui, "Order block swing size", SWING, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
+                row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
+                row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=50));
+                row(ui, "HH / LL swing size", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
+                row(ui, "Zone range swing size", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
+                row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
+                row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
+                if ui.button("Reset colours and sizes").clicked() {
+                    let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
+                    *smc = Default::default();
+                    for ((_, _, item), on) in smc.items().into_iter().zip(on) {
+                        item.on = on;
+                    }
+                }
+            });
+        });
+        if *smc != before {
+            self.views.iter_mut().for_each(|v| v.dirty = true);
+        }
+        self.smc_open &= open;
+    }
+
+    fn levels_window(&mut self, ctx: &egui::Context) {
+        let t = motion::presence(ctx, egui::Id::unique("levels-t"), self.levels_open);
+        if t <= 0.0 {
+            return;
+        }
+        let symbol = self.state.layout.panes[self.active].symbol.clone();
+        let auto = self.views[self.active].levels;
+        let mut open = true;
+        let mut changed = false;
+        dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
+                ui.horizontal(|ui| {
+                    ui.add_sized([120.0, 22.0], egui::Label::new(*name));
+                    let hint = auto.map(|v| format!("auto {}", price(v))).unwrap_or_else(|| "auto".into());
+                    changed |= ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(120.0)).changed();
+                });
+            }
+            if ui.button("All automatic").clicked() {
+                self.level_text = Default::default();
+                changed = true;
+            }
+            ui.label(RichText::new("Empty boxes follow yesterday's pivot points.").size(11.0));
+        });
+        if changed {
+            let set = self.level_text.clone().map(|t| t.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0));
+            if set == [0.0; 6] {
+                self.state.levels.remove(&drawing_key(&symbol));
+            } else {
+                self.state.levels.insert(drawing_key(&symbol), set);
+            }
+        }
+        self.levels_open &= open;
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -820,6 +949,10 @@ impl App {
                 active: active && count > 1,
                 index: i,
                 signals: &self.state.signals,
+                smc: &self.state.smc,
+                levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
+                bid_ask: self.books.get(&key.0).copied(),
+                change: self.quotes.get(&key.0).map(|q| q.1),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
             let print = {
@@ -827,7 +960,8 @@ impl App {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 let studies: Vec<_> = pane.studies.iter().map(|s| (&s.id, s.params.iter().map(|p| p.to_bits()).collect::<Vec<_>>())).collect();
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
-                (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on).hash(&mut h);
+                (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
+                format!("{:?}", cx.smc).hash(&mut h);
                 h.finish()
             };
             let layer = ui.layer_id();
@@ -948,6 +1082,8 @@ impl eframe::App for App {
         self.indicator_window(&ctx, pal);
         self.settings_window(&ctx);
         self.alert_window(&ctx);
+        self.levels_window(&ctx);
+        self.smc_window(&ctx);
         self.signal_window(&ctx);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
