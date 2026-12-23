@@ -114,6 +114,9 @@ pub struct State {
     pub drawings: BTreeMap<String, Vec<Drawing>>,
     pub alerts: Vec<Alert>,
     pub show_watch: bool,
+    pub signals: crate::signals::Settings,
+    /// Ease panels, prices and transitions.
+    pub motion: bool,
 }
 
 pub fn drawing_key(s: &Symbol) -> String {
@@ -135,6 +138,8 @@ impl Default for State {
             drawings: BTreeMap::new(),
             alerts: Vec::new(),
             show_watch: true,
+            signals: Default::default(),
+            motion: true,
         }
     }
 }
