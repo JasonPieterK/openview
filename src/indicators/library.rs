@@ -394,24 +394,31 @@ pub static ALL: &[Indicator] = &[
         one("VIDYA", adaptive(&c, l.min(c.len()), |i| k * cmo[i].abs() / 100.0))
     }),
     ind!("frama", "Fractal Adaptive Moving Average", MA, true, [("Length", 16.0)], |b, p| {
+        // John Ehlers, "Fractal Adaptive Moving Average": median price, two half windows.
         let x = px(b);
+        let price = hl2(&x);
         let l = (n(p[0]) / 2 * 2).max(2);
         let half = l / 2;
         let (h1, l1) = (highest(&x.h, half), lowest(&x.l, half));
         let (h3, l3) = (highest(&x.h, l), lowest(&x.l, l));
-        one("FRAMA", adaptive(&x.c, l.min(x.c.len()), |i| {
+        let mut o = nans(price.len());
+        let (mut filt, mut alpha) = (NAN, 1.0);
+        for i in 0..price.len() {
             if i < l {
-                return 1.0;
+                filt = price[i];
+                continue;
             }
             let n1 = (h1[i] - l1[i]) / half as f64;
             let n2 = (h1[i - half] - l1[i - half]) / half as f64;
             let n3 = (h3[i] - l3[i]) / l as f64;
-            if n1 + n2 <= 0.0 || n3 <= 0.0 {
-                return 0.5;
+            if n1 > 0.0 && n2 > 0.0 && n3 > 0.0 {
+                let d = ((n1 + n2).ln() - n3.ln()) / 2f64.ln();
+                alpha = (-4.6 * (d - 1.0)).exp().clamp(0.01, 1.0);
             }
-            let d = ((n1 + n2).ln() - n3.ln()) / 2f64.ln();
-            (-4.6 * (d - 1.0)).exp().clamp(0.01, 1.0)
-        }))
+            filt += alpha * (price[i] - filt);
+            o[i] = filt;
+        }
+        one("FRAMA", o)
     }),
     ind!("ma_ribbon", "Moving Average Ribbon", MA, true, [("Start", 20.0), ("Step", 20.0)], |b, p| {
         let c = px(b).c;
