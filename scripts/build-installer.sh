@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo test
 cargo build --release --target x86_64-pc-windows-gnu
+bash scripts/fetch-mt5-runtime.sh
 mkdir -p dist
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 makensis -V2 "-DVERSION=$version" installer/openview.nsi

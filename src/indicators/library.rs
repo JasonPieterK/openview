@@ -268,12 +268,6 @@ fn ma(x: &[f64], len: usize, kind: usize) -> S {
     });
     o
 }
-fn macd_of(x: &[f64], f: usize, s: usize, sig: usize) -> Output {
-    let m = sub(&ema(x, f), &ema(x, s));
-    let sg = ema(&m, sig);
-    let h = sub(&m, &sg);
-    out(vec![hist("Histogram", h), line("MACD", m), line("Signal", sg)])
-}
 fn tsi_of(x: &[f64], long: usize, short: usize) -> S {
     let d = change(x, 1);
     let a = ema(&ema(&d, long), short);

@@ -169,10 +169,10 @@ pub fn parse(line: &str) -> Vec<Event> {
 /// The packaged Python and helper, or what a developer points at.
 pub fn helper() -> Option<(PathBuf, PathBuf)> {
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-    let script = std::env::var_os("OPENVIEW_MT5_HELPER").map(PathBuf::from).unwrap_or_else(|| beside.join("mt5").join("openview_mt5.py"));
+    let script = std::env::var_os("OPENVIEW_MT5_HELPER").map(PathBuf::from).unwrap_or_else(|| beside.join("openview-mt5").join("openview_mt5.py"));
     let python = std::env::var_os("OPENVIEW_MT5_PYTHON").map(PathBuf::from).unwrap_or_else(|| {
         if cfg!(windows) {
-            beside.join("python").join("python.exe")
+            beside.join("openview-mt5").join("python").join("python.exe")
         } else {
             "python3".into()
         }
@@ -196,6 +196,10 @@ impl Running {
 fn start(out: &Out, waiting: &Waiting) -> Option<Running> {
     let (python, script) = helper()?;
     let mut c = Command::new(python);
+    // The packaged Python reads nothing from the person's own Python setup.
+    if cfg!(windows) {
+        c.arg("-I");
+    }
     c.arg("-u").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {

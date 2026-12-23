@@ -3,6 +3,7 @@
 Unicode true
 !include "MUI2.nsh"
 !include "Sections.nsh"
+!include "LogicLib.nsh"
 !ifndef VERSION
   !define VERSION "0.1.0"
 !endif
@@ -37,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "Set up OpenView"
-!define MUI_WELCOMEPAGE_TEXT "Live market charts with 142 indicators and drawing tools.$\r$\n$\r$\nOpenView shows prices only. It cannot trade.$\r$\n$\r$\nNo admin rights are needed."
+!define MUI_WELCOMEPAGE_TEXT "Charts with 142 indicators, and trading through your MetaTrader 5.$\r$\n$\r$\nTrading is risky: you can lose money. Try a demo account first.$\r$\n$\r$\nNo admin rights are needed."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !define MUI_COMPONENTSPAGE_SMALLDESC
@@ -47,7 +48,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_FINISHPAGE_TITLE "OpenView is ready"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\OpenView.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Start OpenView"
-!define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\mt5\README.txt"
+!define MUI_FINISHPAGE_SHOWREADME "$INSTDIR\openview-mt5\README.txt"
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "Read how to connect MetaTrader 5"
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
@@ -61,8 +62,34 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 InstType "Full"
 InstType "Minimal"
 
+; A running program cannot be replaced, so ask for it to be closed first.
+!macro CloseFirst un
+Function ${un}CloseFirst
+  ${Do}
+    IfFileExists "$INSTDIR\OpenView.exe" 0 free
+    ClearErrors
+    FileOpen $0 "$INSTDIR\OpenView.exe" a
+    IfErrors +3
+      FileClose $0
+      Goto free
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "OpenView is running. Close it, then press Retry." /SD IDCANCEL IDRETRY +2
+      Abort
+  ${Loop}
+  free:
+  ; The MetaTrader link ends with the app; give it a moment to let go of its files.
+  Sleep 500
+FunctionEnd
+!macroend
+!insertmacro CloseFirst ""
+!insertmacro CloseFirst "un."
+
 Section "OpenView (required)" SecApp
   SectionIn 1 2 RO
+  Call CloseFirst
+  ; Files of the earlier Expert Advisor bridge.
+  Delete "$INSTDIR\mt5\OpenViewBridge.mq5"
+  Delete "$INSTDIR\mt5\README.txt"
+  RMDir "$INSTDIR\mt5"
   SetOutPath "$INSTDIR"
   File /oname=OpenView.exe "..\target\x86_64-pc-windows-gnu\release\openview.exe"
   File "..\LICENSE"
@@ -78,11 +105,15 @@ Section "OpenView (required)" SecApp
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 SectionEnd
 
-Section "MetaTrader 5 bridge" SecMt5
+Section "MetaTrader 5 link" SecMt5
   SectionIn 1
-  SetOutPath "$INSTDIR\mt5"
-  File "..\mt5\OpenViewBridge.mq5"
+  SetOutPath "$INSTDIR\openview-mt5"
+  File "..\mt5\openview_mt5.py"
   File "..\mt5\README.txt"
+  SetOutPath "$INSTDIR\openview-mt5\python"
+  File /r "..\target\mt5-python\*"
+  ; So that the shortcuts below start in the program folder.
+  SetOutPath "$INSTDIR"
 SectionEnd
 
 Section "Start menu shortcut" SecStart
@@ -99,7 +130,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "The chart app."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecMt5} "Read-only price bridge for gold, forex, indices and stocks."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMt5} "Gold, forex, indices and stocks, and trading, through your MetaTrader 5. Includes its own Python."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "OpenView in the Start menu."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesk} "OpenView on the desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
@@ -111,19 +142,19 @@ Function FinishShow
   SetCtlColors $mui.FinishPage.Run "E3E7EC" "171B21"
   SetCtlColors $mui.FinishPage.ShowReadme "E3E7EC" "171B21"
   ; Hide the MetaTrader option when the bridge was not installed.
-  IfFileExists "$INSTDIR\mt5\README.txt" +2
+  IfFileExists "$INSTDIR\openview-mt5\README.txt" +2
     ShowWindow $mui.FinishPage.ShowReadme 0
 FunctionEnd
 
 ; Settings in %APPDATA%\OpenView are kept.
 Section "Uninstall"
+  Call un.CloseFirst
+  ; Our own folder: its name is not one a person would use.
+  RMDir /r "$INSTDIR\openview-mt5"
   Delete "$INSTDIR\OpenView.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\OFL.txt"
-  Delete "$INSTDIR\mt5\OpenViewBridge.mq5"
-  Delete "$INSTDIR\mt5\README.txt"
-  RMDir "$INSTDIR\mt5"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\OpenView.lnk"
