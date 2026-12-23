@@ -1,0 +1,281 @@
+//! The symbol picker and the little marks beside symbol names.
+
+use super::*;
+
+#[path = "../assets/coins/mod.rs"]
+mod coins;
+
+/// What a market is, for the picker's tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub(super) enum Kind {
+    Crypto,
+    Forex,
+    Metals,
+    Indices,
+    Energy,
+    Stocks,
+    Other,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 7] = [Kind::Crypto, Kind::Forex, Kind::Metals, Kind::Indices, Kind::Energy, Kind::Stocks, Kind::Other];
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Crypto => "Crypto",
+            Kind::Forex => "Forex",
+            Kind::Metals => "Metals",
+            Kind::Indices => "Indices",
+            Kind::Energy => "Energy",
+            Kind::Stocks => "Stocks",
+            Kind::Other => "Other",
+        }
+    }
+    fn glyph(self) -> &'static str {
+        match self {
+            Kind::Crypto => icon::CURRENCY_BTC,
+            Kind::Forex => icon::CURRENCY_CIRCLE_DOLLAR,
+            Kind::Metals => icon::COINS,
+            Kind::Indices => icon::CHART_LINE,
+            Kind::Energy => icon::DROP,
+            Kind::Stocks => icon::BUILDINGS,
+            Kind::Other => icon::SQUARES_FOUR,
+        }
+    }
+}
+
+const CURRENCIES: [&str; 14] = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "SGD", "HKD", "CNH", "IDR"];
+
+/// From the broker's folder first, then from the name.
+pub(super) fn kind(s: &Symbol, path: &str) -> Kind {
+    if s.src == Source::Binance {
+        return Kind::Crypto;
+    }
+    let (p, n) = (path.to_lowercase(), s.name.to_uppercase());
+    let has = |words: &[&str]| words.iter().any(|w| p.contains(w));
+    if n.starts_with("XAU") || n.starts_with("XAG") || has(&["metal"]) {
+        Kind::Metals
+    } else if has(&["crypto"]) {
+        Kind::Crypto
+    } else if has(&["indic", "index"]) {
+        Kind::Indices
+    } else if has(&["energ", "oil"]) {
+        Kind::Energy
+    } else if has(&["stock", "share", "equit"]) {
+        Kind::Stocks
+    } else if has(&["forex", "fx"]) || (n.len() >= 6 && n.is_char_boundary(6) && CURRENCIES.contains(&&n[..3]) && CURRENCIES.contains(&&n[3..6])) {
+        Kind::Forex
+    } else {
+        Kind::Other
+    }
+}
+
+/// The coin in a Binance pair, such as BTC in BTCUSDT.
+fn base(name: &str) -> &str {
+    ["FDUSD", "USDT", "USDC", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY", "USD"].iter().find_map(|q| name.strip_suffix(q).filter(|b| !b.is_empty())).unwrap_or(name)
+}
+
+#[derive(Default)]
+pub(super) struct Marks {
+    coins: HashMap<&'static str, egui::TextureHandle>,
+}
+
+impl Marks {
+    /// A round mark: the coin's own logo, the currency's sign, or the market's icon.
+    pub fn paint(&mut self, painter: &egui::Painter, center: egui::Pos2, s: &Symbol, path: &str) {
+        let k = kind(s, path);
+        if s.src == Source::Binance || k == Kind::Crypto {
+            let name = base(&s.name);
+            if let Some((key, bytes)) = coins::COINS.iter().find(|c| c.0 == name) {
+                let t = self.coins.entry(key).or_insert_with(|| {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([32, 32], bytes);
+                    painter.ctx().load_texture(*key, image, egui::TextureOptions::LINEAR)
+                });
+                let rect = Rect::from_center_size(center, vec2(20.0, 20.0));
+                painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                return;
+            }
+        }
+        let rgb = Color32::from_rgb;
+        let name = s.name.to_uppercase();
+        let (fill, mark): (Color32, String) = match k {
+            Kind::Forex => {
+                let sign = |c: &str| match c {
+                    "USD" => (rgb(46, 125, 90), "$"),
+                    "EUR" => (rgb(48, 84, 180), "€"),
+                    "GBP" => (rgb(120, 70, 160), "£"),
+                    "JPY" => (rgb(188, 60, 70), "¥"),
+                    "CHF" => (rgb(200, 50, 50), "Fr"),
+                    "AUD" => (rgb(30, 130, 140), "A$"),
+                    "NZD" => (rgb(40, 110, 90), "N$"),
+                    "CAD" => (rgb(170, 60, 50), "C$"),
+                    _ => (rgb(90, 100, 120), "¤"),
+                };
+                let (fill, mark) = sign(name.get(..3).unwrap_or(""));
+                (fill, mark.into())
+            }
+            Kind::Metals => {
+                if name.starts_with("XAG") {
+                    (rgb(130, 140, 155), "Ag".into())
+                } else if name.starts_with("XAU") {
+                    (rgb(184, 134, 11), "Au".into())
+                } else {
+                    (rgb(150, 110, 80), k.glyph().into())
+                }
+            }
+            Kind::Stocks | Kind::Crypto | Kind::Other => (rgb(80, 96, 140), name.chars().take(1).collect()),
+            Kind::Indices => (rgb(60, 100, 190), k.glyph().into()),
+            Kind::Energy => (rgb(70, 70, 80), k.glyph().into()),
+        };
+        painter.circle_filled(center, 10.0, fill);
+        painter.text(center, Align2::CENTER_CENTER, mark, bold(10.5), Color32::WHITE);
+    }
+}
+
+impl App {
+    pub(super) fn path_of(&self, s: &Symbol) -> &str {
+        if s.src == Source::Mt5 {
+            self.trade.specs.get(&s.name).map_or("", |x| x.path.as_str())
+        } else {
+            ""
+        }
+    }
+
+    /// Whether this symbol can be shown now. MetaTrader ones need the broker.
+    pub(super) fn available(&self, s: &Symbol) -> bool {
+        let listed = |v: &Vec<String>| v.iter().any(|n| *n == s.name);
+        match s.src {
+            // Before the list arrives nothing is known to be wrong.
+            Source::Binance => self.symbols.get(&src_id(s.src)).is_none_or(listed),
+            Source::Mt5 => self.quotes.contains_key(s) || self.trade.specs.contains_key(&s.name),
+        }
+    }
+
+    pub(super) fn symbol_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        let t = motion::presence(ctx, egui::Id::unique("symbols-t"), self.picking.is_some());
+        if let Some(mode) = &self.picking {
+            self.picking_last = match mode {
+                Picking::Main => "Choose symbol",
+                Picking::Watch => "Add to market watch",
+                Picking::Compare => "Compare with",
+            };
+        }
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        let mut chosen = None;
+        let q = self.query.to_uppercase();
+        // Every symbol that works right now, with what it is.
+        let mut found: Vec<(Kind, Symbol, String)> = Vec::new();
+        for src in [Source::Mt5, Source::Binance] {
+            let names = self.symbols.get(&src_id(src)).cloned().unwrap_or_default();
+            // Gold, the big coins and the watchlist come first while nothing is typed.
+            let first: Vec<&String> = self.state.watch.iter().filter(|s| s.src == src).filter_map(|s| names.iter().find(|n| **n == s.name)).collect();
+            let rest = names.iter().filter(|n| !first.contains(n));
+            let mut taken = 0;
+            for n in first.iter().copied().chain(rest) {
+                let s = Symbol::new(src, n);
+                let path = self.path_of(&s);
+                let k = kind(&s, path);
+                let desc = match self.trade.specs.get(n).filter(|_| src == Source::Mt5) {
+                    Some(spec) => spec.desc.clone(),
+                    None => {
+                        let b = base(n);
+                        format!("{b} / {}", &n[b.len()..])
+                    }
+                };
+                if (self.kind_tab.is_some_and(|want| want != k)) || !(q.is_empty() || n.to_uppercase().contains(&q) || desc.to_uppercase().contains(&q)) {
+                    continue;
+                }
+                found.push((k, s, desc));
+                taken += 1;
+                if taken >= 80 {
+                    break;
+                }
+            }
+        }
+        let title = self.picking_last;
+        let mut tab = self.kind_tab;
+        dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(540.0));
+            let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search, e.g. BTC, gold or EURUSD", icon::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
+            if self.picking.is_some() {
+                res.request_focus();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut tab, None, format!("{}  All", icon::LIST));
+                for k in Kind::ALL {
+                    ui.selectable_value(&mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
+                }
+            });
+            ui.separator();
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                chosen = found.iter().find(|x| x.1.name.eq_ignore_ascii_case(&q)).or(found.first()).map(|x| x.1.clone());
+            }
+            egui::ScrollArea::vertical().max_height(430.0).min_scrolled_height(360.0).auto_shrink([false, false]).show(ui, |ui| {
+                let mut provider = None;
+                for (k, s, desc) in &found {
+                    if provider != Some(s.src) {
+                        provider = Some(s.src);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(src_name(s.src)).font(bold(11.5)).color(pal.mute));
+                    }
+                    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    let path = self.path_of(s).to_string();
+                    let p = ui.painter();
+                    if res.hovered() {
+                        p.rect_filled(rect, 4.0, pal.panel2);
+                    }
+                    self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
+                    p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, &s.name, bold(13.0), pal.ink);
+                    let short: String = desc.chars().take(42).collect();
+                    p.text(rect.left_center() + vec2(170.0, 0.0), Align2::LEFT_CENTER, short, theme::ui_font(12.0), pal.mute);
+                    p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, k.name(), theme::ui_font(10.5), pal.mute);
+                    if res.clicked() {
+                        chosen = Some(s.clone());
+                    }
+                }
+                if found.is_empty() {
+                    let waiting = self.symbols.is_empty();
+                    ui.label(if waiting { "Waiting for the symbol lists. Check the status at the bottom." } else { "No match. MetaTrader symbols appear once MetaTrader 5 is open and logged in." });
+                }
+            });
+        });
+        self.kind_tab = tab;
+        if let Some(s) = chosen {
+            match self.picking {
+                Some(Picking::Watch) => {
+                    if !self.state.watch.contains(&s) {
+                        self.state.watch.push(s);
+                    }
+                }
+                Some(Picking::Compare) => self.state.layout.panes[self.active].compare = Some(s),
+                _ => self.set_symbol(s),
+            }
+            open = false;
+        }
+        if !open {
+            self.picking = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markets_are_grouped() {
+        let m = |n: &str| Symbol::new(Source::Mt5, n);
+        assert_eq!(kind(&m("XAUUSD"), r"Forex\XAUUSD"), Kind::Metals);
+        assert_eq!(kind(&m("EURUSDm"), ""), Kind::Forex);
+        assert_eq!(kind(&m("US30"), r"Indices\US30"), Kind::Indices);
+        assert_eq!(kind(&m("AAPL"), r"Stocks\US\AAPL"), Kind::Stocks);
+        assert_eq!(kind(&m("é€"), ""), Kind::Other);
+        assert_eq!(base("BTCUSDT"), "BTC");
+        assert_eq!(base("ETHBTC"), "ETH");
+    }
+}

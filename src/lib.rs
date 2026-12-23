@@ -10,10 +10,13 @@ pub mod draw;
 pub mod feed;
 pub mod indicators;
 pub mod look;
+pub mod mt5;
+pub mod oauth;
 pub mod overlays;
 pub mod signals;
 pub mod smc;
 pub mod state;
+pub mod study;
 
 mod app;
 mod chart;

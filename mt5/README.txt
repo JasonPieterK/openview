@@ -1,11 +1,10 @@
-OpenView bridge for MetaTrader 5 (gold, forex, indices, stocks).
-It only reads prices. It cannot trade.
+MetaTrader 5 link (gold, forex, indices, stocks, and trading).
 
-1. In MetaTrader 5: File > Open Data Folder. Open MQL5\Experts.
-2. Copy OpenViewBridge.mq5 there.
-3. Double-click the file to open MetaEditor, then press F7 (Compile).
-4. In MetaTrader 5, drag OpenViewBridge from the Navigator onto any chart.
-5. Keep MetaTrader 5 open. OpenView shows "MT5: Live".
+1. Install MetaTrader 5 from your broker or from metatrader5.com.
+2. Open it and log in once. A demo account is best for trying.
+3. Start OpenView. It finds MetaTrader by itself and shows "MT5: Live".
+4. To send orders, press Algo Trading in MetaTrader's top bar so it turns green.
 
-Algo Trading can stay off. The bridge places no orders.
-If your broker adds a suffix (XAUUSDm, XAUUSD.a), search the symbol in OpenView.
+No Expert Advisor, no Python to install: this folder has what is needed.
+Every order asks you to confirm unless you switch One-click on.
+Trading is risky: you can lose money. OpenView gives no financial advice.

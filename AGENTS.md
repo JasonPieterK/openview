@@ -1,6 +1,6 @@
 # OpenView: guide for agents
 
-OpenView is a free, open source (MIT) chart app for Windows. It shows prices. It cannot place or see trades. Not financial advice. Published and developed by Jason.
+OpenView is a free, open source (MIT) app for Windows that joins market charts with MetaTrader 5 trading. It can send market orders through the person's own MetaTrader 5. Trading is risky: you can lose money. Try a demo account first. Not financial advice. Published and developed by Jason.
 
 The person gave you this repository to install and set up OpenView on their Windows PC. Follow the steps in order. Ask before you run the setup file and before any change they did not ask for.
 
@@ -30,14 +30,13 @@ claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --
 
 Ask the person to open OpenView, press **Agent** at the bottom and switch control on. You cannot do this step. Then call `get_chart` and tell them the symbol, timeframe and price you see. Restart your session if the tools do not appear.
 
-## 3. Gold and forex (optional)
+## 3. MetaTrader 5: gold, forex and trading (optional)
 
-1. In MetaTrader 5: File, Open Data Folder, then MQL5\Experts.
-2. Copy `OpenViewBridge.mq5` from `%LOCALAPPDATA%\Programs\OpenView\mt5` there.
-3. Open it in MetaEditor and press F7.
-4. Drag OpenViewBridge onto any chart and keep MetaTrader 5 open. OpenView shows "MT5: Live".
+1. The person installs MetaTrader 5, opens it and logs in once. A demo account is best.
+2. Start OpenView. It finds MetaTrader by itself and shows "MT5: Live". There is no Expert Advisor to install.
+3. To send orders, the person presses **Algo Trading** in MetaTrader's top bar.
 
-The bridge only reads prices. It was not yet tested against a live terminal.
+An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify). The MetaTrader link was not yet tested against a live terminal.
 
 ## Read the chart
 
@@ -75,11 +74,12 @@ Every error reads: what happened, `Fix:` what to do, then a code. All codes are 
 | `claude mcp add` fails | The path to OpenView.exe exists |
 | White or slow window | `$env:OPENVIEW_RENDERER="gl"`, then start the app from that shell |
 | No crypto prices | Internet connection, and whether Binance is reachable |
-| No gold or forex | MT5 open, bridge compiled and attached |
+| No gold or forex | MetaTrader 5 open and logged in |
+| Orders refused | Algo Trading is on in MetaTrader, and the account allows it |
 
 ## Never
 
-Trade (the app cannot). Ask for broker or account passwords. Read or send `agent.json` or `account.json`: they hold private tokens.
+Trade without the person asking for that exact order. Ask for broker or account passwords. Read or send `agent.json` or `account.json`: they hold private tokens.
 
 ## Uninstall
 

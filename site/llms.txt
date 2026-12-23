@@ -1,6 +1,6 @@
 # OpenView
 
-> Free, open source chart app for Windows. No trading. An MCP server lets a local agent read and control it.
+> Free, open source chart and MetaTrader 5 trading app for Windows. An MCP server lets a local agent read and control it; trading by the agent is off unless the person allows it.
 
 ## Docs
 

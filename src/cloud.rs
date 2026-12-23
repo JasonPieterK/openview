@@ -79,6 +79,14 @@ impl Client {
         let offline = |_| errors::ACCOUNT_DOWN.report("");
         let mut response = match (method, body) {
             ("GET", _) => self.http.get(&url).header("apikey", KEY).header("Authorization", &bearer).call().map_err(offline)?,
+            ("PUT", b) => self
+                .http
+                .put(&url)
+                .header("apikey", KEY)
+                .header("Authorization", &bearer)
+                .header("Content-Type", "application/json")
+                .send(b.map(Value::to_string).unwrap_or_default())
+                .map_err(offline)?,
             (_, b) => self
                 .http
                 .post(&url)
@@ -121,6 +129,47 @@ impl Client {
         } else {
             Err(errors::SIGN_IN.report(&Self::message(status, &v)))
         }
+    }
+
+    /// Which browser sign-ins the server has switched on: (Google, GitHub).
+    pub fn providers(&self) -> Result<(bool, bool), String> {
+        let (status, v) = self.raw("GET", "/auth/v1/settings", None, "")?;
+        if status >= 300 {
+            return Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)));
+        }
+        Ok((v["external"]["google"] == true, v["external"]["github"] == true))
+    }
+
+    /// The page to open for a Google or GitHub sign-in.
+    pub fn authorize_url(&self, provider: &str, challenge: &str) -> String {
+        format!("{}/auth/v1/authorize?provider={provider}&redirect_to={}&code_challenge={challenge}&code_challenge_method=s256", self.base, crate::oauth::redirect())
+    }
+
+    /// Ask for a password reset mail whose link comes back to this computer.
+    pub fn recover(&self, email: &str, challenge: &str) -> Result<(), String> {
+        let path = format!("/auth/v1/recover?redirect_to={}", crate::oauth::redirect());
+        let (status, v) = self.raw("POST", &path, Some(&json!({"email": email, "code_challenge": challenge, "code_challenge_method": "s256"})), "")?;
+        if status < 300 {
+            Ok(())
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        }
+    }
+
+    /// Trade the browser's one-time code for a session.
+    pub fn exchange(&mut self, code: &str, verifier: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=pkce", Some(&json!({"auth_code": code, "code_verifier": verifier})), "")?;
+        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
+        if status < 300 && self.take_session(&email, &v) {
+            Ok("Signed in".into())
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        }
+    }
+
+    pub fn set_password(&mut self, password: &str) -> Result<String, String> {
+        self.call("PUT", "/auth/v1/user", Some(&json!({"password": password})), "")?;
+        Ok("Password changed".into())
     }
 
     pub fn sign_out(&mut self) {

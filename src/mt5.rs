@@ -1,0 +1,361 @@
+//! MetaTrader 5: runs the Python helper, turns its lines into events and sends it requests.
+
+use crate::core::{Bar, Source, Symbol, TIMEFRAMES};
+use crate::feed::{Event, Out, Want};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub login: u64,
+    pub server: String,
+    pub currency: String,
+    pub leverage: u64,
+    pub balance: f64,
+    pub equity: f64,
+    pub margin: f64,
+    pub free: f64,
+    pub profit: f64,
+    pub demo: bool,
+    /// False while Algo Trading is off in the terminal or the account forbids it.
+    pub trade_allowed: bool,
+    /// The broker's day number and what was closed during it.
+    pub day: i64,
+    pub day_closed: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Position {
+    pub ticket: u64,
+    pub symbol: String,
+    pub buy: bool,
+    pub volume: f64,
+    pub open: f64,
+    pub now: f64,
+    /// 0 means none.
+    pub sl: f64,
+    pub tp: f64,
+    pub profit: f64,
+    pub swap: f64,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deal {
+    pub ticket: u64,
+    pub position: u64,
+    pub symbol: String,
+    pub buy: bool,
+    /// True when the deal opened a position.
+    pub entry: bool,
+    pub volume: f64,
+    pub price: f64,
+    pub profit: f64,
+    pub commission: f64,
+    pub swap: f64,
+    pub time: i64,
+}
+
+/// What the broker says about a symbol.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spec {
+    pub name: String,
+    /// The broker's folder, such as `Forex\Majors\EURUSD`.
+    pub path: String,
+    pub desc: String,
+    pub digits: u8,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+}
+
+impl Spec {
+    /// The nearest volume the broker accepts.
+    pub fn clamp(&self, volume: f64) -> f64 {
+        let step = if self.step > 0.0 { self.step } else { 0.01 };
+        let v = (volume / step).round() * step;
+        // Rounding again removes the float tail of the multiplication.
+        (v.clamp(self.min.max(step), if self.max > 0.0 { self.max } else { f64::MAX }) * 1e8).round() / 1e8
+    }
+}
+
+/// A trading request. Sent once; never repeated.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    Market { symbol: String, buy: bool, volume: f64, sl: f64, tp: f64 },
+    /// `volume` 0 closes all of it.
+    Close { ticket: u64, volume: f64 },
+    Modify { ticket: u64, sl: f64, tp: f64 },
+}
+
+pub enum Msg {
+    Want(Want),
+    Order(u64, Order),
+    History(u32),
+}
+
+fn want_line(w: &Want) -> Value {
+    let charts: Vec<Value> = w.charts.iter().filter(|k| k.0.src == Source::Mt5).map(|(s, tf)| json!([s.name, TIMEFRAMES[*tf].2])).collect();
+    let mut watch: Vec<&str> = w.watch.iter().chain(w.charts.iter().map(|c| &c.0)).filter(|s| s.src == Source::Mt5).map(|s| s.name.as_str()).collect();
+    watch.sort_unstable();
+    watch.dedup();
+    json!({"cmd": "want", "charts": charts, "watch": watch})
+}
+
+fn order_line(id: u64, o: &Order) -> Value {
+    match o {
+        Order::Market { symbol, buy, volume, sl, tp } => json!({"cmd": "order", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "volume": volume, "sl": sl, "tp": tp}),
+        Order::Close { ticket, volume } => json!({"cmd": "close", "id": id, "ticket": ticket, "volume": volume}),
+        Order::Modify { ticket, sl, tp } => json!({"cmd": "modify", "id": id, "ticket": ticket, "sl": sl, "tp": tp}),
+    }
+}
+
+fn bar(v: &Value) -> Option<Bar> {
+    let n = |i: usize| v.get(i)?.as_f64().filter(|x| x.is_finite());
+    Some(Bar { t: v.get(0)?.as_i64()?, o: n(1)?, h: n(2)?, l: n(3)?, c: n(4)?, v: n(5)? })
+}
+
+fn frame(v: &Value) -> Option<usize> {
+    let secs = v["tf"].as_i64()?;
+    TIMEFRAMES.iter().position(|t| t.2 == secs)
+}
+
+/// One line from the helper.
+pub fn parse(line: &str) -> Vec<Event> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+    let symbol = || v["symbol"].as_str().map(|s| Symbol::new(Source::Mt5, s));
+    let data = || v["data"].clone();
+    let one = |e: Option<Event>| e.into_iter().collect::<Vec<_>>();
+    match v["ev"].as_str().unwrap_or("") {
+        "status" => {
+            let up = v["up"] == true;
+            let text = if up { "Live".into() } else { crate::errors::BRIDGE_OFF.text(v["text"].as_str().unwrap_or("")) };
+            vec![Event::Status(Source::Mt5, up, text)]
+        }
+        "symbols" => {
+            let specs: Vec<Spec> = serde_json::from_value(v["list"].clone()).unwrap_or_default();
+            vec![Event::Symbols(Source::Mt5, specs.iter().map(|s| s.name.clone()).collect()), Event::Specs(specs)]
+        }
+        "bars" => one(symbol().zip(frame(&v)).map(|(s, tf)| Event::History((s, tf), v["bars"].as_array().into_iter().flatten().filter_map(bar).collect()))),
+        "bar" => one(symbol().zip(frame(&v)).zip(bar(&v["bar"])).map(|((s, tf), b)| Event::Bar((s, tf), b))),
+        "quote" => {
+            let Some((s, last)) = symbol().zip(v["last"].as_f64()) else { return Vec::new() };
+            let mut out = vec![Event::Quote(s.clone(), last, v["chg"].as_f64().unwrap_or(0.0))];
+            if let Some(ask) = v["ask"].as_f64() {
+                out.push(Event::BidAsk(s, last, ask));
+            }
+            out
+        }
+        "value" => one(symbol().zip(v["per_unit"].as_f64()).map(|(s, p)| Event::Value(s.name, p))),
+        "account" => one(serde_json::from_value(data()).ok().map(Event::Account)),
+        "positions" => one(serde_json::from_value(data()).ok().map(Event::Positions)),
+        "deals" => one(serde_json::from_value(data()).ok().map(Event::Deals)),
+        "result" => one(v["id"].as_u64().map(|id| Event::Traded(id, v["ok"] == true, v["text"].as_str().unwrap_or("").to_string()))),
+        _ => Vec::new(),
+    }
+}
+
+/// The packaged Python and helper, or what a developer points at.
+pub fn helper() -> Option<(PathBuf, PathBuf)> {
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
+    let script = std::env::var_os("OPENVIEW_MT5_HELPER").map(PathBuf::from).unwrap_or_else(|| beside.join("openview-mt5").join("openview_mt5.py"));
+    let python = std::env::var_os("OPENVIEW_MT5_PYTHON").map(PathBuf::from).unwrap_or_else(|| {
+        if cfg!(windows) {
+            beside.join("openview-mt5").join("python").join("python.exe")
+        } else {
+            "python3".into()
+        }
+    });
+    (script.is_file() && (python.is_file() || python.components().count() == 1)).then_some((python, script))
+}
+
+type Waiting = Arc<Mutex<HashSet<u64>>>;
+
+struct Running {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Running {
+    fn send(&mut self, v: &Value) -> bool {
+        writeln!(self.stdin, "{v}").and_then(|_| self.stdin.flush()).is_ok()
+    }
+}
+
+fn start(out: &Out, waiting: &Waiting) -> Option<Running> {
+    let (python, script) = helper()?;
+    let mut c = Command::new(python);
+    // The packaged Python reads nothing from the person's own Python setup.
+    if cfg!(windows) {
+        c.arg("-I");
+    }
+    c.arg("-u").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // no console window
+    }
+    let mut child = c.spawn().ok()?;
+    let stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let (out, waiting) = (out.clone(), waiting.clone());
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            for e in parse(&line) {
+                if let Event::Traded(id, ..) = &e {
+                    if let Ok(mut w) = waiting.lock() {
+                        w.remove(id);
+                    }
+                }
+                out.send(e);
+            }
+        }
+    });
+    Some(Running { child, stdin })
+}
+
+/// Fails every request that will never be answered.
+fn give_up(out: &Out, waiting: &Waiting, why: &str) {
+    let ids: Vec<u64> = waiting.lock().map(|mut w| w.drain().collect()).unwrap_or_default();
+    for id in ids {
+        out.send(Event::Traded(id, false, why.to_string()));
+    }
+}
+
+pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
+    let waiting: Waiting = Arc::default();
+    let mut running: Option<Running> = None;
+    let mut want = Want::default();
+    let mut days = 30u32;
+    let mut retry_at = Instant::now();
+    let mut asked: HashMap<u64, Instant> = HashMap::new();
+    loop {
+        if running.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None))) {
+            running = None;
+            give_up(&out, &waiting, "The MetaTrader link stopped. Check MetaTrader 5 before trying again.");
+            out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the link stopped")));
+            retry_at = Instant::now() + Duration::from_secs(5);
+        }
+        if running.is_none() && Instant::now() >= retry_at {
+            running = start(&out, &waiting);
+            match &mut running {
+                Some(r) => {
+                    r.send(&want_line(&want));
+                    r.send(&json!({"cmd": "history", "days": days}));
+                }
+                None => {
+                    out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the MetaTrader files are missing; install OpenView again")));
+                    retry_at = Instant::now() + Duration::from_secs(30);
+                }
+            }
+        }
+        // An order without an answer is reported, never resent.
+        let late: Vec<u64> = asked.iter().filter(|(_, at)| at.elapsed() > Duration::from_secs(30)).map(|a| *a.0).collect();
+        for id in late {
+            asked.remove(&id);
+            if waiting.lock().is_ok_and(|mut w| w.remove(&id)) {
+                out.send(Event::Traded(id, false, "No answer from MetaTrader. Check MetaTrader 5 before trying again.".into()));
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Msg::Want(w)) => {
+                want = w;
+                if let Some(r) = &mut running {
+                    r.send(&want_line(&want));
+                }
+            }
+            Ok(Msg::History(d)) => {
+                days = d;
+                if let Some(r) = &mut running {
+                    r.send(&json!({"cmd": "history", "days": days}));
+                }
+            }
+            Ok(Msg::Order(id, o)) => {
+                if let Ok(mut w) = waiting.lock() {
+                    w.insert(id);
+                }
+                asked.insert(id, Instant::now());
+                if !running.as_mut().is_some_and(|r| r.send(&order_line(id, &o))) {
+                    give_up(&out, &waiting, "MetaTrader 5 is not connected.");
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    // Closing stdin ends the helper.
+    if let Some(Running { mut child, stdin }) = running {
+        drop(stdin);
+        let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_follows_the_broker() {
+        let s = Spec { min: 0.01, max: 50.0, step: 0.01, ..Spec::default() };
+        assert_eq!(s.clamp(0.123), 0.12);
+        assert_eq!(s.clamp(0.0), 0.01);
+        assert_eq!(s.clamp(1000.0), 50.0);
+        assert_eq!(s.clamp(0.07), 0.07);
+    }
+
+    #[test]
+    fn parses_helper_lines() {
+        assert!(matches!(parse(r#"{"ev":"status","up":false,"text":""}"#)[..], [Event::Status(Source::Mt5, false, _)]));
+        let q = parse(r#"{"ev":"quote","symbol":"XAUUSD","last":2000.0,"ask":2000.5,"chg":1.0}"#);
+        assert!(matches!(q[..], [Event::Quote(..), Event::BidAsk(..)]));
+        assert!(matches!(&parse(r#"{"ev":"bars","symbol":"XAUUSD","tf":900,"bars":[[60,1,2,0.5,1.5,3]]}"#)[..], [Event::History((_, 3), b)] if b.len() == 1));
+        assert!(matches!(parse(r#"{"ev":"result","id":7,"ok":true,"text":""}"#)[..], [Event::Traded(7, true, _)]));
+        assert!(parse("nonsense").is_empty());
+    }
+
+    /// The real helper against a pretend terminal: connect, buy, close.
+    #[test]
+    fn trades_through_the_helper() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        std::env::set_var("OPENVIEW_MT5_HELPER", format!("{root}/mt5/openview_mt5.py"));
+        std::env::set_var("PYTHONPATH", format!("{root}/tests/fake_mt5"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (etx, events) = std::sync::mpsc::channel();
+        let out = Out { tx: etx, wake: Arc::new(|| {}) };
+        let thread = std::thread::spawn(move || run(rx, out));
+        let gold = Symbol::new(Source::Mt5, "XAUUSD");
+        tx.send(Msg::Want(Want { charts: vec![(gold.clone(), 0)], watch: vec![gold] })).unwrap();
+        let wait = |want: &dyn Fn(&Event) -> bool| loop {
+            let e = events.recv_timeout(Duration::from_secs(20)).expect("helper event");
+            if want(&e) {
+                return e;
+            }
+        };
+        wait(&|e| matches!(e, Event::History(..)));
+        tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(1, true, _)));
+        let Event::Positions(p) = wait(&|e| matches!(e, Event::Positions(p) if !p.is_empty())) else { unreachable!() };
+        assert_eq!((p[0].volume, p[0].sl, p[0].buy), (0.1, 1990.0, true));
+        tx.send(Msg::Order(2, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(2, true, _)));
+        tx.send(Msg::Order(3, Order::Close { ticket: p[0].ticket, volume: 0.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(3, true, _)));
+        wait(&|e| matches!(e, Event::Positions(p) if p.is_empty()));
+        tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(4, false, _)));
+        drop(tx);
+        thread.join().unwrap();
+    }
+}
