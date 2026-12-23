@@ -2,7 +2,9 @@
 extern crate self as openview;
 
 pub mod agent;
+pub mod cloud;
 pub mod core;
+pub mod errors;
 pub mod custom;
 pub mod draw;
 pub mod feed;
@@ -12,7 +14,6 @@ pub mod overlays;
 pub mod signals;
 pub mod smc;
 pub mod state;
-pub mod relay;
 
 mod app;
 mod chart;

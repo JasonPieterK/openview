@@ -43,10 +43,10 @@ impl App {
         let requests: Vec<Request> = self.agent.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
         for r in requests {
             let result = if !self.state.agent_control {
-                Err("Agent control is off. Switch it on in OpenView: the Agent button at the bottom.".into())
+                Err(openview::errors::AGENT_OFF.report(""))
             } else {
                 let before = self.state.clone();
-                let result = self.agent_call(&r.tool, &r.args);
+                let result = self.agent_call(&r.tool, &r.args).map_err(|e| openview::errors::AGENT_REQUEST.report(&e));
                 if result.is_ok() && serde_json::to_string(&before).ok() != serde_json::to_string(&self.state).ok() {
                     if r.tool != "undo" {
                         self.undo.push(before);

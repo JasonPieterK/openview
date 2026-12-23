@@ -60,14 +60,14 @@ fn answer(stream: TcpStream, token: &str, tx: &Sender<Request>, wake: impl Fn())
     BufReader::new((&stream).take(1 << 20)).read_line(&mut line)?;
     let v: Value = serde_json::from_str(&line).unwrap_or_default();
     let result = if v["token"].as_str() != Some(token) {
-        Err("wrong token".to_string())
+        Err(crate::errors::AGENT_REQUEST.text("wrong token"))
     } else {
         let (reply, back) = mpsc::channel();
         let sent = tx.send(Request { tool: v["tool"].as_str().unwrap_or("").to_string(), args: v["args"].clone(), reply });
         wake();
         match sent {
-            Ok(()) => back.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| Err("OpenView did not answer".into())),
-            Err(_) => Err("OpenView is closing".into()),
+            Ok(()) => back.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| Err(crate::errors::APP_CLOSED.text("it did not answer"))),
+            Err(_) => Err(crate::errors::APP_CLOSED.text("it is closing")),
         }
     };
     let out = match result {
@@ -79,7 +79,8 @@ fn answer(stream: TcpStream, token: &str, tx: &Sender<Request>, wake: impl Fn())
 
 /// Send one tool call to the running app.
 pub fn call(path: &Path, tool: &str, args: &Value) -> Result<String, String> {
-    let closed = "OpenView is not running. Open the app, then try again.";
+    let closed = crate::errors::APP_CLOSED.text("");
+    let closed = closed.as_str();
     let info: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or(closed)?;
     let port = info["port"].as_u64().and_then(|p| u16::try_from(p).ok()).ok_or(closed)?;
     let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|_| closed)?;
@@ -195,7 +196,7 @@ mod tests {
         let mut info: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         info["token"] = json!("guess");
         std::fs::write(&path, info.to_string()).unwrap();
-        assert_eq!(call(&path, "undo", &json!({})), Err("wrong token".into()));
+        assert_eq!(call(&path, "undo", &json!({})), Err(crate::errors::AGENT_REQUEST.text("wrong token")));
         let _ = std::fs::remove_file(path);
     }
 }

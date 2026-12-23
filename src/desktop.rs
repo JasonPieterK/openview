@@ -1,16 +1,7 @@
 //! Window setup on Windows and Linux.
 
 use crate::app;
-
-/// Problems are written next to the settings, since a windowed app has no console.
-fn log(text: &str) {
-    let path = openview::state::State::path().with_file_name("error.log");
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        use std::io::Write;
-        let _ = writeln!(f, "{} {text}", chrono::Local::now().format("%F %T"));
-    }
-}
+use openview::errors;
 
 fn run(renderer: eframe::Renderer) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
@@ -36,7 +27,7 @@ pub fn desktop_main() {
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log(&info.to_string());
+        errors::CRASH.report(&info.to_string());
         previous(info);
     }));
     let chosen = std::env::var("OPENVIEW_RENDERER").ok();
@@ -48,7 +39,7 @@ pub fn desktop_main() {
     let renderer = if wgpu { eframe::Renderer::Wgpu } else { eframe::Renderer::Glow };
     let result = std::panic::catch_unwind(|| run(renderer).map_err(|e| e.to_string())).unwrap_or_else(|_| Err("crashed".into()));
     if let Err(e) = result {
-        log(&format!("{renderer:?} renderer: {e}"));
+        errors::GRAPHICS.report(&format!("{renderer:?}: {e}"));
         // One retry only, and not if OpenGL was already the choice.
         if wgpu && chosen.is_none() {
             if let Ok(exe) = std::env::current_exe() {
