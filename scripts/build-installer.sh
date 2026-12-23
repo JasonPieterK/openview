@@ -8,4 +8,4 @@ cargo build --release --target x86_64-pc-windows-gnu
 mkdir -p dist
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 makensis -V2 "-DVERSION=$version" installer/openview.nsi
-sha256sum dist/OpenView-Setup.exe
+(cd dist && sha256sum OpenView-Setup.exe | tee OpenView-Setup.exe.sha256)

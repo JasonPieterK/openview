@@ -1,0 +1,11 @@
+# OpenView
+
+> Free, open source chart app for Windows. No trading. An MCP server lets a local agent read and control it.
+
+## Docs
+
+- [Full guide](/llms-full.txt): everything in one file
+- [Install](/install.md): download, verify, set up, debug
+- [Features](/features.md): tools and all indicators
+- [Limits](/limits.md): what it cannot do
+- [Release](/release.json): file URL and checksum

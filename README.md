@@ -5,9 +5,8 @@
   </picture>
 </p>
 
-<p align="center">
-  Open-source market charts for Windows. Charts only, no trading.
-</p>
+<p align="center"><b>Charts. Only charts.</b><br>
+Free and open source market charts for Windows, with 142 checked indicators, smart-money zones and drawing tools. No trading.</p>
 
 <p align="center">
   <img src="https://shieldcn.dev/badge/platform-Windows%2010%2F11-2563eb.svg" alt="Platform: Windows 10/11">
@@ -15,81 +14,275 @@
   <a href="LICENSE"><img src="https://shieldcn.dev/badge/license-MIT-7c3aed.svg" alt="License: MIT"></a>
 </p>
 
-<p align="center">
-  <img src="assets/screenshots/chart-dark.png" width="820" alt="OpenView chart with order blocks, Fibonacci and volume, dark mode">
-</p>
+<p align="center"><img src="assets/screenshots/main.jpg" width="820" alt="OpenView chart with zones, levels and RSI, dark mode"></p>
 
-> ⚠️ OpenView shows prices. It cannot place or see trades, and it is not financial advice.
+OpenView shows prices. It cannot place or see trades, and it is not financial advice. Screenshots show sample data.
 
-## ⬇️ Install
+| **142** indicators | **21** drawing tools | **13** timeframes |
+|:---:|:---:|:---:|
+| 116 match public libraries, 26 match published formulas | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
 
-1. Run `OpenView-Setup.exe`. No admin rights are needed.
-2. Start OpenView from the Start menu or the desktop.
+Crypto, gold, forex, indices and stocks. No account needed.
 
-The installer is not code signed, so Windows SmartScreen can show a warning.
+## <img src="assets/icons/rocket-launch.svg" width="22" height="22" alt=""> Set up in three steps
 
-## Android
+1. **Download** `OpenView-Setup.exe` from this repository's Releases page and compare its checksum. No release is published yet; until then, [build it yourself](#build-from-source).
+2. **Install.** Run it. No admin rights are needed. The file is not code signed yet, so Windows SmartScreen can show a warning.
+3. **Connect data.** Crypto works at once. For gold and forex, attach the MetaTrader 5 bridge ([steps](mt5/README.txt)).
 
-The phone app gets crypto straight from Binance. Gold and forex come from your PC: make an account under **Account** on both, sign in, and switch on **Send prices to my phone** on the PC. Keep OpenView and MetaTrader open there. It works on any network, sends only while the phone app is open, and reconnects by itself.
+Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md).
 
-The APK is built by the `android` workflow (Actions tab).
+## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Every indicator you reach for
 
-## Control it with your agent
+Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, or make your own from formulas. Search the catalog by name, grouped by type, with a plain explanation on hover.
 
-A local agent such as Claude Code can read the chart as text and change anything in the app: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each change live, with a log and undo. It cannot trade.
+<p align="center"><img src="assets/screenshots/indicators.jpg" width="820" alt="Bollinger Bands, MACD and Stochastic"></p>
 
-1. In OpenView, press **Agent** at the bottom and switch control on.
-2. Copy the command shown there into a terminal. With the default install folder:
+<p align="center"><img src="assets/screenshots/catalog.jpg" width="820" alt="Indicator catalog"></p>
 
-```
-claude mcp add openview -- "%LOCALAPPDATA%\Programs\OpenView\OpenView.exe" --mcp
-```
+<details>
+<summary><b>All 142 indicators, default settings and how to read them</b></summary>
 
-It listens on this computer only, protected by a random token. Keep OpenView open while the agent works.
+| id | Name | Default settings | How to read |
+| --- | --- | --- | --- |
+| `sma` | Simple Moving Average | Length 20 | Plain average of price. Above a rising line: trend up. |
+| `ema` | Exponential Moving Average | Length 20 | Average weighted to recent bars; turns sooner than SMA. |
+| `wma` | Weighted Moving Average | Length 20 | Linear weighted average; between SMA and EMA in speed. |
+| `rma` | Smoothed Moving Average (RMA) | Length 14 | Slow smoothing, the one inside RSI and ATR. |
+| `dema` | Double EMA | Length 20 | EMA with less lag; more false turns. |
+| `tema` | Triple EMA | Length 20 | Even less lag than DEMA; noisy when flat. |
+| `trima` | Triangular Moving Average | Length 20 | Double-smoothed average; very smooth, late. |
+| `hma` | Hull Moving Average | Length 20 | Fast and smooth; watch the slope. |
+| `vwma` | Volume Weighted Moving Average | Length 20 | Average weighted by volume; above SMA means heavier volume on higher prices. |
+| `alma` | Arnaud Legoux Moving Average | Length 21, Offset 0.85, Sigma 6 | Smooth, low-lag average; offset and sigma set the trade-off. |
+| `lsma` | Least Squares Moving Average | Length 25 | End of a fitted line; follows trends tightly. |
+| `zlema` | Zero Lag EMA | Length 20 | EMA that corrects for lag; can overshoot. |
+| `kama` | Kaufman Adaptive Moving Average | Length 10 | Moves fast in trends, flat in noise. |
+| `t3` | Tillson T3 | Length 5, Factor 0.7 | Very smooth multi-EMA; factor controls overshoot. |
+| `mcginley` | McGinley Dynamic | Length 14 | Self-adjusting average that hugs price. |
+| `vidya` | Variable Index Dynamic Average | Length 14 | Speeds up when momentum is strong. |
+| `frama` | Fractal Adaptive Moving Average | Length 16 | Speeds up when price moves in clean swings. |
+| `ma_ribbon` | Moving Average Ribbon | Start 20, Step 20 | Several averages; fanned out: trend. Tangled: no trend. |
+| `ema_cross` | EMA Cross | Fast 9, Slow 21 | Fast crossing above slow: turn up, below: turn down. |
+| `sma_cross` | SMA Cross (Golden / Death) | Fast 50, Slow 200 | 50/200 cross: golden (up) or death (down); late by design. |
+| `gmma` | Guppy Multiple Moving Average | none | Two groups of averages; groups apart and parallel: strong trend. |
+| `alligator` | Williams Alligator | Jaw 13, Teeth 8, Lips 5 | Three shifted averages; intertwined: asleep, spread: trending. |
+| `midpoint` | Midpoint | Length 14 | Middle of the highest and lowest close. |
+| `midprice` | Midprice | Length 14 | Middle of the highest high and lowest low. |
+| `median` | Median Price (HL2) | none | (high+low)/2 of each bar. |
+| `typical` | Typical Price (HLC3) | none | (high+low+close)/3 of each bar. |
+| `avgprice` | Average Price (OHLC4) | none | (open+high+low+close)/4 of each bar. |
+| `wclose` | Weighted Close | none | Bar average with close counted twice. |
+| `vwap` | VWAP (session) | none | Average traded price since the session start; above it: buyers paid up. |
+| `vwap_week` | VWAP (weekly) | none | Same as VWAP, restarted weekly. |
+| `vwap_bands` | VWAP Bands | Multiplier 2 | VWAP with deviation bands; far outside is stretched. |
+| `supertrend` | Supertrend | ATR length 10, Factor 3 | Line flips side when the trend flips; use it as a trailing level. |
+| `sar` | Parabolic SAR | Step 0.02, Max 0.2 | Dots below price: uptrend. Above: downtrend. Poor when flat. |
+| `ichimoku` | Ichimoku Cloud | Conversion 9, Base 26, Span B 52 | Above the cloud: up. Inside: unclear. Below: down. |
+| `adx` | ADX / Directional Movement | Length 14 | ADX above 25: trending. +DI and -DI give direction. |
+| `adxr` | ADX Rating | Length 14 | Smoothed ADX; slower trend-strength reading. |
+| `dx` | Directional Index | Length 14 | Raw directional strength, before ADX smoothing. |
+| `aroon` | Aroon | Length 14 | How recent the high and low are; Aroon Up near 100: fresh highs. |
+| `aroonosc` | Aroon Oscillator | Length 14 | Aroon up minus down; sign gives direction. |
+| `vortex` | Vortex Indicator | Length 14 | VI+ above VI-: upward movement leads. |
+| `chop` | Choppiness Index | Length 14 | Above 61.8: sideways. Below 38.2: trending. No direction. |
+| `chandelier` | Chandelier Exit | Length 22, Multiplier 3 | Trailing stop levels set from ATR. |
+| `kroll` | Chande Kroll Stop | ATR length 10, Multiplier 1, Stop length 9 | Two ATR stop lines; price past both suggests a trend. |
+| `atr_trail` | ATR Trailing Stop | Length 14, Multiplier 3 | One ATR stop line; a close across it flips side. |
+| `linreg_slope` | Linear Regression Slope | Length 14 | Slope of the fitted line; sign is direction. |
+| `linreg_angle` | Linear Regression Angle | Length 14 | Same slope as an angle; depends on price scale. |
+| `linreg_intercept` | Linear Regression Intercept | Length 14 | Start value of the fitted line. |
+| `tsf` | Time Series Forecast | Length 14 | Fitted line pushed one bar ahead; not a forecast of fact. |
+| `trix` | TRIX | Length 18 | Rate of change of a triple EMA; zero cross marks turns. |
+| `mass` | Mass Index | Length 25 | Range expansion; a rise above 27 then fall below 26.5 warns of a reversal. |
+| `vhf` | Vertical Horizontal Filter | Length 28 | High: trending. Low: sideways. |
+| `rsi` | Relative Strength Index | Length 14 | Above 70 high, below 30 low; can stay there in strong trends. |
+| `stoch` | Stochastic | %K 14, Smooth 3, %D 3 | Close within the recent range; above 80 high, below 20 low. |
+| `stochf` | Stochastic Fast | %K 14, %D 3 | Unsmoothed Stochastic; faster and noisier. |
+| `stochrsi` | Stochastic RSI | RSI length 14, Stoch length 14, K 3, D 3 | Stochastic of RSI; very sensitive. |
+| `macd` | MACD | Fast 12, Slow 26, Signal 9 | Line over signal and above zero: momentum up. |
+| `apo` | Absolute Price Oscillator | Fast 12, Slow 26 | Fast minus slow average, in price units. |
+| `ppo` | Percentage Price Oscillator | Fast 12, Slow 26 | MACD in percent; comparable across symbols. |
+| `cci` | Commodity Channel Index | Length 20 | Beyond +100 or -100: unusual move. |
+| `woodies` | Woodies CCI | CCI 14, Turbo 6 | Two CCIs; turbo leads the slower one. |
+| `willr` | Williams %R | Length 14 | 0 to -100; above -20 high, below -80 low. |
+| `mom` | Momentum | Length 10 | Price change over N bars; sign and size. |
+| `roc` | Rate of Change | Length 9 | Percent change over N bars. |
+| `cmo` | Chande Momentum Oscillator | Length 9 | -100 to 100 momentum; beyond 50 is stretched. |
+| `tsi` | True Strength Index | Long 25, Short 13, Signal 13 | Double-smoothed momentum; signal crosses and zero line. |
+| `smi` | SMI Ergodic Oscillator | Long 20, Short 5, Signal 5 | TSI-style oscillator with signal line. |
+| `uo` | Ultimate Oscillator | Fast 7, Middle 14, Slow 28 | Momentum over three lengths; above 70 high, below 30 low. |
+| `ao` | Awesome Oscillator | Fast 5, Slow 34 | Short minus long midpoint average; zero cross and colour change. |
+| `ac` | Accelerator Oscillator | none | Speed of change of the Awesome Oscillator. |
+| `gator` | Gator Oscillator | none | Gap between the Alligator lines; wider: stronger trend. |
+| `dpo` | Detrended Price Oscillator | Length 21 | Removes the trend to show cycles. |
+| `kst` | Know Sure Thing | Signal 9 | Weighted long-term momentum with a signal line. |
+| `coppock` | Coppock Curve | WMA 10, Long RoC 14, Short RoC 11 | Slow momentum; a turn up from below zero was built for monthly lows. |
+| `fisher` | Fisher Transform | Length 9 | Sharpens extremes; turns are clearer, not surer. |
+| `rvgi` | Relative Vigor Index | Length 10 | Closes against opens over the range; compare with its signal. |
+| `connors` | Connors RSI | RSI 3, Streak 2, Rank 100 | Short-term stretch: above 90 high, below 10 low. |
+| `stc` | Schaff Trend Cycle | Length 10, Fast 23, Slow 50 | 0 to 100 trend cycle; 25 and 75 are the usual lines. |
+| `qqe` | QQE | RSI 14, Smoothing 5, Factor 4.236 | Smoothed RSI with volatility bands. |
+| `wavetrend` | WaveTrend | Channel 10, Average 21 | Oscillator with two lines; crosses at extremes. |
+| `squeeze` | Squeeze Momentum | Length 20 | Bands inside Keltner mean low volatility; histogram shows direction after release. |
+| `elder_ray` | Elder Ray (Bull / Bear) | Length 13 | High minus EMA and low minus EMA: strength of each side. |
+| `bop` | Balance of Power | none | Where the close sits against the open, per bar range. |
+| `psy` | Psychological Line | Length 12 | Share of up bars; above 75 high, below 25 low. |
+| `bias` | Bias (distance from SMA %) | Length 20 | Distance from the average in percent. |
+| `imi` | Intraday Momentum Index | Length 14 | RSI-like, using open to close moves. |
+| `demarker` | DeMarker | Length 14 | 0 to 1; above 0.7 high, below 0.3 low. |
+| `bb` | Bollinger Bands | Length 20, StdDev 2 | Band width shows volatility; touching a band is not a signal by itself. |
+| `bbpct` | Bollinger %B | Length 20, StdDev 2 | Position in the bands: 1 top, 0 bottom. |
+| `bbw` | Bollinger Band Width | Length 20, StdDev 2 | Narrow width often precedes a larger move; no direction. |
+| `keltner` | Keltner Channels | Length 20, Multiplier 2 | ATR channel; closes outside show strength. |
+| `donchian` | Donchian Channels | Length 20 | Highest high and lowest low; breakouts. |
+| `price_channel` | Price Channel (previous bars) | Length 20 | Donchian of previous bars only. |
+| `envelope` | Moving Average Envelope | Length 20, Percent 2.5 | Fixed percent around an average. |
+| `starc` | STARC Bands | Length 6, Multiplier 2 | ATR bands around a short average. |
+| `linreg_channel` | Linear Regression Channel | Length 100, StdDev 2 | Fitted line with deviation bands; shows stretch from trend. |
+| `se_bands` | Standard Error Bands | Length 21, Multiplier 2 | Narrow bands: price follows its fitted line closely. |
+| `atr` | Average True Range | Length 14 | Typical bar size in price; use for stop distance, not direction. |
+| `natr` | Normalized ATR | Length 14 | ATR in percent; compare symbols. |
+| `trange` | True Range | none | Range of one bar including gaps. |
+| `stdev` | Standard Deviation | Length 20 | Spread of closes; high is volatile. |
+| `variance` | Variance | Length 20 | Standard deviation squared. |
+| `hv` | Historical Volatility | Length 10 | Annualised volatility of returns. |
+| `rvi` | Relative Volatility Index | Length 10, Smoothing 14 | RSI of volatility; above 50 volatility leans up. |
+| `chaikin_vol` | Chaikin Volatility | Length 10 | Change in the high-low range. |
+| `ulcer` | Ulcer Index | Length 14 | Depth and length of drawdowns; higher is more painful. |
+| `adr` | Average Range | Length 14 | Average high minus low. |
+| `vixfix` | Williams Vix Fix | Length 22 | Spikes show fear, often near lows. |
+| `volume` | Volume | MA 20 | Bars with average; above average supports a move. |
+| `rvol` | Relative Volume | Length 20 | Volume against its average; above 1 is busy. |
+| `net_volume` | Net Volume | none | Volume signed by up or down bar. |
+| `obv` | On Balance Volume | none | Running volume total; disagreement with price is a warning. |
+| `ad` | Accumulation / Distribution | none | Volume weighted by where the bar closes. |
+| `adosc` | Chaikin Oscillator | Fast 3, Slow 10 | Momentum of accumulation/distribution. |
+| `cmf` | Chaikin Money Flow | Length 20 | Above 0 buying pressure, below 0 selling. |
+| `mfi` | Money Flow Index | Length 14 | Volume RSI; above 80 high, below 20 low. |
+| `pvt` | Price Volume Trend | none | Volume times percent change, summed. |
+| `nvi` | Negative Volume Index | Signal 255 | Tracks moves on quieter days. |
+| `pvi` | Positive Volume Index | Signal 255 | Tracks moves on busier days. |
+| `pvo` | Percentage Volume Oscillator | Fast 12, Slow 26 | MACD of volume. |
+| `force` | Elder Force Index | Length 13 | Price change times volume; sign shows which side pushed. |
+| `eom` | Ease of Movement | Length 14 | High: price rises on little volume. |
+| `klinger` | Klinger Oscillator | Fast 34, Slow 55, Signal 13 | Volume-force oscillator with signal line. |
+| `vosc` | Volume Oscillator | Fast 5, Slow 10 | Short against long volume average. |
+| `vroc` | Volume Rate of Change | Length 14 | Percent change of volume. |
+| `delta` | Cumulative Volume Delta (estimate) | none | Estimated from candles, not real trade data. |
+| `zscore` | Z-Score | Length 20 | Distance from the mean in standard deviations; beyond 2 is rare. |
+| `er` | Efficiency Ratio | Length 10 | Near 1: clean move. Near 0: noise. |
+| `correl` | Correlation (close vs volume) | Length 20 | How closely volume moves with price, -1 to 1. |
+| `percentrank` | Percent Rank | Length 100 | Share of past values below the current one. |
+| `orderblocks` | Order Blocks | Swing 5, Show 8 | Boxes where strong moves began; price may react. Old boxes can change. |
+| `fvg` | Fair Value Gaps | Show 12 | Gaps left by fast moves; often revisited. |
+| `bos` | Break of Structure | Swing 5 | Close past the last swing: trend continues. |
+| `sr` | Support / Resistance | Swing 10, Show 6 | Levels where price turned before. |
+| `swings` | Swing Highs / Lows | Swing 5 | Marks swing highs and lows; confirmed only after later bars. |
+| `fractals` | Williams Fractals | none | Five-bar turning points; confirmed two bars late. |
+| `zigzag` | Zig Zag | Deviation % 1 | Joins swings; the last leg can move. |
+| `autofib` | Auto Fibonacci | Lookback 150 | Fibonacci levels on the last big swing. |
+| `pivots` | Pivot Points (standard) | none | Levels from the previous period; above pivot leans up. |
+| `pivots_fib` | Pivot Points (Fibonacci) | none | Pivot with Fibonacci-spaced levels. |
+| `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
+| `pivots_woodie` | Pivot Points (Woodie) | none | Pivot that weights the close more. |
+| `pivots_dm` | Pivot Points (DeMark) | none | One high and low estimate from the previous bar shape. |
 
-## ✨ Features
+</details>
 
-| | |
+## <img src="assets/icons/stack.svg" width="22" height="22" alt=""> Structure, drawn for you
+
+Zones and levels sit on the price, each one switchable and recolourable under the star button.
+
+- Order blocks and fair value gaps
+- BOS, CHoCH, HH, HL, LH and LL labels
+- Premium, equilibrium and discount zones, strong and weak highs and lows
+- Pivot, support, resistance and Fibonacci, with levels you can type yourself
+- **My setup:** moving average cross, RSI with divergence and all of the above in one tap
+
+Old marks can change as new bars confirm swings.
+
+<p align="center"><img src="assets/screenshots/zones.jpg" width="820" alt="Zones and levels"></p>
+
+## <img src="assets/icons/bell.svg" width="22" height="22" alt=""> Signals with an honest score
+
+Buy and sell marks with a stop and three targets. Off by default, closed candles only, no repaint. The past score sits on the chart. On GOOG daily and EURUSD hourly data, about half reached the first target before the stop. It is not a way to win every time.
+
+<p align="center"><img src="assets/screenshots/signals.jpg" width="820" alt="Buy and sell signals"></p>
+
+## <img src="assets/icons/pencil-line.svg" width="22" height="22" alt=""> Draw your own view
+
+21 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, price labels and measure.
+
+<p align="center"><img src="assets/screenshots/draw.jpg" width="820" alt="Drawings"></p>
+
+## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Four charts, light or dark
+
+1, 2 or 4 charts, crypto, gold and forex side by side, saved layouts, and your own colours for candles, background and lines, saved as looks.
+
+<p align="center"><img src="assets/screenshots/light.jpg" width="820" alt="Four charts, light mode"></p>
+
+## <img src="assets/icons/list-checks.svg" width="22" height="22" alt=""> And the rest
+
+| Feature | What it does |
 |---|---|
-| 📈 **Charts** | Candles, hollow, Heikin Ashi, bars, line, step, area, baseline. 1m to 1M. Log and percent scale |
-| 🚦 **OpenView Signals** | Buy and sell arrows from a flipping ATR line, stop and three targets, past-signal score. Closed candles only. Off by default |
-| 🎞️ **Motion** | Eased panels, dialogs, prices and transitions. Can be turned off |
-| 🧮 **142 indicators** | Moving averages, trend, momentum, volatility, volume, statistics |
-| 🧱 **Structure** | Order blocks, fair value gaps, break of structure, support and resistance, pivots, auto Fibonacci |
-| ✏️ **Drawings** | 21 tools: lines, channels, pitchfork, Fibonacci, shapes, brush, text, measure. Saved per symbol |
-| 🪟 **Layouts** | 1, 2 or 4 charts, compare, saved layouts |
-| ⏯️ **Replay** | Step or play through past bars |
-| 🔔 **Alerts** | Price levels, while the app is open |
-| 🌗 **Themes** | Ledger design, dark and light |
+| Chart types | Candles, hollow, Heikin Ashi, bars, line, step, area, baseline. Log and percent scale |
+| Replay | Step or play through past bars |
+| Price alerts | Set a level. It fires while the app is open |
+| Compare | Lay one symbol over another |
+| Motion | Eased panels, menus, prices and transitions. Can be turned off |
+| Help | Tooltips on controls and a question mark on the harder ones |
 
-## 🚦 OpenView Signals
+## <img src="assets/icons/robot.svg" width="22" height="22" alt=""> Your agent can drive it
 
-Press **Signals** in the toolbar to switch it on or off. The sliders button next to it sets the ATR, the EMA filter, targets, colours and alerts.
+Claude Code and other MCP clients read the chart as text and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each step, with undo. It cannot trade.
 
-Signals use closed candles only and do not move. On past GOOG daily and EURUSD hourly data, about half of the signals reached the first target before the stop. It is not a way to win every time.
+```powershell
+claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --mcp
+```
 
-## 📡 Data
+Then press **Agent** at the bottom of OpenView and switch control on. It listens on this computer only, protected by a random token. Full guide: [AGENTS.md](AGENTS.md).
 
-| Source | Symbols | Needs |
+<p align="center"><img src="assets/screenshots/agent.jpg" width="820" alt="Agent control"></p>
+
+## <img src="assets/icons/cloud-check.svg" width="22" height="22" alt=""> Account and sync (optional)
+
+Press **Account** to sign in with email and password. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on Supabase; each account can read only its own rows.
+
+## <img src="assets/icons/device-mobile.svg" width="22" height="22" alt=""> Android
+
+Not published yet. An APK builds from this source and has not been tried on a real phone. It gets crypto straight from Binance. For gold and forex, sign in to the same account on the PC and the phone, and switch on **Send prices to my phone** on the PC. Keep OpenView and MetaTrader 5 open there.
+
+## <img src="assets/icons/database.svg" width="22" height="22" alt=""> Where prices come from
+
+| Source | Markets | Needs |
 |---|---|---|
-| Binance | Crypto, including PAXG (gold backed) | Nothing. Public data, no key |
-| MetaTrader 5 | Gold, forex, indices, stocks, as your broker lists them | MT5 running with the bridge. See [mt5/README.txt](mt5/README.txt) |
+| Binance | Crypto, including gold-backed PAXG | Nothing. Public data, no key |
+| MetaTrader 5 | Gold, forex, indices and stocks, as your broker lists them | MT5 open with the bridge. It only reads prices |
 
-The MT5 bridge only reads prices. It passes them to the app through files on your computer.
+## <img src="assets/icons/question.svg" width="22" height="22" alt=""> Questions
 
-## 🖼️ Screenshots
+| Question | Answer |
+|---|---|
+| Is it free? | Yes. The source is open under the MIT licence |
+| Can it place trades? | No. It cannot place or see trades |
+| Why does Windows warn me? | The setup file is not code signed yet |
+| Do I need MetaTrader 5? | Only for gold, forex, indices and stocks |
+| Do I need an account? | No. It is only for sync and gold or forex on the phone |
+| Where is my data? | `%APPDATA%\OpenView`. With an account, a copy of your settings and drawings is also stored there |
+| Is it TradingView? | No. OpenView is a separate project |
 
-Screenshots show sample data.
+## <img src="assets/icons/warning.svg" width="22" height="22" alt=""> Limits
 
-<p align="center">
-  <img src="assets/screenshots/layout-light.png" width="820" alt="Four charts, light mode">
-</p>
+- No trading and no account view.
+- Windows 10 and 11. No Android download yet.
+- Not tested on real Windows, a real phone, live Binance or a live MetaTrader 5.
+- Alerts fire only while the app is open.
+- Order blocks, gaps and swings can change as later bars confirm them.
 
-## 🗂️ Your data
+Something wrong? Every error says what happened, how to fix it, and a code: [error codes](docs/errors.md).
 
-Settings, drawings and alerts are in `%APPDATA%\OpenView\state.json`. The uninstaller keeps this folder.
-
-## 🛠️ Build from source
+## <img src="assets/icons/wrench.svg" width="22" height="22" alt=""> Build from source
 
 You need Rust (stable).
 
@@ -98,34 +291,28 @@ cargo test
 cargo build --release
 ```
 
-On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (needs the Windows GNU target, mingw-w64 and NSIS).
+On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (Windows GNU target, mingw-w64, NSIS). The APK needs the Android SDK and NDK and `cargo apk build --release --lib`. `OPENVIEW_DEMO=1` starts the app with sample data and no network.
 
-`OPENVIEW_DEMO=1` starts the app with sample data and no network.
-
-## 🎯 Accuracy
+## <img src="assets/icons/target.svg" width="22" height="22" alt=""> Accuracy
 
 All 142 are checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 116 against public libraries (mostly TA-Lib and smartmoneyconcepts) and 26 against published formulas.
 
-## 📁 Project layout
+## <img src="assets/icons/folder-open.svg" width="22" height="22" alt=""> Project layout
 
 | Folder | Content |
 |---|---|
 | `src/indicators` | Indicator math and registry |
-| `src/feed.rs` | Binance and MetaTrader 5 data |
+| `src/feed.rs`, `src/cloud.rs` | Binance, MetaTrader 5, account |
 | `src/app.rs`, `src/chart.rs` | Interface |
+| `src/agent.rs` | MCP server |
 | `mt5` | Bridge expert advisor |
-| `installer`, `scripts` | NSIS script and build script |
-| `assets` | Logo, icon, fonts, screenshots |
+| `installer`, `scripts` | Windows setup and scripted install |
+| `assets` | Logo, icons, fonts, screenshots |
 
-## 📜 License
+## <img src="assets/icons/scales.svg" width="22" height="22" alt=""> License and credits
 
-OpenView is released under the [MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya.
+[MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya. Published and developed by Jason.
 
-## 🙏 Credits
+[egui](https://github.com/emilk/egui) draws the interface. Icons are [Phosphor](https://phosphoricons.com/) (MIT). IBM Plex (OFL) is the typeface. [opentick](https://github.com/RitOnchain/opentick) was an inspiration. Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-- [egui](https://github.com/emilk/egui) draws the interface.
-- [Phosphor Icons](https://phosphoricons.com/) (MIT) are the icons.
-- IBM Plex (OFL) is the typeface.
-- [opentick](https://github.com/RitOnchain/opentick) was an inspiration.
-
-Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). OpenView is not affiliated with TradingView, MetaQuotes or Binance.
+Not affiliated with TradingView, MetaQuotes or Binance. Not financial advice.
