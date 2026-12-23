@@ -121,6 +121,7 @@ def deals(days):
         "ticket": d.ticket, "position": d.position_id, "symbol": d.symbol, "buy": d.type == 0,
         "entry": d.entry == 0, "volume": d.volume, "price": d.price,
         "profit": d.profit, "commission": d.commission, "swap": d.swap, "time": int(d.time),
+        "reason": int(getattr(d, "reason", 0)),
     } for d in got if d.type in (0, 1)][-500:]
 
 

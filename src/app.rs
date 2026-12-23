@@ -1,5 +1,7 @@
 //! Window layout: toolbar, drawing tools, watchlist, panels and dialogs.
 
+use crate::blur;
+use crate::cue::{self, Cue};
 use crate::motion;
 use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
@@ -81,6 +83,11 @@ pub struct App {
     layout_name: String,
     toast: Option<(String, Instant)>,
     replayed: Instant,
+    speed: f32,
+    /// The newest deal seen, to notice a stop or target being hit.
+    last_deal: Option<u64>,
+    /// Which dialogs were open last frame.
+    shown: u32,
     signals_open: bool,
     /// Theme blend and motion flag last applied to the style.
     styled: (f32, bool, String),
@@ -153,8 +160,13 @@ fn help(ui: &mut egui::Ui, explain: &str) {
 }
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
-    let frame = egui::Frame::window(&ctx.global_style()).multiply_with_opacity(t);
-    egui::Window::new(title)
+    let mut frame = egui::Frame::window(&ctx.global_style());
+    let radius = frame.corner_radius.nw;
+    if blur::ready(ctx) {
+        frame.fill = frame.fill.gamma_multiply(0.82);
+    }
+    let frame = frame.multiply_with_opacity(t);
+    let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .open(open)
         .frame(frame)
@@ -167,6 +179,9 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             ui.set_opacity(t);
             body(ui);
         });
+    if let Some(window) = shown {
+        blur::paint(ctx, window.response.rect, radius, t);
+    }
 }
 
 impl App {
@@ -235,6 +250,9 @@ impl App {
             layout_name: String::new(),
             toast: None,
             replayed: Instant::now(),
+            speed: 1.0,
+            last_deal: None,
+            shown: 0,
             signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
@@ -271,6 +289,14 @@ impl App {
                         merge(bars, bar);
                         if bars.len() > 6000 {
                             bars.drain(..1000);
+                            // Replay counts from the first bar kept.
+                            for i in 0..self.state.layout.count {
+                                let pane = &self.state.layout.panes[i];
+                                if (&pane.symbol, pane.tf) == (&key.0, key.1) {
+                                    let v = &mut self.views[i];
+                                    v.replay = v.replay.map(|n| n.saturating_sub(1000).max(2));
+                                }
+                            }
                         }
                         self.touch(&key);
                     }
@@ -279,6 +305,7 @@ impl App {
                     for a in self.state.alerts.iter_mut().filter(|a| a.symbol == symbol) {
                         if a.check(last) {
                             self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), Instant::now()));
+                            cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
                             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
                         }
                     }
@@ -305,7 +332,18 @@ impl App {
                 Event::Specs(list) => self.trade.specs = list.into_iter().map(|s| (s.name.clone(), s)).collect(),
                 Event::Account(a) => self.trade.account = Some(a),
                 Event::Positions(p) => self.trade.positions = p,
-                Event::Deals(d) => self.trade.deals = d,
+                Event::Deals(d) => {
+                    let newest = d.iter().map(|d| d.ticket).max().unwrap_or(0);
+                    if let Some(seen) = self.last_deal {
+                        for deal in d.iter().filter(|x| x.ticket > seen && !x.entry && matches!(x.reason, 4 | 5)) {
+                            let (cue, what) = if deal.reason == 4 { (Cue::StopHit, "Stop loss") } else { (Cue::TargetHit, "Take profit") };
+                            self.toast = Some((format!("{what} hit on {}: {:+.2}", deal.symbol, deal.profit + deal.commission + deal.swap), Instant::now()));
+                            self.cue(cue);
+                        }
+                    }
+                    self.last_deal = Some(newest.max(self.last_deal.unwrap_or(0)));
+                    self.trade.deals = d;
+                }
                 Event::Value(symbol, per_unit) => {
                     self.trade.values.insert(symbol, per_unit);
                 }
@@ -443,15 +481,13 @@ impl App {
                 let key = self.key(i);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
             }
-            let replaying = self.views[i].replay.is_some();
-            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Replay past bars").clicked() {
-                let key = self.key(i);
-                let n = self.bars.get(&key).map(|b| b.len()).unwrap_or(0);
+            let replaying = self.views[i].replay.is_some() || self.views[i].pick;
+            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there").clicked() {
                 let v = &mut self.views[i];
-                v.replay = if replaying || n < 100 { None } else { Some(n - 80) };
+                v.pick = !replaying;
+                v.replay = None;
                 v.playing = false;
                 v.dirty = true;
-                v.offset = 12.0;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
@@ -668,30 +704,6 @@ impl App {
                     .on_hover_text(text);
                 ui.add_space(8.0);
             }
-            let replaying = self.views[self.active].replay.is_some();
-            let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), replaying);
-            if t > 0.0 {
-                ui.set_opacity(t);
-                ui.separator();
-                let v = &mut self.views[self.active];
-                if ui.button(if v.playing { icon::PAUSE } else { icon::PLAY }).on_hover_text("Play or pause the replay").clicked() {
-                    v.playing = !v.playing;
-                }
-                if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
-                    v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
-                    v.dirty = true;
-                }
-                if ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar").clicked() {
-                    v.replay = v.replay.map(|n| n + 1);
-                    v.dirty = true;
-                }
-                if ui.button("Exit replay").on_hover_text("Back to live prices").clicked() {
-                    v.replay = None;
-                    v.playing = false;
-                    v.dirty = true;
-                }
-                ui.set_opacity(1.0);
-            }
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(11.5)).color(pal.mute));
@@ -738,33 +750,70 @@ impl App {
         }
         let mut open = true;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(520.0));
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("Search {} indicators", ALL.len())).desired_width(f32::INFINITY));
-            let mut cats = vec!["All"];
+            let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
+            ui.set_width(width);
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
+            ui.add_space(4.0);
+            let mut cats = vec!["Favorites", "All"];
             for i in ALL {
                 if !cats.contains(&i.category) {
                     cats.push(i.category);
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                for c in cats {
-                    ui.selectable_value(&mut self.category, c, c);
-                }
-            });
-            ui.separator();
             let q = self.query.to_lowercase();
-            let studies = &mut self.state.layout.panes[self.active].studies;
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, false]).show(ui, |ui| {
-                for ind in ALL.iter().filter(|i| (self.category == "All" || i.category == self.category) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))) {
-                    let used = studies.iter().filter(|s| s.id == ind.id).count();
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(ind.name).min_size(vec2(360.0, 26.0))).clicked() && studies.len() < 12 {
-                            studies.push(Study::new(ind.id, ind.defaults()));
-                            self.views[self.active].dirty = true;
+            let side = if width > 460.0 { 150.0 } else { 110.0 };
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(side);
+                    ui.spacing_mut().button_padding = vec2(10.0, 7.0);
+                    for c in cats {
+                        let glyph = if c == "Favorites" { format!("{}  ", icon::STAR) } else { String::new() };
+                        let chip = egui::Button::new(format!("{glyph}{c}")).selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text("");
+                        if ui.add(chip).clicked() {
+                            self.category = c;
                         }
-                        ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
-                    });
-                }
+                    }
+                });
+                ui.separator();
+                let studies = &mut self.state.layout.panes[self.active].studies;
+                let favorites = &mut self.state.favorites;
+                let right = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(right, 440.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right);
+                egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, false]).show(ui, |ui| {
+                    let list: Vec<_> = ALL.iter().filter(|i| {
+                        let here = match self.category {
+                            "All" => true,
+                            "Favorites" => favorites.iter().any(|f| f == i.id),
+                            c => i.category == c,
+                        };
+                        // Typing searches everything.
+                        (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
+                    }).collect();
+                    for ind in &list {
+                        let used = studies.iter().filter(|s| s.id == ind.id).count();
+                        ui.horizontal(|ui| {
+                            let starred = favorites.iter().position(|f| f == ind.id);
+                            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
+                            if ui.add(egui::Button::new(star).frame(false)).on_hover_text("Favorite").clicked() {
+                                match starred {
+                                    Some(at) => _ = favorites.remove(at),
+                                    None => favorites.push(ind.id.to_string()),
+                                }
+                            }
+                            let row = egui::Button::new(ind.name).frame_when_inactive(false).min_size(vec2(ui.available_width() - 90.0, 30.0)).right_text("");
+                            if ui.add(row).clicked() && studies.len() < 12 {
+                                studies.push(Study::new(ind.id, ind.defaults()));
+                                self.views[self.active].dirty = true;
+                            }
+                            ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
+                        });
+                    }
+                    if list.is_empty() {
+                        ui.label(RichText::new(if q.is_empty() { "Press a star to keep an indicator here." } else { "No indicator matches." }).color(pal.mute));
+                    }
+                });
+                });
             });
         });
         self.indicators_open &= open;
@@ -1323,6 +1372,7 @@ impl App {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
+                    per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -1348,6 +1398,7 @@ impl App {
                 if new && self.state.signals.alerts && view.replay.is_none() {
                     let side = if s.buy { "Buy" } else { "Sell" };
                     self.toast = Some((format!("{side} signal on {} at {}", pane.symbol.name, price(s.entry)), Instant::now()));
+                    cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
                 }
                 view.announced = Some(s.t);
@@ -1406,12 +1457,126 @@ impl App {
         }
     }
 
+    fn cue(&self, cue: Cue) {
+        cue::play(cue, self.state.sound, self.state.vibrate);
+    }
+
+    fn open_dialogs(&self) -> u32 {
+        [
+            self.picking.is_some(),
+            self.indicators_open,
+            self.editing.is_some(),
+            self.alert_open,
+            self.settings.is_some(),
+            self.levels_open,
+            self.smc_open,
+            self.colours_open,
+            self.agent_open,
+            self.account_open,
+            self.signals_open,
+            self.trade.has_ticket(),
+            self.trade.has_bulk(),
+            self.trade.guards,
+            self.trade.has_split(),
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, &on)| mask | (u32::from(on) << i))
+    }
+
+    fn close_dialogs(&mut self, mask: u32) {
+        let on = |i: u32| mask & (1 << i) != 0;
+        if on(0) {
+            self.picking = None;
+        }
+        self.indicators_open &= !on(1);
+        if on(2) {
+            self.editing = None;
+        }
+        self.alert_open &= !on(3);
+        if on(4) {
+            self.settings = None;
+        }
+        self.levels_open &= !on(5);
+        self.smc_open &= !on(6);
+        self.colours_open &= !on(7);
+        self.agent_open &= !on(8);
+        self.account_open &= !on(9);
+        self.signals_open &= !on(10);
+        self.trade.close(on(11), on(12), on(13), on(14));
+    }
+
+    /// Only one dialog is up: a new one closes the rest, and so does a click on
+    /// the chart or a panel.
+    fn one_dialog(&mut self, ctx: &egui::Context) {
+        let now = self.open_dialogs();
+        let new = now & !self.shown;
+        if self.shown == 0 && now != 0 {
+            blur::request(ctx);
+        } else if now == 0 {
+            blur::forget(ctx);
+        }
+        if new != 0 {
+            // Keep the newest; the rest go.
+            self.close_dialogs(now & !(1 << (31 - new.leading_zeros())));
+        } else if now != 0 && now == self.shown {
+            let outside = ctx.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
+            let below = outside.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order == egui::Order::Background);
+            if below {
+                self.close_dialogs(now);
+            }
+        }
+        self.shown = self.open_dialogs();
+    }
+
+    fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let v = &mut self.views[self.active];
+        let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), v.replay.is_some() || v.pick);
+        ui.set_opacity(t);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = vec2(10.0, 6.0);
+            if ui.selectable_label(v.pick, format!("{}  Select bar", icon::SCISSORS)).clicked() {
+                v.pick = !v.pick;
+                v.playing = false;
+            }
+            ui.separator();
+            ui.add_enabled_ui(v.replay.is_some(), |ui| {
+                let play = if v.playing { format!("{}  Pause", icon::PAUSE) } else { format!("{}  Play", icon::PLAY) };
+                if ui.button(play).clicked() {
+                    v.playing = !v.playing;
+                }
+                if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
+                    v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
+                    v.dirty = true;
+                }
+                if ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar").clicked() {
+                    v.replay = v.replay.map(|n| n + 1);
+                    v.dirty = true;
+                }
+                for (speed, name) in [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")] {
+                    ui.selectable_value(&mut self.speed, speed, name);
+                }
+            });
+            if v.replay.is_none() {
+                ui.label(RichText::new("Click a bar on the chart to start there.").color(pal.mute));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(icon::X).on_hover_text("Back to live prices").clicked() {
+                    v.replay = None;
+                    v.pick = false;
+                    v.playing = false;
+                    v.dirty = true;
+                }
+            });
+        });
+    }
+
     fn replay_step(&mut self, ctx: &egui::Context) {
         if !self.views.iter().any(|v| v.playing) {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
-        if self.replayed.elapsed() < Duration::from_millis(400) {
+        if self.replayed.elapsed() < Duration::from_secs_f32(0.4 / self.speed) {
             return;
         }
         self.replayed = Instant::now();
@@ -1454,6 +1619,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         openview::cloud::drawn();
         chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
+        if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
+            self.cue(Cue::Tap);
+        }
+        if self.shown != 0 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_dialogs(u32::MAX);
+        }
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
@@ -1471,12 +1642,16 @@ impl eframe::App for App {
             egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
             if self.trade.prefs.panel && !cfg!(target_os = "android") {
-                egui::Panel::bottom("trade").resizable(true).default_size(150.0).size_range(70.0..=420.0).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+                let most = (ctx.content_rect().height() * 0.75).max(200.0);
+                egui::Panel::bottom("trade").resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
             }
             egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show(ui, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
             egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
+        }
+        if self.views[self.active].replay.is_some() || self.views[self.active].pick {
+            egui::Panel::bottom("replay").frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| {
             // The dashboard and the charts fade into each other.
@@ -1514,7 +1689,7 @@ impl eframe::App for App {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
-                    ui.label(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0));
+                    ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0)).extend());
                 });
             });
         }
@@ -1523,6 +1698,7 @@ impl eframe::App for App {
                 egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
             });
         }
+        self.one_dialog(&ctx);
         self.remember(&ctx);
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));

@@ -194,7 +194,8 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 
 <p align="center"><img src="assets/screenshots/trade.jpg" width="820" alt="Orders, positions and bulk actions"></p>
 
-- Buy and sell at market, with stop loss and take profit. Drag their lines on the chart.
+- Buy and sell at market. Set stop loss and take profit as money ("lose at most 50") or as a price, or drag their lines on the chart.
+- One-click: every button acts on one press. Off by default.
 - Positions and history, as in MetaTrader's Toolbox.
 - In one press: set stops on many, move to breakeven, close half, reverse, close profitable, close losing, close all. Tick rows to limit any of these.
 - Lot size worked out from the share of equity you want to risk.

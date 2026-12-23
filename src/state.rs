@@ -162,6 +162,11 @@ pub struct State {
     pub phone_relay: bool,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
+    /// Starred indicator ids.
+    pub favorites: Vec<String>,
+    pub sound: bool,
+    /// The phone only.
+    pub vibrate: bool,
 }
 
 pub fn drawing_key(s: &Symbol) -> String {
@@ -193,6 +198,9 @@ impl Default for State {
             agent_control: false,
             phone_relay: false,
             levels: BTreeMap::new(),
+            favorites: Vec::new(),
+            sound: true,
+            vibrate: true,
         }
     }
 }

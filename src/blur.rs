@@ -1,0 +1,91 @@
+//! Frosted glass behind dialogs. egui has no backdrop blur, so the window is
+//! photographed as a dialog opens, shrunk, softened and drawn under it.
+
+use eframe::egui::{self, Color32, ColorImage, Id, LayerId, Order, Rect};
+
+const SHRINK: usize = 6;
+
+fn store() -> Id {
+    Id::unique("blur-texture")
+}
+
+pub fn request(ctx: &egui::Context) {
+    let keep = ctx.clone();
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {
+        let texture = keep.load_texture("blur", soften(&shot), egui::TextureOptions::LINEAR);
+        keep.data_mut(|d| d.insert_temp(store(), texture));
+        keep.request_repaint();
+    })));
+}
+
+pub fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<egui::TextureHandle>(store()));
+}
+
+pub fn ready(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<egui::TextureHandle>(store())).is_some()
+}
+
+/// Under `rect`: above the panels, below every window.
+pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
+    let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(store())) else { return };
+    let screen = ctx.content_rect();
+    let at = |p: egui::Pos2| egui::pos2((p.x - screen.left()) / screen.width(), (p.y - screen.top()) / screen.height());
+    let shape = egui::epaint::RectShape::filled(rect, radius, Color32::WHITE.gamma_multiply(opacity))
+        .with_texture(texture.id(), Rect::from_min_max(at(rect.min), at(rect.max)));
+    ctx.layer_painter(LayerId::new(Order::Background, Id::unique("blur-layer"))).add(shape);
+}
+
+/// Average blocks of pixels, then two box passes.
+fn soften(image: &ColorImage) -> ColorImage {
+    let [w, h] = image.resolution();
+    let (sw, sh): (usize, usize) = ((w / SHRINK).max(1), (h / SHRINK).max(1));
+    let average = |sum: [u32; 3], n: u32| Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8);
+    let add = |sum: &mut [u32; 3], c: Color32| {
+        sum[0] += u32::from(c.r());
+        sum[1] += u32::from(c.g());
+        sum[2] += u32::from(c.b());
+    };
+    let mut small = vec![Color32::BLACK; sw * sh];
+    for y in 0..sh {
+        for x in 0..sw {
+            let (mut sum, mut n) = ([0; 3], 0);
+            for j in y * SHRINK..((y + 1) * SHRINK).min(h) {
+                for i in x * SHRINK..((x + 1) * SHRINK).min(w) {
+                    add(&mut sum, image.pixels()[j * w + i]);
+                    n += 1;
+                }
+            }
+            small[y * sw + x] = average(sum, n.max(1));
+        }
+    }
+    for _ in 0..2 {
+        let from = small.clone();
+        for y in 0..sh {
+            for x in 0..sw {
+                let (mut sum, mut n) = ([0u32; 3], 0u32);
+                for j in y.saturating_sub(2)..(y + 3).min(sh) {
+                    for i in x.saturating_sub(2)..(x + 3).min(sw) {
+                        add(&mut sum, from[j * sw + i]);
+                        n += 1;
+                    }
+                }
+                small[y * sw + x] = average(sum, n);
+            }
+        }
+    }
+    ColorImage::new([sw, sh], small)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn softening_shrinks_and_keeps_a_flat_colour() {
+        let grey = Color32::from_rgb(40, 40, 40);
+        let out = soften(&ColorImage::filled([60, 31], grey));
+        assert_eq!(out.resolution(), [10, 5]);
+        assert!(out.pixels().iter().all(|&p| p == grey));
+    }
+}

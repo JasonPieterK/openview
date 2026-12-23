@@ -37,6 +37,8 @@ pub struct View {
     pub manual: Option<(f64, f64)>,
     /// Bars shown in replay mode.
     pub replay: Option<usize>,
+    /// Waiting for a click on the bar replay starts from.
+    pub pick: bool,
     pub playing: bool,
     pub studies: Vec<Output>,
     pub signals: signals::Report,
@@ -63,7 +65,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
     }
 }
 
@@ -159,6 +161,8 @@ pub struct Trade {
     pub positions: Vec<openview::mt5::Position>,
     pub volume: f64,
     pub step: f64,
+    /// Money per lot per 1.0 move; 0 until the terminal has said.
+    pub per_unit: f64,
 }
 
 pub struct Ctx<'a> {
@@ -447,7 +451,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if scroll.y != 0.0 {
             view.zoom((scroll.y * 0.0025).exp(), 0.0);
         }
-        view.offset += scroll.x / view.bar_w;
+        view.offset -= scroll.x / view.bar_w;
     }
     if time_resp.contains_pointer() && scroll.y != 0.0 {
         view.zoom((scroll.y * 0.0025).exp(), 0.0);
@@ -471,7 +475,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if view.fling != 0.0 {
         let dt = ui.input(|i| i.stable_dt).min(0.05);
         view.offset += view.fling * dt;
-        view.fling *= (-6.0 * dt).exp();
+        view.fling *= (-4.5 * dt).exp();
         if view.fling.abs() * view.bar_w < 12.0 {
             view.fling = 0.0;
         }
@@ -539,7 +543,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     if resp.dragged_by(egui::PointerButton::Primary) && !drawing_tool {
         let d = resp.drag_delta();
-        view.offset += d.x / bw;
+        view.offset -= d.x / bw;
         view.lifted += d.y;
         let mut moved = d.y;
         if view.manual.is_none() && view.lifted.abs() > 10.0 {
@@ -556,7 +560,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         // A flick keeps sliding; a slow release stays where it is.
         let speed = ui.input(|i| i.pointer.velocity().x);
         if speed.abs() > 250.0 {
-            view.fling = speed / bw;
+            view.fling = -speed / bw;
         }
     }
     let axis_wheel = if axis_resp.contains_pointer() { scroll.y } else { 0.0 };
@@ -908,6 +912,24 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     extras::tags(&painter, plot_right, list);
 
+    // Choosing where replay starts: what would be hidden is greyed.
+    if view.pick {
+        if let Some(p) = hover {
+            let i = index_at(p.x).round().clamp(1.0, (n - 1) as f32);
+            let at = x(i) + bw / 2.0;
+            painter.rect_filled(Rect::from_min_max(pos2(at, rect.top()), pos2(plot_right, rect.bottom() - TIME_H)), 0.0, pal.bg.gamma_multiply(0.72));
+            painter.vline(at, rect.top()..=rect.bottom() - TIME_H, Stroke::new(2.0, pal.accent));
+            painter.text(pos2(at, rect.top() + 14.0), Align2::CENTER_CENTER, format!("{}  Replay from here", icon::SCISSORS), ui_font(12.0), pal.ink);
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                view.replay = Some(i as usize + 1);
+                view.pick = false;
+                view.dirty = true;
+                view.offset = 12.0;
+            }
+        }
+    }
+
     // Open positions: entry, stop and target lines that drag like MetaTrader's.
     if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none()) {
         for p in &t.positions {
@@ -946,7 +968,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], stroke, 7.0, 3.0));
                 let text = match k {
                     0 => format!("{side} {}   {total:+.2}", p.volume),
-                    _ => format!("{name} {}", price(scale.value(y))),
+                    _ => {
+                        let at = scale.value(y);
+                        let money = (at - p.open) * if p.buy { 1.0 } else { -1.0 } * p.volume * t.per_unit;
+                        if t.per_unit > 0.0 { format!("{name} {}   {money:+.2}", price(at)) } else { format!("{name} {}", price(at)) }
+                    }
                 };
                 let g = painter.layout_no_wrap(text, mono(11.0), pal.panel);
                 let at = Rect::from_min_size(pos2(plot_right - g.size().x - 40.0, y - 9.0), vec2(g.size().x + 10.0, 18.0));

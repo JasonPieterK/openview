@@ -64,6 +64,9 @@ pub struct Deal {
     pub commission: f64,
     pub swap: f64,
     pub time: i64,
+    /// Why the terminal made it: 4 a stop loss, 5 a take profit.
+    #[serde(default)]
+    pub reason: u8,
 }
 
 /// What the broker says about a symbol.
