@@ -8,7 +8,6 @@ description = "Open-source chart-only market viewer"
 [dependencies]
 egui-phosphor = "0.15"
 getrandom = "0.3"
-qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
@@ -22,7 +21,6 @@ tungstenite = { version = "0.30", features = ["native-tls"] }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "android-native-activity"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
-jni = "0.21"
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 [lib]
@@ -49,18 +47,6 @@ icon = "@mipmap/ic_launcher"
 config_changes = "orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|uiMode"
 launch_mode = "singleTask"
 exported = true
-
-# Scanning the pairing code with the camera app opens OpenView.
-[[package.metadata.android.application.activity.intent_filter]]
-actions = ["android.intent.action.MAIN"]
-categories = ["android.intent.category.LAUNCHER"]
-
-[[package.metadata.android.application.activity.intent_filter]]
-actions = ["android.intent.action.VIEW"]
-categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
-
-[[package.metadata.android.application.activity.intent_filter.data]]
-scheme = "openview"
 
 [profile.release]
 lto = true

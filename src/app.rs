@@ -37,11 +37,10 @@ pub struct App {
     colours_open: bool,
     agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
     agent_open: bool,
-    hub: Option<openview::relay::Hub>,
-    phone_open: bool,
-    /// Address and code as typed on the phone's keypad.
-    pair_text: [String; 2],
-    pair_field: usize,
+    account: Option<account::Account>,
+    account_open: bool,
+    /// Email and password as typed.
+    login: [String; 2],
     /// What the agent changed, and the states to go back to.
     log: Vec<(Instant, String)>,
     undo: Vec<State>,
@@ -82,6 +81,8 @@ pub struct App {
 #[path = "app_agent.rs"]
 mod app_agent;
 
+#[path = "account.rs"]
+mod account;
 #[path = "phone.rs"]
 mod phone;
 
@@ -160,10 +161,9 @@ impl App {
                 wanted.then(|| openview::agent::serve(openview::agent::info_path(), move || ctx.request_repaint()).ok()).flatten()
             },
             agent_open: false,
-            hub: None,
-            phone_open: false,
-            pair_text: Default::default(),
-            pair_field: 0,
+            account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
+            account_open: false,
+            login: Default::default(),
             log: Vec::new(),
             undo: Vec::new(),
             look_name: String::new(),
@@ -268,16 +268,16 @@ impl App {
                 watch.push(a.symbol.clone());
             }
         }
-        if let Some(hub) = &mut self.hub {
-            let phones = hub.wishes();
-            for k in phones.charts {
-                if !charts.contains(&k) {
-                    charts.push(k);
+        // What a phone asks for through the account.
+        if let Some(a) = &self.account {
+            for k in &a.wanted.charts {
+                if !charts.contains(k) {
+                    charts.push(k.clone());
                 }
             }
-            for s in phones.watch {
-                if !watch.contains(&s) {
-                    watch.push(s);
+            for s in &a.wanted.watch {
+                if !watch.contains(s) {
+                    watch.push(s.clone());
                 }
             }
         }
@@ -576,7 +576,11 @@ impl App {
             for (src, (ok, text)) in &self.status {
                 let name = if *src == src_id(Source::Binance) { "Binance" } else { "MT5" };
                 let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
-                let short: String = text.chars().take(60).collect();
+                // Long errors show what happened and the code; hovering gives the fix.
+                let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
+                    (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
+                    _ => text.chars().take(60).collect(),
+                };
                 ui.label(RichText::new(format!("{glyph} {name}: {short}")).size(11.5).color(if *ok { pal.up } else { pal.mute }))
                     .on_hover_text(text);
                 ui.add_space(8.0);
@@ -611,8 +615,8 @@ impl App {
                 if ui.ctx().content_rect().width() < 700.0 {
                     return;
                 }
-                if ui.button(RichText::new(format!("{}  Phone", icon::DEVICE_MOBILE)).size(11.5)).on_hover_text("Link your phone for gold and forex").clicked() {
-                    self.phone_open = !self.phone_open;
+                if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(11.5)).on_hover_text("Sign in to keep your devices in step").clicked() {
+                    self.account_open = !self.account_open;
                 }
                 let label = if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if self.state.agent_control { pal.accent } else { pal.mute };
@@ -1181,7 +1185,7 @@ impl App {
         if now != self.saved {
             match self.state.save(&self.path) {
                 Ok(()) => self.saved = now,
-                Err(e) => self.toast = Some((format!("Could not save settings: {e}"), Instant::now())),
+                Err(e) => self.toast = Some((openview::errors::SAVE.report(&e.to_string()), Instant::now())),
             }
         }
     }
@@ -1192,11 +1196,12 @@ impl eframe::App for App {
         self.pump(ctx);
         self.wishes();
         self.serve_agent(ctx);
-        self.serve_phones(ctx);
+        self.sync(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        openview::cloud::drawn();
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
@@ -1227,7 +1232,7 @@ impl eframe::App for App {
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);
-        self.phone_window(&ctx);
+        self.account_window(&ctx);
         self.signal_window(&ctx);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
