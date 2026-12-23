@@ -1,0 +1,158 @@
+//! The two floating bars of TradingView: favourite drawing tools, and the
+//! controls of the selected drawing. Both can be dragged anywhere.
+
+use super::*;
+use eframe::egui::color_picker::{color_edit_button_srgba, Alpha};
+use openview::draw::{Drawing, Look};
+
+const FAVOURITES: [Tool; 10] = [Tool::Trend, Tool::HLine, Tool::Channel, Tool::Arrow, Tool::Rect, Tool::FibRetracement, Tool::FibExtension, Tool::Text, Tool::Measure, Tool::Brush];
+
+/// A small floating strip with a grip to move it by.
+fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palette, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).movable(true).pivot(Align2::CENTER_CENTER).default_pos(at).constrain_to(bounds).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add(egui::Label::new(RichText::new(icon::DOTS_SIX_VERTICAL).size(18.0).color(pal.mute)).selectable(false)).on_hover_cursor(egui::CursorIcon::Grab);
+                body(ui);
+            });
+        });
+    });
+}
+
+fn swatch(ui: &mut egui::Ui, glyph: &str, tip: &str, value: &mut Option<[u8; 4]>, fallback: Color32) {
+    let now = value.map_or(fallback, |c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
+    let mut picked = now;
+    ui.label(RichText::new(glyph).size(18.0));
+    color_edit_button_srgba(ui, &mut picked, Alpha::OnlyBlend).on_hover_text(tip);
+    if picked != now {
+        *value = Some(picked.to_srgba_unmultiplied());
+    }
+}
+
+impl App {
+    pub(super) fn drawing_bars(&mut self, ctx: &egui::Context, pal: Palette, chart: Rect) {
+        if phone::compact(ctx) && self.selected.is_none() {
+            return;
+        }
+        // The first frames can be laid out before the window has its size.
+        if !phone::compact(ctx) && ctx.cumulative_frame_nr() > 10 {
+            let at = pos2(chart.center().x, chart.bottom() - 70.0);
+            let mut picked = None;
+            strip(ctx, "favourite-tools", at, chart, pal, |ui| {
+                for tool in FAVOURITES {
+                    if tool_button(ui, pal, tool_glyph(tool), tool.name(), self.tool == Some(tool)) {
+                        picked = Some(tool);
+                    }
+                }
+            });
+            if let Some(tool) = picked {
+                self.tool = (self.tool != Some(tool)).then_some(tool);
+                self.pending.clear();
+                self.selected = None;
+            }
+        }
+        self.selection_bar(ctx, pal, chart);
+    }
+
+    fn selection_bar(&mut self, ctx: &egui::Context, pal: Palette, chart: Rect) {
+        let symbol = self.state.layout.panes[self.active].symbol.clone();
+        let key = drawing_key(&symbol);
+        let Some(i) = self.selected else { return };
+        let templates = &mut self.state.templates;
+        let Some(list) = self.state.drawings.get_mut(&key).filter(|l| i < l.len()) else { return };
+        let (mut delete, mut clone, mut front, mut alert) = (false, false, false, None);
+        let d: &mut Drawing = &mut list[i];
+        // A trend line's alert is set at its latest end.
+        let level = d.at.last().map(|a| a.p);
+        strip(ctx, "selected-drawing", pos2(chart.center().x, chart.top() + 30.0), chart, pal, |ui| {
+            ui.menu_button(RichText::new(icon::SQUARES_FOUR).size(18.0), |ui| {
+                if ui.button("Save as template").clicked() && templates.len() < 20 {
+                    let name = format!("{} {}", d.tool.name(), templates.len() + 1);
+                    templates.push((name, d.look));
+                }
+                if ui.button("Reset to default").clicked() {
+                    d.look = Look::default();
+                }
+                if !templates.is_empty() {
+                    ui.separator();
+                }
+                let mut drop = None;
+                for (k, (name, look)) in templates.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        if ui.button(name).clicked() {
+                            d.look = *look;
+                        }
+                        if ui.small_button(icon::X).on_hover_text("Remove this template").clicked() {
+                            drop = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = drop {
+                    templates.remove(k);
+                }
+            }).response.on_hover_text("Templates");
+            swatch(ui, icon::PENCIL_SIMPLE, "Line colour and opacity", &mut d.look.color, pal.accent);
+            swatch(ui, icon::TEXT_T, "Text colour and opacity", &mut d.look.text, pal.ink);
+            ui.menu_button(format!("{}  {}px", icon::MINUS, d.look.width), |ui| {
+                for w in [1.0, 1.5, 2.0, 3.0, 4.0] {
+                    ui.selectable_value(&mut d.look.width, w, format!("{w} px"));
+                }
+            }).response.on_hover_text("Line width");
+            ui.menu_button(["Solid", "Dashed", "Dotted"][usize::from(d.look.dash.min(2))], |ui| {
+                for (k, name) in ["Solid", "Dashed", "Dotted"].into_iter().enumerate() {
+                    ui.selectable_value(&mut d.look.dash, k as u8, name);
+                }
+            }).response.on_hover_text("Line style");
+            ui.menu_button(RichText::new(icon::GEAR_SIX).size(18.0), |ui| {
+                ui.label(d.tool.name());
+                if d.tool == Tool::Text {
+                    ui.add(egui::TextEdit::singleline(&mut d.text).desired_width(180.0));
+                }
+                for (k, a) in d.at.iter_mut().enumerate().take(4) {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Price {}", k + 1));
+                        let speed = (a.p.abs() / 10_000.0).max(0.00001);
+                        ui.add_enabled(!d.look.locked, egui::DragValue::new(&mut a.p).speed(speed).max_decimals(5));
+                    });
+                }
+            }).response.on_hover_text("Settings");
+            if ui.button(RichText::new(icon::ALARM).size(18.0)).on_hover_text("Alert at this price").clicked() {
+                alert = level;
+            }
+            let lock = if d.look.locked { icon::LOCK_SIMPLE } else { icon::LOCK_SIMPLE_OPEN };
+            if tool_button(ui, pal, lock, if d.look.locked { "Unlock" } else { "Lock" }, d.look.locked) {
+                d.look.locked = !d.look.locked;
+            }
+            delete = ui.button(RichText::new(icon::TRASH).size(18.0)).on_hover_text("Delete (Del)").clicked();
+            ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
+                clone = ui.button("Clone").clicked();
+                front = ui.button("Bring to front").clicked();
+            }).response.on_hover_text("More");
+        });
+        if clone {
+            let mut copy = list[i].clone();
+            for a in &mut copy.at {
+                a.p *= 1.0005;
+            }
+            list.push(copy);
+            self.selected = Some(list.len() - 1);
+        }
+        if front {
+            let d = list.remove(i);
+            list.push(d);
+            self.selected = Some(list.len() - 1);
+        }
+        if delete {
+            self.delete_selected();
+        }
+        if let Some(level) = alert {
+            let key = self.key(self.active);
+            let last = self.quotes.get(&symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
+            if let Some(last) = last {
+                self.state.alerts.push(Alert::new(symbol.clone(), level, last));
+                self.toast = Some((format!("Alert on {} at {}", symbol.name, price(level)), Instant::now()));
+            }
+        }
+    }
+}

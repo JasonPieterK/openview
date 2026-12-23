@@ -148,6 +148,8 @@ pub struct State {
     /// Keyed by `drawing_key`.
     pub drawings: BTreeMap<String, Vec<Drawing>>,
     pub alerts: Vec<Alert>,
+    /// Saved drawing styles, by name.
+    pub templates: Vec<(String, crate::draw::Look)>,
     pub show_watch: bool,
     pub signals: crate::signals::Settings,
     /// Ease panels, prices and transitions.
@@ -190,6 +192,7 @@ impl Default for State {
             ],
             drawings: BTreeMap::new(),
             alerts: Vec::new(),
+            templates: Vec::new(),
             show_watch: true,
             signals: Default::default(),
             motion: true,
