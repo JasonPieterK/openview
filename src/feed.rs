@@ -63,11 +63,11 @@ impl Feeds {
             spawn(demo_loop);
         } else {
             spawn(binance_loop);
-            // A phone has no MetaTrader: those prices come from the paired PC.
+            // A phone has no MetaTrader: those prices come from your PC, through the account.
             #[cfg(not(target_os = "android"))]
             spawn(mt5_loop);
             #[cfg(target_os = "android")]
-            spawn(|rx, out: Out| crate::relay::client(crate::relay::link_path(), rx, move |e| out.send(e)));
+            spawn(|rx, out: Out| crate::cloud::phone(rx, move |e| out.send(e)));
         }
         Feeds { wants, events, last: Want::default() }
     }
@@ -176,7 +176,7 @@ fn agent() -> ureq::Agent {
 }
 
 /// Desktop uses the operating system's certificates; Android the bundled Mozilla list.
-fn tls() -> ureq::tls::TlsConfig {
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
     #[cfg(not(target_os = "android"))]
     let c = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier);
     #[cfg(target_os = "android")]
@@ -247,7 +247,7 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                     out.send(Event::Symbols(Source::Binance, names));
                 }
                 Err(e) => {
-                    out.send(Event::Status(Source::Binance, false, format!("No connection: {e}")));
+                    out.send(Event::Status(Source::Binance, false, crate::errors::BINANCE_DOWN.report(&e)));
                     retry_at = Instant::now() + Duration::from_secs(5);
                 }
             }
@@ -267,7 +267,7 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                         out.send(Event::History(key.clone(), bars));
                     }
                     Err(e) => {
-                        out.send(Event::Status(Source::Binance, false, format!("History failed: {e}")));
+                        out.send(Event::Status(Source::Binance, false, crate::errors::HISTORY.report(&e)));
                         retry_at = Instant::now() + Duration::from_secs(5);
                         break;
                     }
@@ -279,7 +279,7 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
             subscribed.clear();
             heard = Instant::now();
             if ws.is_none() {
-                out.send(Event::Status(Source::Binance, false, "Stream unreachable, retrying".into()));
+                out.send(Event::Status(Source::Binance, false, crate::errors::BINANCE_DOWN.report("")));
                 retry_at = Instant::now() + Duration::from_secs(5);
             }
         }
@@ -385,7 +385,7 @@ fn mt5_loop(rx: Receiver<Want>, out: Out) {
         }
         // status.csv is rewritten every second by the bridge.
         if !age(&dir.join("status.csv")).is_some_and(|a| a < Duration::from_secs(10)) {
-            out.send(Event::Status(Source::Mt5, false, "Start MetaTrader 5 with the OpenView bridge".into()));
+            out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("")));
             seen.clear();
             listed = false;
             sent.clear();

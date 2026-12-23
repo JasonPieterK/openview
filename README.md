@@ -30,7 +30,7 @@ The installer is not code signed, so Windows SmartScreen can show a warning.
 
 ## Android
 
-The phone app gets crypto straight from Binance. Gold and forex come from your PC: on the PC press **Phone**, switch it on, and point the phone's camera at the code. Both must be on the same Wi-Fi, with OpenView open on the PC.
+The phone app gets crypto straight from Binance. Gold and forex come from your PC: make an account under **Account** on both, sign in, and switch on **Send prices to my phone** on the PC. Keep OpenView and MetaTrader open there. It works on any network, sends only while the phone app is open, and reconnects by itself.
 
 The APK is built by the `android` workflow (Actions tab).
 

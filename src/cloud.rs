@@ -1,0 +1,397 @@
+//! Optional account: settings follow you between devices, and the PC can pass gold and
+//! forex to your phone from anywhere. Only the public key is here; row level security
+//! on the server limits every account to its own rows.
+
+use crate::core::{Bar, Source, Symbol};
+use crate::errors;
+use crate::feed::{Event, Key, Want};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+pub const URL: &str = "https://ouowvdjtxsabldingqrf.supabase.co";
+pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
+
+/// Settings that belong to one device and never travel.
+const LOCAL: [&str; 2] = ["agent_control", "phone_relay"];
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub email: String,
+    pub access: String,
+    pub refresh: String,
+}
+
+pub struct Client {
+    base: String,
+    http: ureq::Agent,
+    path: PathBuf,
+    pub session: Option<Session>,
+}
+
+pub fn session_path() -> PathBuf {
+    std::env::var_os("OPENVIEW_STATE").map(PathBuf::from).unwrap_or_else(crate::state::State::path).with_file_name("account.json")
+}
+
+impl Client {
+    pub fn new(base: &str, path: PathBuf) -> Client {
+        let session = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let mut config = ureq::Agent::config_builder();
+        // A server on this computer (the tests) is never reached through a proxy.
+        if base.starts_with("http://127.0.0.1") {
+            config = config.proxy(None);
+        }
+        let http = config
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false)
+            .tls_config(crate::feed::tls())
+            .build()
+            .into();
+        Client { base: base.to_string(), http, path, session }
+    }
+
+    fn keep(&mut self, session: Option<Session>) {
+        match &session {
+            Some(s) => {
+                let _ = std::fs::remove_file(&self.path);
+                let mut o = std::fs::OpenOptions::new();
+                o.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+                if let Ok(mut f) = o.open(&self.path) {
+                    let _ = std::io::Write::write_all(&mut f, serde_json::to_string(s).unwrap_or_default().as_bytes());
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+        self.session = session;
+    }
+
+    /// One request; the answer is the status and the JSON body.
+    fn raw(&self, method: &str, path: &str, body: Option<&Value>, prefer: &str) -> Result<(u16, Value), String> {
+        let url = format!("{}{path}", self.base);
+        let bearer = format!("Bearer {}", self.session.as_ref().map_or(KEY, |s| &s.access));
+        let offline = |_| errors::ACCOUNT_DOWN.report("");
+        let mut response = match (method, body) {
+            ("GET", _) => self.http.get(&url).header("apikey", KEY).header("Authorization", &bearer).call().map_err(offline)?,
+            (_, b) => self
+                .http
+                .post(&url)
+                .header("apikey", KEY)
+                .header("Authorization", &bearer)
+                .header("Content-Type", "application/json")
+                .header("Prefer", prefer)
+                .send(b.map(Value::to_string).unwrap_or_default())
+                .map_err(offline)?,
+        };
+        let status = response.status().as_u16();
+        let text = response.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| e.to_string())?;
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    }
+
+    fn message(status: u16, v: &Value) -> String {
+        ["msg", "message", "error_description"].iter().find_map(|k| v[*k].as_str()).map(String::from).unwrap_or_else(|| format!("Server said {status}"))
+    }
+
+    fn take_session(&mut self, email: &str, v: &Value) -> bool {
+        let (Some(access), Some(refresh)) = (v["access_token"].as_str(), v["refresh_token"].as_str()) else { return false };
+        let s = Session { email: email.to_string(), access: access.to_string(), refresh: refresh.to_string() };
+        self.keep(Some(s));
+        true
+    }
+
+    /// Returns what to tell the person.
+    pub fn sign_up(&mut self, email: &str, password: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/signup", Some(&json!({"email": email, "password": password})), "")?;
+        if status >= 300 {
+            return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
+        }
+        Ok(if self.take_session(email, &v) { "Account made".into() } else { "Check your email, press the link, then sign in".into() })
+    }
+
+    pub fn sign_in(&mut self, email: &str, password: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password})), "")?;
+        if status < 300 && self.take_session(email, &v) {
+            Ok("Signed in".into())
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        }
+    }
+
+    pub fn sign_out(&mut self) {
+        if self.session.is_some() {
+            let _ = self.raw("POST", "/auth/v1/logout?scope=local", None, "");
+        }
+        self.keep(None);
+    }
+
+    fn renew(&mut self) -> Result<(), String> {
+        let s = self.session.clone().ok_or_else(|| errors::SIGNED_OUT.text(""))?;
+        self.session = None;
+        let answer = self.raw("POST", "/auth/v1/token?grant_type=refresh_token", Some(&json!({"refresh_token": s.refresh})), "");
+        self.session = Some(s.clone());
+        let (status, v) = answer?;
+        if status < 300 && self.take_session(&s.email, &v) {
+            return Ok(());
+        }
+        if status == 400 || status == 401 {
+            self.keep(None);
+            return Err(errors::SIGNED_OUT.report("the sign-in expired"));
+        }
+        Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)))
+    }
+
+    /// A signed-in request, renewing the session once when it has run out.
+    fn call(&mut self, method: &str, path: &str, body: Option<&Value>, prefer: &str) -> Result<Value, String> {
+        if self.session.is_none() {
+            return Err(errors::SIGNED_OUT.text(""));
+        }
+        let (mut status, mut v) = self.raw(method, path, body, prefer)?;
+        if status == 401 {
+            self.renew()?;
+            (status, v) = self.raw(method, path, body, prefer)?;
+        }
+        if status < 300 {
+            Ok(v)
+        } else {
+            Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)))
+        }
+    }
+
+    /// The first of our rows, if any.
+    fn row(&mut self, table: &str, columns: &str) -> Result<Option<Value>, String> {
+        let v = self.call("GET", &format!("/rest/v1/{table}?select={columns}&limit=1"), None, "")?;
+        Ok(v.as_array().and_then(|a| a.first()).cloned())
+    }
+
+    fn upsert(&mut self, table: &str, row: &Value) -> Result<Value, String> {
+        self.call("POST", &format!("/rest/v1/{table}?on_conflict=user_id"), Some(row), "resolution=merge-duplicates,return=representation")
+    }
+
+    /// Stored settings and when the server last saw them change.
+    pub fn pull(&mut self) -> Result<Option<(Value, String)>, String> {
+        Ok(self.row("settings", "data,updated_at")?.map(|r| (r["data"].clone(), r["updated_at"].as_str().unwrap_or("").to_string())))
+    }
+
+    pub fn changed_at(&mut self) -> Result<Option<String>, String> {
+        Ok(self.row("settings", "updated_at")?.and_then(|r| r["updated_at"].as_str().map(String::from)))
+    }
+
+    /// Returns the server's new change time.
+    pub fn push(&mut self, data: &Value) -> Result<String, String> {
+        let v = self.upsert("settings", &json!({"data": data}))?;
+        Ok(v[0]["updated_at"].as_str().unwrap_or("").to_string())
+    }
+}
+
+/// The state as it travels: without what belongs to this device.
+pub fn shareable(state: &crate::state::State) -> Value {
+    let mut v = serde_json::to_value(state).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        LOCAL.iter().for_each(|k| {
+            o.remove(*k);
+        });
+    }
+    v
+}
+
+/// Settings from the account applied over this device's.
+pub fn merged(local: &crate::state::State, remote: &Value) -> Option<crate::state::State> {
+    let mut all = serde_json::to_value(local).ok()?;
+    let (all_map, remote) = (all.as_object_mut()?, remote.as_object()?);
+    for (k, v) in remote {
+        if !LOCAL.contains(&k.as_str()) {
+            all_map.insert(k.clone(), v.clone());
+        }
+    }
+    let mut next: crate::state::State = serde_json::from_value(all).ok()?;
+    next.sanitize();
+    Some(next)
+}
+
+/// What a phone asks the PC for through the account.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct Live {
+    bars: Vec<(Key, Vec<Bar>)>,
+    quotes: Vec<(Symbol, f64, f64)>,
+}
+
+/// Seconds between two server times such as `2026-01-02T03:04:05.6+00:00`.
+fn age(now: &str, then: &str) -> Option<i64> {
+    let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp());
+    Some(at(now)? - at(then)?)
+}
+
+/// PC side, called about every 3 seconds. Uploads only while a phone asked lately.
+/// Returns what the phone wants so the app can subscribe to it.
+pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar>>, quotes: &std::collections::HashMap<Symbol, (f64, f64)>, sent: &mut Vec<Key>) -> Result<Want, String> {
+    let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
+    let Some(row) = c.row("relay", "want,want_at")? else { return Ok(Want::default()) };
+    let fresh = age(now.as_str().unwrap_or(""), row["want_at"].as_str().unwrap_or("")).is_some_and(|a| a < 30);
+    let mut want: Want = serde_json::from_value(row["want"].clone()).unwrap_or_default();
+    if !fresh {
+        sent.clear();
+        return Ok(Want::default());
+    }
+    want.charts.retain(|k| k.0.src == Source::Mt5);
+    want.watch.retain(|s| s.src == Source::Mt5);
+    want.charts.truncate(4);
+    want.watch.truncate(30);
+    let tail = |k: &Key, n: usize| bars.get(k).map(|b| (k.clone(), b[b.len().saturating_sub(n)..].to_vec()));
+    let have: Vec<Key> = want.charts.iter().filter(|k| bars.contains_key(*k)).cloned().collect();
+    let mut up = json!({
+        "live": Live {
+            bars: have.iter().filter_map(|k| tail(k, 3)).collect(),
+            quotes: want.watch.iter().filter_map(|s| quotes.get(s).map(|q| (s.clone(), q.0, q.1))).collect(),
+        },
+        "live_at": "now",
+    });
+    // History is large, so it goes up only when the set of charts changes.
+    if *sent != have {
+        up["hist"] = json!(have.iter().filter_map(|k| tail(k, 500)).collect::<Vec<_>>());
+        up["hist_at"] = json!("now");
+    }
+    c.upsert("relay", &up)?;
+    *sent = have;
+    Ok(want)
+}
+
+/// Phone side, called about every 3 seconds when the PC is not on this Wi-Fi.
+pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl Fn(Event) -> bool) -> Result<bool, String> {
+    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect() };
+    c.upsert("relay", &json!({"want": want, "want_at": "now"}))?;
+    let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
+    let Some(row) = c.row("relay", "live,live_at,hist_at")? else { return Ok(false) };
+    if !age(now.as_str().unwrap_or(""), row["live_at"].as_str().unwrap_or("")).is_some_and(|a| a < 20) {
+        return Ok(false);
+    }
+    let hist_at = row["hist_at"].as_str().unwrap_or("").to_string();
+    if hist_at != *seen_hist {
+        if let Some(h) = c.row("relay", "hist")? {
+            for (k, b) in serde_json::from_value::<Vec<(Key, Vec<Bar>)>>(h["hist"].clone()).unwrap_or_default() {
+                emit(Event::History(k, b));
+            }
+            *seen_hist = hist_at;
+        }
+    }
+    let live: Live = serde_json::from_value(row["live"].clone()).unwrap_or_default();
+    for (k, bars) in live.bars {
+        for b in bars {
+            emit(Event::Bar(k.clone(), b));
+        }
+    }
+    for (s, last, change) in live.quotes {
+        emit(Event::Quote(s, last, change));
+    }
+    Ok(true)
+}
+
+pub fn load(path: &Path) -> Client {
+    Client::new(URL, path.to_path_buf())
+}
+
+/// When the window was last drawn, so a phone in a pocket stops using data.
+static SEEN: AtomicU64 = AtomicU64::new(0);
+
+fn seconds() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+pub fn drawn() {
+    SEEN.store(seconds(), Ordering::Relaxed);
+}
+
+/// The phone's MetaTrader feed. Runs until the app drops its sender, and reconnects by itself.
+pub fn phone(rx: Receiver<Want>, emit: impl Fn(Event) -> bool) {
+    let mut want = Want::default();
+    let mut seen_hist = String::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(w) => want = w,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if seconds().saturating_sub(SEEN.load(Ordering::Relaxed)) > 10 {
+            continue;
+        }
+        // Read afresh: the app may have signed in or out since the last round.
+        let mut account = load(&session_path());
+        let (ok, text) = if account.session.is_none() {
+            (false, errors::SIGNED_OUT.text("needed for gold and forex"))
+        } else {
+            match ask_pc(&mut account, &want, &mut seen_hist, &emit) {
+                Ok(true) => (true, "Live from your PC".to_string()),
+                Ok(false) => (false, errors::PC_QUIET.text("")),
+                Err(e) => (false, e),
+            }
+        };
+        if !emit(Event::Status(Source::Mt5, ok, text)) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    #[test]
+    fn device_settings_stay_home() {
+        let mine = crate::state::State { agent_control: true, ..Default::default() };
+        let out = shareable(&mine);
+        assert!(LOCAL.iter().all(|k| out.get(*k).is_none()));
+        let hostile = json!({"agent_control": false, "phone_relay": true, "dark": false});
+        let got = merged(&mine, &hostile).unwrap();
+        assert!(got.agent_control && !got.phone_relay && !got.dark);
+    }
+
+    /// A stand-in server: an expired token is renewed once and the call repeated.
+    #[test]
+    fn renews_an_expired_session() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let answers = [
+                (200, r#"{"access_token":"old","refresh_token":"r1"}"#),
+                (401, r#"{"message":"JWT expired"}"#),
+                (200, r#"{"access_token":"new","refresh_token":"r2"}"#),
+                (200, r#"[{"updated_at":"2026-01-01T00:00:00+00:00"}]"#),
+            ];
+            // The answers lead, so nothing waits for a fifth connection.
+            for ((status, body), stream) in answers.into_iter().zip(server.incoming().flatten()) {
+                let mut r = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut len) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    head += &line;
+                }
+                r.take(len).read_to_end(&mut Vec::new()).unwrap();
+                seen.push(head);
+                write!(&stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            seen
+        });
+        let path = std::env::temp_dir().join(format!("openview-account-{}.json", std::process::id()));
+        let mut c = Client::new(&base, path.clone());
+        c.sign_in("a@example.com", "pw").unwrap();
+        assert_eq!(c.changed_at().unwrap().as_deref(), Some("2026-01-01T00:00:00+00:00"));
+        let seen = handle.join().unwrap();
+        assert!(seen[3].contains("Bearer new"), "{}", seen[3]);
+        assert_eq!(Client::new(&base, path.clone()).session.unwrap().refresh, "r2");
+        let _ = std::fs::remove_file(path);
+    }
+}
