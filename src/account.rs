@@ -5,7 +5,11 @@ use openview::cloud::{self, Client};
 use openview::oauth;
 use openview::feed::Want;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+
+/// Set to end the wait for a confirmation mail, so another sign-in can listen.
+static STOP_WAITING: AtomicBool = AtomicBool::new(false);
 
 pub(super) enum Ask {
     SignIn(String, String),
@@ -18,6 +22,8 @@ pub(super) enum Ask {
     /// Send a password reset mail and wait for its link.
     Recover(String),
     NewPassword(String),
+    /// The sign-up mail's link was opened: its code and our secret.
+    Code(String, String),
     /// Replace the settings kept in the account with these.
     Wipe(Value),
     /// The settings as they are now, and what the PC can offer a phone.
@@ -55,9 +61,10 @@ impl Account {
     pub fn start(ctx: egui::Context) -> Account {
         let (ask, jobs) = mpsc::channel();
         let (tx, told) = mpsc::channel();
+        let again = ask.clone();
         std::thread::spawn(move || {
             let web = ctx.clone();
-            work(cloud::load(&cloud::session_path()), jobs, move |url| web.open_url(egui::OpenUrl::new_tab(url)), move |t| {
+            work(cloud::load(&cloud::session_path()), jobs, again, move |url| web.open_url(egui::OpenUrl::new_tab(url)), move |t| {
                 let ok = tx.send(t).is_ok();
                 ctx.request_repaint();
                 ok
@@ -78,7 +85,7 @@ fn through_browser(c: &mut Client, tell: &impl Fn(Told) -> bool, minutes: u64, s
     Ok(())
 }
 
-fn work(mut c: Client, jobs: Receiver<Ask>, browse: impl Fn(&str), tell: impl Fn(Told) -> bool) {
+fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(&str), tell: impl Fn(Told) -> bool) {
     // What the server and this device last agreed on.
     let mut agreed: Option<Value> = None;
     let mut stamp = String::new();
@@ -87,13 +94,37 @@ fn work(mut c: Client, jobs: Receiver<Ask>, browse: impl Fn(&str), tell: impl Fn
     tell(Told::Who(c.session.as_ref().map(|s| s.email.clone())));
     for job in jobs {
         let signed_before = c.session.is_some();
+        if matches!(job, Ask::SignIn(..) | Ask::SignUp(..) | Ask::Browser(_) | Ask::Recover(_) | Ask::SignOut) {
+            STOP_WAITING.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(250));
+            STOP_WAITING.store(false, Ordering::Relaxed);
+        }
         let result: Result<(), String> = match job {
             Ask::SignIn(e, p) => c.sign_in(&e, &p).map(|m| {
                 agreed = None;
                 stamp.clear();
                 tell(Told::Message(m));
             }),
-            Ask::SignUp(e, p) => c.sign_up(&e, &p).map(|m| {
+            Ask::SignUp(e, p) => (|| {
+                let (verifier, challenge) = oauth::pkce().ok_or_else(|| openview::errors::SIGN_IN.report("no random numbers"))?;
+                let waiting = oauth::listen(oauth::PORT).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
+                if c.sign_up(&e, &p, &challenge)? {
+                    tell(Told::Message("Account made".into()));
+                    return Ok(());
+                }
+                tell(Told::Message("Check your email and press the link on this device. OpenView signs you in by itself. Opened it elsewhere? Come back and press Sign in.".into()));
+                let again = again.clone();
+                // Waiting apart, so that signing in by password still works meanwhile.
+                std::thread::spawn(move || {
+                    if let Ok(code) = waiting.code_unless(Duration::from_secs(30 * 60), &STOP_WAITING) {
+                        let _ = again.send(Ask::Code(code, verifier));
+                    }
+                });
+                Ok(())
+            })(),
+            Ask::Code(code, verifier) => c.exchange(&code, &verifier).map(|m| {
+                agreed = None;
+                stamp.clear();
                 tell(Told::Message(m));
             }),
             Ask::SignOut => {
@@ -241,14 +272,19 @@ impl App {
                     ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
                     if cfg!(not(target_os = "android")) {
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.state.phone_relay, "Send prices to my phone");
+                            ui.checkbox(&mut self.state.phone_relay, format!("{}  Send prices to my phone", icon::DEVICE_MOBILE));
                             help(ui, "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.");
                         });
                     }
                     ui.separator();
                     ui.label(if choose { "Type your new password" } else { "Change password" });
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(true).desired_width(180.0));
+                        let eye_id = egui::Id::unique("show-password");
+                        let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
+                        ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(!shown).desired_width(180.0));
+                        if ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }).on_hover_text("Show or hide the password").clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(eye_id, !shown));
+                        }
                         if ui.add_enabled(self.login[1].len() >= 8, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
                             let _ = a.ask.send(Ask::NewPassword(std::mem::take(&mut self.login[1])));
                             a.choose = false;
@@ -356,10 +392,19 @@ impl App {
         }
         ui.vertical_centered(|ui| ui.label(RichText::new("or with email").size(12.0).color(pal.mute)));
         let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hide: bool| {
-            ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(hide).margin(vec2(12.0, 10.0)).background_color(pal.panel2).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(hide).margin(egui::Margin { left: 12, right: 40, top: 10, bottom: 10 }).background_color(pal.panel2).desired_width(f32::INFINITY))
         };
-        field(ui, &mut self.login[0], "Email", false);
-        field(ui, &mut self.login[1], "Password (8 or more)", true);
+        field(ui, &mut self.login[0], &format!("{}  Email", icon::ENVELOPE), false);
+        let eye_id = egui::Id::unique("show-password");
+        let mut shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
+        let typed = field(ui, &mut self.login[1], &format!("{}  Password (8 or more)", icon::LOCK_SIMPLE), !shown);
+        let eye = Rect::from_center_size(pos2(typed.rect.right() - 20.0, typed.rect.center().y), vec2(34.0, typed.rect.height()));
+        let glyph = if shown { icon::EYE_SLASH } else { icon::EYE };
+        let tip = if shown { "Hide the password" } else { "Show the password" };
+        if ui.put(eye, egui::Button::new(RichText::new(glyph).size(17.0).color(pal.mute)).frame(false)).on_hover_text(tip).clicked() {
+            shown = !shown;
+            ui.ctx().data_mut(|d| d.insert_temp(eye_id, shown));
+        }
         let mail = self.login[0].contains('@');
         let ready = mail && self.login[1].len() >= 8;
         let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());
@@ -368,7 +413,7 @@ impl App {
         let go = ui.vertical_centered_justified(|ui| ui.add_enabled(ready, go)).inner;
         if go.clicked() {
             if creating {
-                a.message = "Creating your account. Check your email to confirm it.".into();
+                a.message = "Creating your account".into();
                 let _ = a.ask.send(Ask::SignUp(email.clone(), password));
             } else {
                 a.message = "Signing in".into();
@@ -377,7 +422,7 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            if ui.link(if creating { "I already have an account" } else { "Create an account" }).clicked() {
+            if ui.link(if creating { format!("{}  I already have an account", icon::SIGN_IN) } else { format!("{}  Create an account", icon::USER_PLUS) }).clicked() {
                 creating = !creating;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

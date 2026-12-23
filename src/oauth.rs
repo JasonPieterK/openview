@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Fixed so that it can be on the server's allowed list.
@@ -73,8 +74,13 @@ impl Waiting {
     }
 
     pub fn code(self, patience: Duration) -> Result<String, String> {
+        self.code_unless(patience, &AtomicBool::new(false))
+    }
+
+    /// As `code`, but gives up (and frees the port) when `stop` is set.
+    pub fn code_unless(self, patience: Duration, stop: &AtomicBool) -> Result<String, String> {
         let until = Instant::now() + patience;
-        while Instant::now() < until {
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             let Ok((stream, _)) = self.0.accept() else {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;

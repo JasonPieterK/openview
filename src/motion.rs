@@ -42,6 +42,33 @@ pub fn entered(ctx: &egui::Context, age: f32, seconds: f32) -> f32 {
     easing::cubic_out(age / seconds)
 }
 
+/// Overshoots a little before it settles: for things that pop into view.
+pub fn pop(t: f32) -> f32 {
+    easing::back_out(t)
+}
+
+/// A ring spreads from every click or tap, so each press is answered.
+pub fn ripples(ctx: &egui::Context, color: egui::Color32) {
+    if ctx.global_style().animation_time <= 0.0 {
+        return;
+    }
+    const LIFE: f64 = 0.45;
+    let id = Id::unique("ripples");
+    let (now, hit) = ctx.input(|i| (i.time, i.pointer.primary_pressed().then(|| i.pointer.interact_pos()).flatten()));
+    let mut all: Vec<(egui::Pos2, f64)> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+    all.retain(|r| now - r.1 < LIFE);
+    all.extend(hit.map(|p| (p, now)));
+    let painter = ctx.layer_painter(LayerId::new(Order::Debug, id));
+    for (at, since) in &all {
+        let t = easing::cubic_out(((now - since) / LIFE) as f32);
+        painter.circle(*at, 6.0 + 24.0 * t, color.gamma_multiply(0.14 * (1.0 - t)), egui::Stroke::new(1.5, color.gamma_multiply(0.6 * (1.0 - t))));
+    }
+    if !all.is_empty() {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, all));
+}
+
 /// egui removes menus and replaced content at once. This keeps the last picture of
 /// each and fades it away.
 #[derive(Default)]

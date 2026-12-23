@@ -113,13 +113,16 @@ impl Client {
         true
     }
 
-    /// Returns what to tell the person.
-    pub fn sign_up(&mut self, email: &str, password: &str) -> Result<String, String> {
-        let (status, v) = self.raw("POST", "/auth/v1/signup", Some(&json!({"email": email, "password": password})), "")?;
+    /// True when signed in at once; false when a confirmation mail was sent, whose
+    /// link comes back to this computer with a one-time code (never to a web page).
+    pub fn sign_up(&mut self, email: &str, password: &str, challenge: &str) -> Result<bool, String> {
+        let path = format!("/auth/v1/signup?redirect_to={}", crate::oauth::redirect());
+        let body = json!({"email": email, "password": password, "code_challenge": challenge, "code_challenge_method": "s256"});
+        let (status, v) = self.raw("POST", &path, Some(&body), "")?;
         if status >= 300 {
             return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
         }
-        Ok(if self.take_session(email, &v) { "Account made".into() } else { "Check your email, press the link, then sign in".into() })
+        Ok(self.take_session(email, &v))
     }
 
     pub fn sign_in(&mut self, email: &str, password: &str) -> Result<String, String> {
