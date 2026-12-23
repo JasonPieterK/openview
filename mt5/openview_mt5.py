@@ -77,7 +77,26 @@ def bar(r):
 def rates(symbol, seconds, count):
     frame = getattr(mt5, "TIMEFRAME_" + FRAMES.get(seconds, "M15"))
     got = mt5.copy_rates_from_pos(symbol, frame, 0, count)
-    return [] if got is None else [bar(r) for r in got]
+    out = [] if got is None else [bar(r) for r in got]
+    # Some brokers send no monthly history; the months can be built from days.
+    if not out and seconds == 2592000:
+        days = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 0, min(count * 31, 20000))
+        out = months([] if days is None else [bar(r) for r in days])[-count:]
+    return out
+
+
+def months(days):
+    """Daily candles joined into monthly ones."""
+    out, last = [], None
+    for t, o, h, l, c, v in days:
+        d = datetime.fromtimestamp(t, timezone.utc)
+        if (d.year, d.month) != last:
+            last = (d.year, d.month)
+            out.append([int(datetime(d.year, d.month, 1, tzinfo=timezone.utc).timestamp()), o, h, l, c, v])
+        else:
+            m = out[-1]
+            m[2], m[3], m[4], m[5] = max(m[2], h), min(m[3], l), c, m[5] + v
+    return out
 
 
 def account():
@@ -89,6 +108,7 @@ def account():
         "balance": a.balance, "equity": a.equity, "margin": a.margin, "free": a.margin_free, "profit": a.profit,
         "demo": a.trade_mode == 0,
         "trade_allowed": bool(t.trade_allowed and a.trade_allowed and not t.tradeapi_disabled),
+        "ping": round(getattr(t, "ping_last", 0) / 1000.0),
     }
 
 
@@ -206,6 +226,8 @@ class Bridge:
         self.loaded = set()
         self.days = 30
         self.next_slow = 0.0
+        self.next_day = 0.0
+        self.day_closed = 0.0
         self.quotes = {}
         self.last = {}
         self.clock = 0
@@ -268,6 +290,9 @@ class Bridge:
                 if got:
                     self.loaded.add(key)
                     emit("bars", symbol=symbol, tf=seconds, bars=got)
+                elif self.last.get(key) != "none":
+                    self.last[key] = "none"
+                    emit("nodata", symbol=symbol, tf=seconds, text=str(mt5.last_error()[1]))
             else:
                 # The previous candle may have closed since the last read.
                 got = rates(symbol, seconds, 2)
@@ -278,7 +303,11 @@ class Bridge:
         now = account()
         if now is not None and self.clock:
             now["day"] = self.clock // 86400
-            now["day_closed"] = today(self.clock)
+            # Reading history is the slow call, so only now and then.
+            if time.monotonic() >= self.next_day or self.last.get("positions") != open_now:
+                self.day_closed = today(self.clock)
+                self.next_day = time.monotonic() + 1
+            now["day_closed"] = self.day_closed
         self.changed("account", now)
         self.changed("positions", open_now)
         if slow:
@@ -303,6 +332,33 @@ class Bridge:
                 ok, text = False, str(error)
             emit("result", id=q.get("id", 0), ok=ok, text=text)
             self.next_slow = 0.0
+        elif cmd == "refresh":
+            self.next_slow = 0.0
+
+
+def work():
+    """An extra process that only sends orders, so a bulk action goes out side by side."""
+    ready = False
+    if terminal_running():
+        ready = bool(mt5.initialize())
+    for line in sys.stdin:
+        try:
+            q = json.loads(line)
+            if q.get("cmd") not in ("order", "close", "modify"):
+                continue
+        except (ValueError, AttributeError) as error:
+            print("bad request: %s" % error, file=sys.stderr)
+            continue
+        try:
+            ready = ready or bool(mt5.initialize())
+            ok, text = trade(q) if ready else (False, "MetaTrader 5 is not connected.")
+            if not ok and mt5.account_info() is None:
+                mt5.shutdown()
+                ready = False
+        except Exception as error:  # A failed order must always be answered.
+            ok, text = False, str(error)
+        emit("result", id=q.get("id", 0), ok=ok, text=text)
+    mt5.shutdown()
 
 
 def read_stdin(q):
@@ -312,13 +368,16 @@ def read_stdin(q):
 
 
 def main():
+    if "--orders" in sys.argv:
+        work()
+        return
     lines = queue.Queue()
     threading.Thread(target=read_stdin, args=(lines,), daemon=True).start()
     bridge = Bridge()
     retry = 0.0
     while True:
         try:
-            line = lines.get(timeout=0.25 if bridge.up else 1.0)
+            line = lines.get(timeout=0.015 if bridge.up else 1.0)
             while True:
                 if line is None:
                     mt5.shutdown()

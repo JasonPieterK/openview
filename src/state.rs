@@ -61,6 +61,8 @@ pub struct Study {
     pub levels: Option<Vec<f64>>,
     /// One bit per timeframe it is not shown on.
     pub hidden_tfs: u32,
+    /// Switched off with the eye: kept, but not drawn.
+    pub off: bool,
 }
 
 impl Study {
@@ -68,7 +70,7 @@ impl Study {
         Study { id: id.into(), params, ..Study::default() }
     }
     pub fn hidden_on(&self, tf: usize) -> bool {
-        self.hidden_tfs & 1u32.checked_shl(tf as u32).unwrap_or(0) != 0
+        self.off || self.hidden_tfs & 1u32.checked_shl(tf as u32).unwrap_or(0) != 0
     }
     pub fn style(&self, plot: usize) -> PlotStyle {
         self.styles.get(plot).copied().unwrap_or_default()

@@ -213,10 +213,13 @@ impl App {
                 if !self.trade.specs.contains_key(&symbol) {
                     return Err(format!("{symbol} is not a MetaTrader symbol"));
                 }
-                if let Some(v) = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
-                    self.trade.prefs.lots = v;
+                // The agent's volume is for this order only; the person's own default stays.
+                let max = self.trade.prefs.agent_max_lots;
+                let volume = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or_else(|| self.trade.volume_for(&symbol).min(max));
+                if volume > max + 1e-9 {
+                    return Err(format!("{volume} lots is above the agent's limit of {max}; the person sets it under Agent in OpenView"));
                 }
-                trade::Ask::Open { symbol, buy: side == "buy" }
+                trade::Ask::Open { symbol, buy: side == "buy", volume: Some(volume) }
             }
             "close" => trade::Ask::Close(ticket()?),
             "modify" => {
@@ -532,6 +535,10 @@ impl App {
             if !cfg!(target_os = "android") {
                 ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
                     .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
+                ui.horizontal(|ui| {
+                    ui.label("Largest order it may send (lots)");
+                    ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
+                });
             }
             ui.label("Set up once, in a terminal:");
             ui.code(&command);

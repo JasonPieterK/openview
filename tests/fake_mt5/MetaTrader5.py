@@ -1,7 +1,9 @@
 """A pretend MetaTrader 5 for tests. It never talks to a broker."""
 
+import json
 import math
 import os
+import tempfile
 import time
 from types import SimpleNamespace as NS
 
@@ -12,10 +14,53 @@ for _n in "M1 M3 M5 M15 M30 H1 H2 H4 H6 H12 D1 W1 MN1".split():
     globals()["TIMEFRAME_" + _n] = _n
 
 _positions, _deals, _next = [], [], [1000]
+# Helpers started by one app share one pretend account, as they would one terminal.
+_FILE = os.path.join(tempfile.gettempdir(), "fake_mt5_%d.json" % os.getppid())
+
+
+def _load():
+    try:
+        with open(_FILE) as f:
+            got = json.load(f)
+    except (OSError, ValueError):
+        return
+    _positions[:] = [NS(**p) for p in got["positions"]]
+    _deals[:] = [NS(**d) for d in got["deals"]]
+    _next[0] = got["next"]
+
+
+def _save():
+    with open(_FILE + ".new", "w") as f:
+        json.dump({"positions": [vars(p) for p in _positions], "deals": [vars(d) for d in _deals], "next": _next[0]}, f)
+    os.replace(_FILE + ".new", _FILE)
+
+
+def _locked(change):
+    """Run one change with the account to itself."""
+    lock = _FILE + ".lock"
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+            break
+        except FileExistsError:
+            time.sleep(0.001)
+    try:
+        _load()
+        got = change()
+        _save()
+        return got
+    finally:
+        os.remove(lock)
 
 
 def initialize():
     return True
+
+
+for _old in (_FILE, _FILE + ".lock"):
+    # A new app must not inherit an old one that had the same process id.
+    if os.path.exists(_old) and time.time() - os.path.getmtime(_old) > 300:
+        os.remove(_old)
 
 
 def shutdown():
@@ -57,6 +102,8 @@ def symbol_info_tick(name):
 
 
 def copy_rates_from_pos(symbol, frame, start, count):
+    if frame == "MN1" and os.environ.get("FAKE_NO_MN"):
+        return None
     now = int(time.time()) // 60 * 60
     wave = lambda i: 1995.0 + 8.0 * math.sin(i / 23.0) + 3.0 * math.sin(i / 7.0)
     return [dict(time=now - 60 * (count - 1 - i), open=wave(i - 1), high=max(wave(i - 1), wave(i)) + 0.6 + (i * 37 % 11) * 0.03,
@@ -68,10 +115,12 @@ def order_calc_profit(kind, symbol, volume, open_price, close_price):
 
 
 def positions_get(ticket=None):
+    _load()
     return [p for p in _positions if ticket is None or p.ticket == ticket]
 
 
 def history_deals_get(a, b):
+    _load()
     return _deals
 
 
@@ -83,6 +132,12 @@ def _deal(req, entry, profit):
 
 
 def order_send(req):
+    # The broker's round trip.
+    time.sleep(int(os.environ.get("FAKE_DELAY_MS", "0")) / 1000.0)
+    return _locked(lambda: _order(req))
+
+
+def _order(req):
     if os.environ.get("FAKE_ALGO", "1") != "1":
         return NS(retcode=10027, comment="client disabled")
     if req["action"] == TRADE_ACTION_SLTP:
@@ -93,7 +148,7 @@ def order_send(req):
     if req["volume"] > 50:
         return NS(retcode=10014, comment="Invalid volume")
     if "position" in req:
-        p = positions_get(req["position"])[0]
+        p = next(p for p in _positions if p.ticket == req["position"])
         p.volume = round(p.volume - req["volume"], 2)
         if p.volume <= 0:
             _positions.remove(p)

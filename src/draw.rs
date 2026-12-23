@@ -97,6 +97,31 @@ pub enum Prim {
     Fill([P; 4]),
     Path(Vec<P>),
     Label(P, String),
+    /// Tinted band between two Fibonacci levels.
+    Band([P; 4], usize),
+    /// A level's caption, ending at the point, in the level's colour.
+    Tag(P, String, usize),
+}
+
+/// TradingView's Fibonacci levels and their colours.
+pub const FIB: [(f64, [u8; 3]); 11] = [
+    (0.0, [120, 123, 134]), (0.236, [242, 54, 69]), (0.382, [255, 152, 0]), (0.5, [76, 175, 80]), (0.618, [8, 153, 129]),
+    (0.786, [100, 181, 246]), (1.0, [120, 123, 134]), (1.272, [255, 235, 59]), (1.618, [41, 98, 255]), (2.618, [242, 54, 69]), (4.236, [233, 30, 99]),
+];
+
+/// Lines, bands and captions for one set of levels between `x0` and `x1`.
+fn levels(o: &mut Vec<Prim>, ratios: &[usize], x0: f32, x1: f32, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+    let mut before: Option<f32> = None;
+    for &i in ratios {
+        let p = price_at(FIB[i].0);
+        let yy = y(p);
+        if let Some(b) = before {
+            o.push(Prim::Band([(x0, b), (x1, b), (x1, yy), (x0, yy)], i));
+        }
+        o.push(Prim::Level((x0, yy), (x1, yy), i));
+        o.push(Prim::Tag((x0 - 4.0, yy), format!("{}({})", FIB[i].0, num(p)), i));
+        before = Some(yy);
+    }
 }
 
 /// Pixel rectangle of the chart: (left, top, right, bottom).
@@ -127,7 +152,7 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
 pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) -> Vec<Prim> {
-    use Prim::{Label, Level, Line, Path};
+    use Prim::{Label, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();
     let Some(&a) = pts.first() else { return o };
@@ -181,25 +206,16 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         }
         Tool::FibRetracement => {
             o.push(Line(a, z));
-            let (hi_x, lo_x) = (a.0.max(z.0), a.0.min(z.0));
-            for (i, k) in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].into_iter().enumerate() {
-                // 0 sits at the second anchor, 1 at the first, as on TradingView.
-                let p = price(1) + (price(0) - price(1)) * k;
-                let yy = y(p);
-                o.push(Level((lo_x, yy), (hi_x, yy), i));
-                o.push(Label((lo_x, yy), format!("{k}  {}", num(p))));
-            }
+            // 0 sits at the second anchor, 1 at the first, as on TradingView.
+            let at = |k: f64| price(1) + (price(0) - price(1)) * k;
+            levels(&mut o, &[0, 1, 2, 3, 4, 5, 6, 8, 9, 10], a.0.min(z.0), a.0.max(z.0), at, &y);
         }
         Tool::FibExtension => {
             o.push(Line(a, z));
             if pts.len() > 2 {
                 o.push(Line(z, w));
-                for (i, k) in [0.0, 0.618, 1.0, 1.272, 1.618, 2.618].into_iter().enumerate() {
-                    let p = price(2) + (price(1) - price(0)) * k;
-                    let yy = y(p);
-                    o.push(Level((w.0, yy), (w.0 + (z.0 - a.0).abs().max(80.0), yy), i));
-                    o.push(Label((w.0, yy), format!("{k}  {}", num(p))));
-                }
+                let at = |k: f64| price(2) + (price(1) - price(0)) * k;
+                levels(&mut o, &[0, 4, 6, 7, 8, 9, 10], w.0, w.0 + (z.0 - a.0).abs().max(120.0), at, &y);
             }
         }
         Tool::FibFan => {
@@ -292,7 +308,8 @@ pub fn hit(prims: &[Prim], p: P) -> bool {
         Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
         Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
-        Prim::Fill(_) => false,
+        Prim::Tag(a, t, _) => p.0 <= a.0 && p.0 >= a.0 - 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 7.0,
+        Prim::Fill(_) | Prim::Band(..) => false,
     })
 }
 
@@ -309,11 +326,12 @@ mod tests {
             let pts: Vec<P> = (0..n).map(|i| (100.0 + 50.0 * i as f32, 200.0 - 20.0 * i as f32 * i as f32)).collect();
             let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), |p| (500.0 - p * 3.0) as f32);
             assert!(!prims.is_empty(), "{tool:?}");
-            let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_))).unwrap() {
+            let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_) | Prim::Band(..))).unwrap() {
                 Prim::Line(a, b) | Prim::Level(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
                 Prim::Path(v) => v[0],
                 Prim::Label(a, _) => *a,
-                Prim::Fill(_) => unreachable!(),
+                Prim::Tag(a, _, _) => (a.0 - 2.0, a.1),
+                Prim::Fill(_) | Prim::Band(..) => unreachable!(),
             };
             assert!(hit(&prims, on), "{tool:?}");
         }
@@ -323,7 +341,7 @@ mod tests {
     fn fib_levels_run_from_second_anchor_to_first() {
         let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new() };
         let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), |p| (200.0 - p) as f32);
-        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Label(_, s) = p { Some(s.as_str()) } else { None }).collect();
-        assert!(labels.contains(&"0.618  138.200"), "{labels:?}");
+        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Tag(_, s, _) = p { Some(s.as_str()) } else { None }).collect();
+        assert!(labels.contains(&"0.618(138.200)"), "{labels:?}");
     }
 }

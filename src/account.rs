@@ -223,6 +223,11 @@ impl App {
             return;
         }
         let mut open = true;
+        // Signed out, this is a full page; signed in, a small window.
+        if self.account.as_ref().is_some_and(|a| a.email.is_none()) {
+            self.sign_in_page(ctx, t);
+            return;
+        }
         dialog(ctx, "Account", "account", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 48.0).min(320.0));
             let Some(a) = &mut self.account else {
@@ -270,50 +275,121 @@ impl App {
                         }
                     });
                 }
-                None => {
-                    self.wipe_armed = false;
-                    ui.horizontal(|ui| {
-                        ui.label("Optional. The app works without it.");
-                        help(ui, "An account copies your layouts, drawings and settings between your PC and phone. With Send prices to my phone on, the PC also sends gold and forex to your phone.");
-                    });
-                    if a.providers.is_none() {
-                        a.providers = Some((false, false));
-                        let _ = a.ask.send(Ask::Providers);
-                    }
-                    let (google, github) = a.providers.unwrap_or_default();
-                    ui.horizontal(|ui| {
-                        for (on, id, glyph, name) in [(google, "google", icon::GOOGLE_LOGO, "Google"), (github, "github", icon::GITHUB_LOGO, "GitHub")] {
-                            if ui.add_enabled(on, egui::Button::new(format!("{glyph}  Continue with {name}")).min_size(vec2(150.0, 32.0))).on_disabled_hover_text("Not switched on for this app yet").clicked() {
-                                let _ = a.ask.send(Ask::Browser(id));
-                            }
-                        }
-                    });
-                    ui.add(egui::TextEdit::singleline(&mut self.login[0]).hint_text("Email").desired_width(f32::INFINITY));
-                    ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("Password (8 or more)").password(true).desired_width(f32::INFINITY));
-                    let mail = self.login[0].contains('@');
-                    let ready = mail && self.login[1].len() >= 8;
-                    ui.horizontal(|ui| {
-                        let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());
-                        if ui.add_enabled(ready, egui::Button::new(format!("{}  Sign in", icon::SIGN_IN))).clicked() {
-                            a.message = "Signing in".into();
-                            let _ = a.ask.send(Ask::SignIn(email.clone(), password.clone()));
-                            self.login[1].clear();
-                        }
-                        if ui.add_enabled(ready, egui::Button::new(format!("{}  Create account", icon::USER_PLUS))).on_hover_text("You get an email to confirm the address").clicked() {
-                            a.message = "Creating".into();
-                            let _ = a.ask.send(Ask::SignUp(email.clone(), password));
-                        }
-                        if ui.add_enabled(mail, egui::Button::new("Forgot password")).on_hover_text("Sends a reset link to this email").clicked() {
-                            a.message = "Sending".into();
-                            let _ = a.ask.send(Ask::Recover(email));
-                        }
-                    });
-                }
+                None => {}
             }
             if !a.message.is_empty() {
                 ui.label(RichText::new(&a.message).size(12.0));
             }
         });
         self.account_open &= open;
+    }
+
+    fn sign_in_page(&mut self, ctx: &egui::Context, t: f32) {
+        let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look);
+        let screen = ctx.content_rect();
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("sign-in-page")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.set_opacity(t);
+            ui.painter().rect_filled(screen, 0.0, pal.bg);
+            ui.interact(screen, ui.scope_id().with("shield"), Sense::click_and_drag());
+            let back = Rect::from_min_size(screen.min + vec2(16.0, 16.0), vec2(90.0, 30.0));
+            close = ui.put(back, egui::Button::new(format!("{}  Back", icon::ARROW_LEFT))).clicked();
+            let wide = (screen.width() - 32.0).min(400.0);
+            let column = Rect::from_min_size(pos2(screen.center().x - wide / 2.0, screen.top() + (screen.height() * 0.08).max(48.0)), vec2(wide, screen.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.sign_in_form(ui, pal));
+            });
+        });
+        self.account_open &= !close;
+    }
+
+    fn sign_in_form(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let logo = |ui: &egui::Ui, key: &'static str, bytes: &[u8], side: usize| {
+            let id = egui::Id::unique(("brand", key));
+            ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+                let image = egui::ColorImage::from_rgba_unmultiplied([side, side], bytes);
+                let t = ui.ctx().load_texture(key, image, egui::TextureOptions::LINEAR);
+                ui.ctx().data_mut(|d| d.insert_temp(id, t.clone()));
+                t
+            })
+        };
+        let app = logo(ui, "app", include_bytes!("../assets/brand/app.rgba"), 144);
+        let google_mark = logo(ui, "google", include_bytes!("../assets/brand/google.rgba"), 40);
+        let github_mark = logo(ui, "github", include_bytes!("../assets/brand/github.rgba"), 40);
+        let Some(a) = &mut self.account else { return };
+        let creating_id = egui::Id::unique("sign-up-mode");
+        let mut creating: bool = ui.ctx().data(|d| d.get_temp(creating_id)).unwrap_or(false);
+        if a.providers.is_none() {
+            a.providers = Some((false, false));
+            let _ = a.ask.send(Ask::Providers);
+        }
+        let (google, github) = a.providers.unwrap_or_default();
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Image::new((app.id(), vec2(72.0, 72.0))));
+            ui.label(RichText::new(if creating { "Create your OpenView account" } else { "Sign in to OpenView" }).font(bold(22.0)));
+            ui.label(RichText::new("Optional. Keeps your layouts, drawings and settings on all your devices.").size(12.5).color(pal.mute));
+        });
+        ui.add_space(8.0);
+        // Each company's own colours and mark, as their brand rules ask.
+        for (on, id, mark, label, fill, ink) in [
+            (google, "google", &google_mark, "Continue with Google", Color32::WHITE, Color32::from_rgb(31, 31, 31)),
+            (github, "github", &github_mark, "Continue with GitHub", Color32::from_rgb(36, 41, 47), Color32::WHITE),
+        ] {
+            let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), if on { Sense::click() } else { Sense::hover() });
+            let down = res.is_pointer_button_down_on() && on;
+            let body = if down { rect.shrink(1.5) } else { rect };
+            let shade = if down { 0.14 } else if res.hovered() && on { 0.06 } else { 0.0 };
+            let mut p = ui.painter().clone();
+            if !on {
+                p.multiply_opacity(0.45);
+            }
+            p.rect(body, 8.0, fill.lerp_to_gamma(Color32::GRAY, shade), Stroke::new(1.0, Color32::from_rgb(116, 119, 117)), egui::StrokeKind::Inside);
+            let text = p.layout_no_wrap(label.to_string(), bold(14.0), ink);
+            let left = body.center().x - (text.size().x + 30.0) / 2.0;
+            p.image(mark.id(), Rect::from_min_size(pos2(left, body.center().y - 10.0), vec2(20.0, 20.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            p.galley(pos2(left + 30.0, body.center().y - text.size().y / 2.0), text, ink);
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label));
+            if res.on_disabled_hover_text("Not switched on for this app yet").clicked() && on {
+                let _ = a.ask.send(Ask::Browser(id));
+            }
+        }
+        ui.vertical_centered(|ui| ui.label(RichText::new("or with email").size(12.0).color(pal.mute)));
+        let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hide: bool| {
+            ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(hide).margin(vec2(12.0, 10.0)).background_color(pal.panel2).desired_width(f32::INFINITY));
+        };
+        field(ui, &mut self.login[0], "Email", false);
+        field(ui, &mut self.login[1], "Password (8 or more)", true);
+        let mail = self.login[0].contains('@');
+        let ready = mail && self.login[1].len() >= 8;
+        let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());
+        let label = if creating { "Create account" } else { "Sign in" };
+        let go = egui::Button::new(RichText::new(label).font(bold(14.0)).color(pal.on)).fill(pal.accent).min_size(vec2(ui.available_width(), 42.0));
+        let go = ui.vertical_centered_justified(|ui| ui.add_enabled(ready, go)).inner;
+        if go.clicked() {
+            if creating {
+                a.message = "Creating your account. Check your email to confirm it.".into();
+                let _ = a.ask.send(Ask::SignUp(email.clone(), password));
+            } else {
+                a.message = "Signing in".into();
+                let _ = a.ask.send(Ask::SignIn(email.clone(), password));
+                self.login[1].clear();
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.link(if creating { "I already have an account" } else { "Create an account" }).clicked() {
+                creating = !creating;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(mail, egui::Link::new("Forgot password")).on_hover_text("Sends a reset link to the email above").clicked() {
+                    a.message = "Sending a reset link".into();
+                    let _ = a.ask.send(Ask::Recover(email));
+                }
+            });
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(creating_id, creating));
+        if !a.message.is_empty() {
+            ui.label(RichText::new(&a.message).size(12.5));
+        }
     }
 }

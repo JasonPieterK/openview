@@ -1048,7 +1048,7 @@ pub static ALL: &[Indicator] = &[
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),
     ind!("fractals", "Williams Fractals", ST, true, [], |b, _| structure::swings(b, 2)),
     ind!("zigzag", "Zig Zag", ST, true, [("Deviation %", 1.0)], |b, p| structure::zigzag(b, p[0])),
-    ind!("autofib", "Auto Fibonacci", ST, true, [("Lookback", 150.0)], |b, p| structure::auto_fib(b, n(p[0]))),
+    ind!("autofib", "Auto Fib Retracement", ST, true, [("Lookback", 150.0)], |b, p| structure::auto_fib(b, n(p[0]))),
     ind!("pivots", "Pivot Points (standard)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Standard)),
     ind!("pivots_fib", "Pivot Points (Fibonacci)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Fibonacci)),
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),
