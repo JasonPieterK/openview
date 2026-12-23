@@ -15,7 +15,7 @@ pub fn follow(ctx: &egui::Context, id: Id, target: f64, rate: f32) -> f64 {
     let next = match prev {
         Some(p) if !still => {
             let n = p + (target - p) * f64::from(1.0 - (-rate * dt).exp());
-            if (target - n).abs() <= target.abs().max(1.0) * 1e-6 {
+            if (target - n).abs() <= target.abs().max(1.0) * 1e-5 {
                 target
             } else {
                 ctx.request_repaint();
