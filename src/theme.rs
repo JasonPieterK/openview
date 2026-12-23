@@ -15,6 +15,49 @@ pub struct Palette {
     pub up: Color32,
     pub down: Color32,
     pub series: [Color32; 6],
+    /// Candle body, wick and border for rising and falling bars.
+    pub candle: [[Color32; 3]; 2],
+    pub cross: [Color32; 2],
+}
+
+impl Palette {
+    /// The theme with the user's own colours on top.
+    pub fn with(mut self, look: &openview::look::Look) -> Palette {
+        let get = |k: &str, or: Color32| look.get(k).map_or(or, |c| Color32::from_rgb(c[0], c[1], c[2]));
+        self.up = get("up_body", self.up);
+        self.down = get("down_body", self.down);
+        self.candle = [
+            [self.up, get("up_wick", self.up), get("up_border", self.up)],
+            [self.down, get("down_wick", self.down), get("down_border", self.down)],
+        ];
+        self.panel = get("background", self.panel);
+        self.line = get("grid", self.line);
+        self.ink = get("text", self.ink);
+        self.accent = get("accent", self.accent);
+        self.cross = [get("ma_fast", self.cross[0]), get("ma_slow", self.cross[1])];
+        for (i, s) in self.series.iter_mut().enumerate() {
+            *s = get(&format!("line{}", i + 1), *s);
+        }
+        self
+    }
+    /// The colour a slot has now, for the colour pickers.
+    pub fn slot(&self, id: &str) -> Color32 {
+        match id {
+            "up_body" => self.candle[0][0],
+            "up_wick" => self.candle[0][1],
+            "up_border" => self.candle[0][2],
+            "down_body" => self.candle[1][0],
+            "down_wick" => self.candle[1][1],
+            "down_border" => self.candle[1][2],
+            "background" => self.panel,
+            "grid" => self.line,
+            "text" => self.ink,
+            "accent" => self.accent,
+            "ma_fast" => self.cross[0],
+            "ma_slow" => self.cross[1],
+            _ => id.strip_prefix("line").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.series.get(n - 1)).copied().unwrap_or(self.ink),
+        }
+    }
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -32,6 +75,8 @@ pub const DARK: Palette = Palette {
     on: rgb(0x0B1220),
     up: rgb(0x3FA97C),
     down: rgb(0xD8655C),
+    candle: [[rgb(0x3FA97C); 3], [rgb(0xD8655C); 3]],
+    cross: [rgb(0xF23645), rgb(0xFBC02D)],
     series: [rgb(0xD9A441), rgb(0x9B8CF0), rgb(0x45B5C4), rgb(0xD97FB0), rgb(0x8FB35A), rgb(0x5B8DEF)],
 };
 
@@ -46,6 +91,8 @@ pub const LIGHT: Palette = Palette {
     on: rgb(0xFFFFFF),
     up: rgb(0x0F7A55),
     down: rgb(0xC0362C),
+    candle: [[rgb(0x0F7A55); 3], [rgb(0xC0362C); 3]],
+    cross: [rgb(0xF23645), rgb(0xFBC02D)],
     series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
 };
 
@@ -69,6 +116,8 @@ pub fn blend(light: f32) -> Palette {
         up: m(d.up, l.up),
         down: m(d.down, l.down),
         series,
+        candle: std::array::from_fn(|i| std::array::from_fn(|k| m(d.candle[i][k], l.candle[i][k]))),
+        cross: [m(d.cross[0], l.cross[0]), m(d.cross[1], l.cross[1])],
     }
 }
 
@@ -100,8 +149,8 @@ pub fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-pub fn apply(ctx: &egui::Context, light: f32, motion: bool) {
-    let p = blend(light);
+pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::look::Look) {
+    let p = blend(light).with(look);
     let dark = light < 0.5;
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
