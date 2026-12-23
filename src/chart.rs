@@ -15,7 +15,6 @@ use openview::state::{ChartType, Pane};
 
 const AXIS_W: f32 = 86.0;
 const TIME_H: f32 = 22.0;
-const CROSS: [Color32; 2] = [Color32::from_rgb(242, 54, 69), Color32::from_rgb(251, 192, 45)];
 
 /// Per-cell view state that is not saved.
 pub struct View {
@@ -587,7 +586,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             for i in from..to {
                 let b = &eased(i);
                 let up = b.c >= b.o;
-                let color = if up { pal.up } else { pal.down };
+                let [color, wick, border] = pal.candle[usize::from(!up)];
                 let cx_ = x(i as f32).round() + 0.5;
                 if pane.kind == ChartType::Bars {
                     let s = Stroke::new(1.2, color);
@@ -597,13 +596,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     continue;
                 }
                 let (top, bottom) = (scale.y(b.o.max(b.c)), scale.y(b.o.min(b.c)));
-                clip.vline(cx_, scale.y(b.h)..=top, Stroke::new(1.0, color));
-                clip.vline(cx_, bottom..=scale.y(b.l), Stroke::new(1.0, color));
+                clip.vline(cx_, scale.y(b.h)..=top, Stroke::new(1.0, wick));
+                clip.vline(cx_, bottom..=scale.y(b.l), Stroke::new(1.0, wick));
                 let body = Rect::from_x_y_ranges(cx_ - half..=cx_ + half, top..=bottom.max(top + 1.0));
                 if pane.kind == ChartType::Hollow && up {
-                    clip.rect_stroke(body, 0.0, Stroke::new(1.0, color), StrokeKind::Inside);
+                    clip.rect_stroke(body, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
                 } else {
                     clip.rect_filled(body, 0.0, color);
+                    if border != color {
+                        clip.rect_stroke(body, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+                    }
                 }
             }
         }
@@ -647,7 +649,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             // The crossover pair reads as on TradingView: thick red (fast) and yellow (slow).
             if cross && j < 2 {
                 let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
-                clip.add(Shape::line(run, Stroke::new(2.4, CROSS[j])));
+                clip.add(Shape::line(run, Stroke::new(2.4, pal.cross[j])));
             } else {
                 series(&clip, &p.values, from, to, |i| x(i as f32), scale, pal.series[ci % 6], p.style, half);
             }
@@ -738,7 +740,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if smc.extremes.on {
         if let Some((lo_, hi_)) = range(visible.clone()) {
             for (name, v) in [("High", hi_), ("Low", lo_)] {
-                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill: CROSS[1], ink: Color32::BLACK });
+                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill: pal.cross[1], ink: Color32::BLACK });
             }
         }
     }

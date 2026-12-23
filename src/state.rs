@@ -118,6 +118,9 @@ pub struct State {
     /// Ease panels, prices and transitions.
     pub motion: bool,
     pub smc: crate::smc::Smc,
+    /// Colours that differ from the theme, and the looks saved by name.
+    pub look: crate::look::Look,
+    pub looks: BTreeMap<String, crate::look::Look>,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
 }
@@ -144,6 +147,8 @@ impl Default for State {
             signals: Default::default(),
             motion: true,
             smc: Default::default(),
+            look: Default::default(),
+            looks: BTreeMap::new(),
             levels: BTreeMap::new(),
         }
     }
