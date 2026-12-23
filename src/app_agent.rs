@@ -195,8 +195,38 @@ impl App {
                 Ok(v.replay.map_or("live".into(), |n| format!("replay at candle {n} of {total}")))
             }
             "undo" => self.agent_undo(),
+            "account" => Ok(self.account_text()),
+            "trade" => self.agent_trade(a),
             _ => Err(format!("unknown tool {tool}")),
         }
+    }
+
+    fn agent_trade(&mut self, a: &Value) -> Result<String, String> {
+        if !self.trade.prefs.agent_trade {
+            return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
+        }
+        let ticket = || a["ticket"].as_u64().ok_or("give ticket");
+        let level = |k: &str, old: f64| a[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(old);
+        let ask = match a["action"].as_str().unwrap_or("") {
+            side @ ("buy" | "sell") => {
+                let symbol = a["symbol"].as_str().map(str::to_string).unwrap_or_else(|| self.state.layout.panes[self.active].symbol.name.clone());
+                if !self.trade.specs.contains_key(&symbol) {
+                    return Err(format!("{symbol} is not a MetaTrader symbol"));
+                }
+                if let Some(v) = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+                    self.trade.prefs.lots = v;
+                }
+                trade::Ask::Open { symbol, buy: side == "buy" }
+            }
+            "close" => trade::Ask::Close(ticket()?),
+            "modify" => {
+                let id = ticket()?;
+                let p = self.trade.positions.iter().find(|p| p.ticket == id).ok_or("no such position")?;
+                trade::Ask::Modify { ticket: id, sl: level("sl", p.sl), tp: level("tp", p.tp) }
+            }
+            _ => return Err("action is buy, sell, close or modify".into()),
+        };
+        self.request(ask)
     }
 
     fn last_price(&self, i: usize) -> Option<f64> {
@@ -493,8 +523,12 @@ impl App {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.state.agent_control, "Let my local agent control this app");
-                help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It cannot trade. Nothing outside this computer can connect.");
+                help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
+            if !cfg!(target_os = "android") {
+                ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                    .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
+            }
             ui.label("Set up once, in a terminal:");
             ui.code(&command);
             if ui.button("Copy command").on_hover_text("Then paste it into a terminal and press Enter").clicked() {

@@ -32,6 +32,7 @@ pub struct App {
     bars: HashMap<Key, Vec<Bar>>,
     quotes: HashMap<Symbol, (f64, f64)>,
     books: HashMap<Symbol, (f64, f64)>,
+    trade: trade::Trading,
     levels_open: bool,
     smc_open: bool,
     colours_open: bool,
@@ -83,6 +84,8 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "trade.rs"]
+pub(crate) mod trade;
 #[path = "phone.rs"]
 mod phone;
 
@@ -144,6 +147,7 @@ impl App {
         App {
             views: (0..4).map(|_| View::default()).collect(),
             state,
+            trade: trade::Trading::load(&path),
             path,
             saved,
             saved_at: Instant::now(),
@@ -246,8 +250,20 @@ impl App {
                     self.symbols.insert(src_id(src), names);
                 }
                 Event::Status(src, ok, text) => {
+                    if src == Source::Mt5 && !ok {
+                        self.trade.account = None;
+                        self.trade.positions.clear();
+                    }
                     self.status.insert(src_id(src), (ok, text));
                 }
+                Event::Specs(list) => self.trade.specs = list.into_iter().map(|s| (s.name.clone(), s)).collect(),
+                Event::Account(a) => self.trade.account = Some(a),
+                Event::Positions(p) => self.trade.positions = p,
+                Event::Deals(d) => self.trade.deals = d,
+                Event::Value(symbol, per_unit) => {
+                    self.trade.values.insert(symbol, per_unit);
+                }
+                Event::Traded(id, ok, why) => self.traded(id, ok, &why),
             }
         }
     }
@@ -617,6 +633,9 @@ impl App {
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(11.5)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
+                }
+                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(11.5)).on_hover_text("Positions and history").clicked() {
+                    self.trade.prefs.panel = !self.trade.prefs.panel;
                 }
                 let label = if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if self.state.agent_control { pal.accent } else { pal.mute };
@@ -1086,6 +1105,11 @@ impl App {
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
+                trade: (key.0.src == Source::Mt5 && self.trade.account.is_some()).then(|| chart::Trade {
+                    positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
+                    volume: self.trade.volume_for(&key.0.name),
+                    step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
+                }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
             let print = {
@@ -1139,6 +1163,10 @@ impl App {
                     }
                     Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
+                    Action::Volume(v) => self.trade.prefs.lots = v,
+                    Action::Trade(ask) => {
+                        let _ = self.request(ask);
+                    }
                 }
             }
             self.state.layout.panes[i] = pane;
@@ -1194,6 +1222,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        self.guard();
         self.wishes();
         self.serve_agent(ctx);
         self.sync(ctx);
@@ -1218,6 +1247,9 @@ impl eframe::App for App {
         } else {
             egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            if self.trade.prefs.panel && !cfg!(target_os = "android") {
+                egui::Panel::bottom("trade").resizable(true).default_size(150.0).size_range(70.0..=420.0).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+            }
             egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show(ui, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
             egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
@@ -1234,6 +1266,10 @@ impl eframe::App for App {
         self.agent_window(&ctx);
         self.account_window(&ctx);
         self.signal_window(&ctx);
+        self.ticket_window(&ctx, pal);
+        self.bulk_window(&ctx, pal);
+        self.guard_window(&ctx, pal);
+        self.split_window(&ctx, pal);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
             self.toast_text = text.clone();
@@ -1250,6 +1286,7 @@ impl eframe::App for App {
         }
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
+        self.trade.save();
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

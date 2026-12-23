@@ -2,3 +2,4 @@ target/
 dist/
 *.exe
 .env*
+__pycache__/

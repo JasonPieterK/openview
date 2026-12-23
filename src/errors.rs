@@ -20,7 +20,8 @@ pub struct Fault {
 errors! {
     BINANCE_DOWN = "OV-101", "Binance cannot be reached.", "Check the internet connection. OpenView retries by itself; if your network blocks Binance, use another network.";
     HISTORY = "OV-102", "Past candles could not be loaded.", "Check the symbol name. OpenView retries in 5 seconds.";
-    BRIDGE_OFF = "OV-201", "MetaTrader 5 is not sending prices.", "Open MetaTrader 5, attach the OpenViewBridge expert to any chart and allow Algo Trading.";
+    BRIDGE_OFF = "OV-201", "MetaTrader 5 is not sending prices.", "Install MetaTrader 5, open it and log in once. OpenView connects by itself.";
+    ORDER = "OV-202", "The order was not done.", "Read the reason, then check MetaTrader 5 before trying again.";
     SIGNED_OUT = "OV-301", "You are not signed in.", "Open Account and sign in.";
     SIGN_IN = "OV-302", "Sign-in did not work.", "Check the email and password. A new account must first confirm the link sent by email.";
     ACCOUNT_DOWN = "OV-303", "The account server cannot be reached.", "Check the internet connection. OpenView reconnects by itself.";

@@ -6,7 +6,8 @@ Every message reads: what happened, `Fix:` what to do, then a code. They are als
 | --- | --- | --- |
 | OV-101 | Binance cannot be reached. | Check the internet connection. OpenView retries by itself; if your network blocks Binance, use another network. |
 | OV-102 | Past candles could not be loaded. | Check the symbol name. OpenView retries in 5 seconds. |
-| OV-201 | MetaTrader 5 is not sending prices. | Open MetaTrader 5, attach the OpenViewBridge expert to any chart and allow Algo Trading. |
+| OV-201 | MetaTrader 5 is not sending prices. | Install MetaTrader 5, open it and log in once. OpenView connects by itself. |
+| OV-202 | The order was not done. | Read the reason, then check MetaTrader 5 before trying again. |
 | OV-301 | You are not signed in. | Open Account and sign in. |
 | OV-302 | Sign-in did not work. | Check the email and password. A new account must first confirm the link sent by email. |
 | OV-303 | The account server cannot be reached. | Check the internet connection. OpenView reconnects by itself. |

@@ -123,6 +123,9 @@ pub fn tools() -> Value {
             json!({"patch": {"type": "object", "description": "Only the keys to change; nested objects merge, null removes a key"}}), &[]),
         tool("my_setup", "Apply the user's daily setup to the active chart.", json!({}), &[]),
         tool("replay", "Practice on past candles.", json!({"action": s("start, step, play, pause or exit"), "bars_back": n("for start"), "steps": n("for step")}), &["action"]),
+        tool("account", "MetaTrader 5 account, open positions and recent deals.", json!({}), &[]),
+        tool("trade", "Market order in MetaTrader 5, or close or change a position. Off unless the person allowed agent trading.",
+            json!({"action": s("buy, sell, close or modify"), "symbol": s("MetaTrader symbol; default is the active chart"), "volume": n("lots"), "ticket": n("position, for close and modify"), "sl": n("stop loss price, 0 removes"), "tp": n("take profit price, 0 removes")}), &["action"]),
         tool("undo", "Undo the last change made by the agent.", json!({}), &[]),
     ])
 }
@@ -135,7 +138,7 @@ pub fn handle(msg: &Value, call: impl Fn(&str, &Value) -> Result<String, String>
             "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "openview", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "Controls the OpenView chart window the user has open. It cannot trade.",
+            "instructions": "Controls the OpenView chart window the user has open. Trading works only if the person allowed it, and orders may wait for their confirmation on screen.",
         }),
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools()}),

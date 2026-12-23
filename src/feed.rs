@@ -1,10 +1,10 @@
 //! Live data. One thread per source; the UI sends what it wants to see.
 
 use crate::core::{merge, synthetic, Bar, Source, Symbol, TIMEFRAMES};
+use crate::mt5::{Account, Deal, Msg, Order, Position, Spec};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
@@ -27,15 +27,23 @@ pub enum Event {
     BidAsk(Symbol, f64, f64),
     Symbols(Source, Vec<String>),
     Status(Source, bool, String),
+    Specs(Vec<Spec>),
+    /// Money lost per lot when this symbol moves 1.0 against a position.
+    Value(String, f64),
+    Account(Account),
+    Positions(Vec<Position>),
+    Deals(Vec<Deal>),
+    /// Answer to a trading request: its id, whether it was done, and why not.
+    Traded(u64, bool, String),
 }
 
 #[derive(Clone)]
-struct Out {
-    tx: Sender<Event>,
-    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+pub(crate) struct Out {
+    pub(crate) tx: Sender<Event>,
+    pub(crate) wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
 impl Out {
-    fn send(&self, e: Event) -> bool {
+    pub(crate) fn send(&self, e: Event) -> bool {
         let ok = self.tx.send(e).is_ok();
         (self.wake)();
         ok
@@ -46,6 +54,9 @@ pub struct Feeds {
     wants: Vec<Sender<Want>>,
     pub events: Receiver<Event>,
     last: Want,
+    /// Absent where there is no MetaTrader: the demo and the phone.
+    mt5: Option<Sender<Msg>>,
+    next_id: u64,
 }
 
 impl Feeds {
@@ -59,21 +70,45 @@ impl Feeds {
             let o = out.clone();
             std::thread::spawn(move || f(wrx, o));
         };
+        #[allow(unused_mut)]
+        let mut mt5 = None;
         if demo {
             spawn(demo_loop);
         } else {
             spawn(binance_loop);
             // A phone has no MetaTrader: those prices come from your PC, through the account.
             #[cfg(not(target_os = "android"))]
-            spawn(mt5_loop);
+            {
+                let (tx, rx) = channel();
+                let o = out.clone();
+                std::thread::spawn(move || crate::mt5::run(rx, o));
+                mt5 = Some(tx);
+            }
             #[cfg(target_os = "android")]
             spawn(|rx, out: Out| crate::cloud::phone(rx, move |e| out.send(e)));
         }
-        Feeds { wants, events, last: Want::default() }
+        Feeds { wants, events, last: Want::default(), mt5, next_id: 0 }
+    }
+
+    /// Send a trading request once; its id comes back in `Event::Traded`.
+    pub fn order(&mut self, o: Order) -> Option<u64> {
+        self.next_id += 1;
+        self.mt5.as_ref()?.send(Msg::Order(self.next_id, o)).ok()?;
+        Some(self.next_id)
+    }
+
+    /// How far back the trade history should go.
+    pub fn history(&self, days: u32) {
+        if let Some(tx) = &self.mt5 {
+            let _ = tx.send(Msg::History(days));
+        }
     }
 
     pub fn want(&mut self, w: Want) {
         if w != self.last {
+            if let Some(tx) = &self.mt5 {
+                let _ = tx.send(Msg::Want(w.clone()));
+            }
             for s in &self.wants {
                 let _ = s.send(w.clone());
             }
@@ -334,109 +369,6 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
     }
 }
 
-// ---------------------------------------------------------------- MetaTrader 5
-
-/// Folder shared with the OpenViewBridge expert advisor.
-pub fn mt5_dir() -> PathBuf {
-    std::env::var_os("OPENVIEW_MT5_DIR").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MetaQuotes/Terminal/Common/Files/OpenView")
-    })
-}
-
-/// Symbol names such as `#US500` or `EUR/USD` must be safe in a file name.
-pub fn file_safe(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
-}
-
-pub fn parse_bars(text: &str) -> Vec<Bar> {
-    let mut bars = Vec::new();
-    for line in text.lines() {
-        let f: Vec<f64> = line.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-        if let [t, o, h, l, c, v] = f[..] {
-            merge(&mut bars, Bar { t: t as i64, o, h, l, c, v });
-        }
-    }
-    bars
-}
-
-/// `name,bid,dayOpen[,ask]`
-pub fn parse_quote(line: &str) -> Option<(String, f64, f64, Option<f64>)> {
-    let mut f = line.split(',');
-    let name = f.next()?.to_string();
-    let last: f64 = f.next()?.trim().parse().ok()?;
-    let open: f64 = f.next()?.trim().parse().ok()?;
-    let ask = f.next().and_then(|x| x.trim().parse().ok());
-    Some((name, last, if open == 0.0 { 0.0 } else { (last - open) / open * 100.0 }, ask))
-}
-
-fn age(path: &Path) -> Option<Duration> {
-    path.metadata().ok()?.modified().ok()?.elapsed().ok()
-}
-
-fn mt5_loop(rx: Receiver<Want>, out: Out) {
-    let dir = mt5_dir();
-    let mut want = Want::default();
-    let mut sent = String::new();
-    let mut seen: HashSet<Key> = HashSet::new();
-    let mut listed = false;
-    loop {
-        if !latest(&rx, &mut want, Duration::from_secs(1)) {
-            return;
-        }
-        // status.csv is rewritten every second by the bridge.
-        if !age(&dir.join("status.csv")).is_some_and(|a| a < Duration::from_secs(10)) {
-            out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("")));
-            seen.clear();
-            listed = false;
-            sent.clear();
-            continue;
-        }
-        let mut req = String::new();
-        for (s, tf) in want.charts.iter().filter(|k| k.0.src == Source::Mt5) {
-            req += &format!("{},{}\n", s.name, TIMEFRAMES[*tf].2);
-        }
-        for s in want.watch.iter().chain(want.charts.iter().map(|c| &c.0)).filter(|s| s.src == Source::Mt5) {
-            req += &format!("{},0\n", s.name);
-        }
-        if req != sent && std::fs::write(dir.join("request.csv"), &req).is_ok() {
-            sent = req;
-        }
-        out.send(Event::Status(Source::Mt5, true, "Live".into()));
-        if !listed {
-            if let Ok(text) = std::fs::read_to_string(dir.join("symbols.csv")) {
-                out.send(Event::Symbols(Source::Mt5, text.lines().map(str::to_string).filter(|s| !s.is_empty()).collect()));
-                listed = true;
-            }
-        }
-        if let Ok(text) = std::fs::read_to_string(dir.join("quotes.csv")) {
-            for (name, last, chg, ask) in text.lines().filter_map(parse_quote) {
-                let s = Symbol::new(Source::Mt5, &name);
-                if let Some(ask) = ask {
-                    out.send(Event::BidAsk(s.clone(), last, ask));
-                }
-                out.send(Event::Quote(s, last, chg));
-            }
-        }
-        seen.retain(|k| want.charts.contains(k));
-        for key in want.charts.iter().filter(|k| k.0.src == Source::Mt5) {
-            let file = dir.join(format!("bars_{}_{}.csv", file_safe(&key.0.name), TIMEFRAMES[key.1].2));
-            let Ok(text) = std::fs::read_to_string(file) else { continue };
-            let bars = parse_bars(&text);
-            if bars.is_empty() {
-                continue;
-            }
-            if seen.insert(key.clone()) {
-                out.send(Event::History(key.clone(), bars));
-            } else {
-                // The previous bar may have closed since the last read.
-                for b in bars.iter().rev().take(2).rev() {
-                    out.send(Event::Bar(key.clone(), *b));
-                }
-            }
-        }
-    }
-}
-
 // ---------------------------------------------------------------- offline demo
 
 fn demo_base(name: &str) -> f64 {
@@ -509,13 +441,4 @@ mod tests {
         assert_eq!(parse_stream(t), Some(Tick::Book("BNBUSDT".into(), 25.35, 25.36)));
     }
 
-    #[test]
-    fn parses_bridge_files() {
-        let bars = parse_bars("60,1,2,0.5,1.5,10\ngarbage\n120,1.5,2,1,2,5\n120,1.5,3,1,2,6\n");
-        assert_eq!(bars.len(), 2);
-        assert_eq!(bars[1].h, 3.0);
-        assert_eq!(parse_quote("XAUUSD,2650,2600"), Some(("XAUUSD".into(), 2650.0, 50.0 / 2600.0 * 100.0, None)));
-        assert_eq!(parse_quote("XAUUSD,2650,2600,2650.2").unwrap().3, Some(2650.2));
-        assert_eq!(file_safe("EUR/USD#"), "EUR_USD_");
-    }
 }

@@ -130,6 +130,15 @@ pub enum Action {
     EditStudy(usize),
     RemoveCompare,
     ToolDone,
+    Volume(f64),
+    Trade(crate::app::trade::Ask),
+}
+
+/// What a MetaTrader chart can trade.
+pub struct Trade {
+    pub positions: Vec<openview::mt5::Position>,
+    pub volume: f64,
+    pub step: f64,
 }
 
 pub struct Ctx<'a> {
@@ -152,6 +161,7 @@ pub struct Ctx<'a> {
     pub bid_ask: Option<(f64, f64)>,
     /// Change since the day (or 24 h) open, in percent.
     pub change: Option<f64>,
+    pub trade: Option<Trade>,
 }
 
 pub fn decimals(p: f64) -> usize {
@@ -775,6 +785,63 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     extras::tags(&painter, plot_right, list);
 
+    // Open positions: entry, stop and target lines that drag like MetaTrader's.
+    if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none()) {
+        for p in &t.positions {
+            let side = if p.buy { "Buy" } else { "Sell" };
+            let total = p.profit + p.swap;
+            for (k, (value, color, name)) in [(p.open, pal.accent, side), (p.sl, pal.down, "SL"), (p.tp, pal.up, "TP")].into_iter().enumerate() {
+                if value <= 0.0 {
+                    continue;
+                }
+                let held = ui.scope_id().with((cx.index, "line", p.ticket, k));
+                let dragged = ctx.data(|d| d.get_temp::<f32>(held));
+                let y = dragged.unwrap_or_else(|| scale.y(value));
+                if y < main.top() || y > main.bottom() {
+                    continue;
+                }
+                let line = Rect::from_x_y_ranges(rect.left() + 180.0..=plot_right, y - 5.0..=y + 5.0);
+                let res = ui.interact(line, held.with("hit"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                if res.dragged() {
+                    if let Some(at) = res.interact_pointer_pos() {
+                        ctx.data_mut(|d| d.insert_temp(held, at.y.clamp(main.top(), main.bottom())));
+                    }
+                }
+                if res.drag_stopped() {
+                    ctx.data_mut(|d| d.remove::<f32>(held));
+                    let to = scale.value(y);
+                    // Dragging the entry line sets the target on the winning side and the stop on the other.
+                    let (sl, tp) = match k {
+                        1 => (to, p.tp),
+                        2 => (p.sl, to),
+                        _ if (to > p.open) == p.buy => (p.sl, to),
+                        _ => (to, p.tp),
+                    };
+                    actions.push(Action::Trade(crate::app::trade::Ask::Modify { ticket: p.ticket, sl, tp }));
+                }
+                let stroke = Stroke::new(if res.hovered() || dragged.is_some() { 1.8 } else { 1.0 }, color);
+                painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], stroke, 7.0, 3.0));
+                let text = match k {
+                    0 => format!("{side} {}   {total:+.2}", p.volume),
+                    _ => format!("{name} {}", price(scale.value(y))),
+                };
+                let g = painter.layout_no_wrap(text, mono(11.0), pal.panel);
+                let at = Rect::from_min_size(pos2(plot_right - g.size().x - 40.0, y - 9.0), vec2(g.size().x + 10.0, 18.0));
+                painter.rect_filled(at, 3.0, color);
+                painter.galley(at.min + vec2(5.0, (18.0 - g.size().y) / 2.0), g, pal.panel);
+                if k == 0 {
+                    let close = Rect::from_min_size(pos2(at.right() + 4.0, y - 9.0), vec2(18.0, 18.0));
+                    let res = ui.interact(close, held.with("close"), Sense::click()).on_hover_text("Close position");
+                    painter.rect_filled(close, 3.0, if res.hovered() { pal.down } else { pal.panel2 });
+                    painter.text(close.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink);
+                    if res.clicked() {
+                        actions.push(Action::Trade(crate::app::trade::Ask::Close(p.ticket)));
+                    }
+                }
+            }
+        }
+    }
+
     // Indicator panes.
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
     for (k, &si) in subs.iter().enumerate() {
@@ -970,6 +1037,30 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         painter.text(pos + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("C {}  {change:+.2}%", price(b.c)), mono(11.5), color);
     }
     pos.y += 22.0;
+
+    // One press to the order box: sell at bid, volume, buy at ask.
+    if let (Some(t), Some((bid, ask))) = (&cx.trade, cx.bid_ask) {
+        if view.replay.is_none() && rect.width() > 320.0 {
+            let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
+                let text = egui::RichText::new(format!("{label}  {}", price(value))).font(mono(12.0)).color(Color32::WHITE);
+                ui.put(at, egui::Button::new(text).fill(fill)).clicked()
+            };
+            let size = vec2(118.0, 26.0);
+            if button(ui, Rect::from_min_size(pos, size), "SELL", bid, pal.down) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false }));
+            }
+            let mut v = t.volume;
+            let step = if t.step > 0.0 { t.step } else { 0.01 };
+            let at = Rect::from_min_size(pos + vec2(size.x + 4.0, 0.0), vec2(56.0, 26.0));
+            if ui.put(at, egui::DragValue::new(&mut v).speed(step).range(step..=10_000.0).max_decimals(3)).on_hover_text("Volume in lots").changed() {
+                actions.push(Action::Volume(v));
+            }
+            if button(ui, Rect::from_min_size(pos + vec2(size.x + 64.0, 0.0), size), "BUY", ask, pal.up) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true }));
+            }
+            pos.y += 32.0;
+        }
+    }
 
     let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool| -> (bool, bool) {
         let g = painter.layout_no_wrap(text, mono(11.0), color);
