@@ -1,0 +1,798 @@
+//! One chart cell: price pane, indicator panes, axes, crosshair, drawings.
+
+use crate::theme::{bold, mono, ui_font, Palette};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
+use egui_phosphor::regular as icon;
+use openview::core::{Bar, TIMEFRAMES};
+use openview::draw::{self, Anchor, Drawing, Prim, Tool};
+use openview::indicators::{by_id, Output, Style};
+use openview::state::{ChartType, Pane};
+
+const AXIS_W: f32 = 72.0;
+const TIME_H: f32 = 22.0;
+
+/// Per-cell view state that is not saved.
+pub struct View {
+    /// Pixels per bar, and the value it eases toward.
+    pub bar_w: f32,
+    pub bar_w_to: f32,
+    /// Empty bars to the right of the newest one (negative: scrolled back).
+    pub offset: f32,
+    /// Manual price range; None follows the visible bars.
+    pub manual: Option<(f64, f64)>,
+    /// Bars shown in replay mode.
+    pub replay: Option<usize>,
+    pub playing: bool,
+    pub studies: Vec<Output>,
+    pub dirty: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), dirty: true }
+    }
+}
+
+impl View {
+    pub fn reset(&mut self) {
+        *self = View::default();
+    }
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar]) {
+        let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
+        self.studies = pane
+            .studies
+            .iter()
+            .map(|s| by_id(&s.id).map(|i| i.run(shown, &s.params)).unwrap_or_default())
+            .collect();
+        self.dirty = false;
+    }
+}
+
+/// What the person did on the chart this frame.
+pub enum Action {
+    Focus,
+    RemoveStudy(usize),
+    EditStudy(usize),
+    RemoveCompare,
+    ToolDone,
+}
+
+pub struct Ctx<'a> {
+    pub pal: Palette,
+    pub bars: &'a [Bar],
+    pub compare: Option<&'a [Bar]>,
+    pub drawings: &'a mut Vec<Drawing>,
+    pub selected: &'a mut Option<usize>,
+    pub pending: &'a mut Vec<Anchor>,
+    pub tool: Option<Tool>,
+    pub magnet: bool,
+    pub alerts: Vec<f64>,
+    pub active: bool,
+    pub index: usize,
+}
+
+pub fn decimals(p: f64) -> usize {
+    let a = p.abs();
+    if a >= 1000.0 {
+        2
+    } else if a >= 10.0 {
+        3
+    } else if a >= 0.1 {
+        5
+    } else {
+        8
+    }
+}
+pub fn price(p: f64) -> String {
+    format!("{p:.*}", decimals(p))
+}
+fn compact(v: f64) -> String {
+    let a = v.abs();
+    if a >= 1e9 {
+        format!("{:.2}B", v / 1e9)
+    } else if a >= 1e6 {
+        format!("{:.2}M", v / 1e6)
+    } else if a >= 1e4 {
+        format!("{:.2}K", v / 1e3)
+    } else if a >= 100.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.*}", if a >= 1.0 { 2 } else { 5 })
+    }
+}
+
+/// Local time label for an axis or the crosshair.
+pub fn time_label(t: i64, tf: i64, full: bool) -> String {
+    use chrono::TimeZone;
+    let Some(d) = chrono::Local.timestamp_opt(t, 0).single() else { return String::new() };
+    let f = if tf >= 86400 {
+        if full { "%a %d %b %Y" } else { "%d %b %y" }
+    } else if full {
+        "%a %d %b  %H:%M"
+    } else {
+        "%d %b %H:%M"
+    };
+    d.format(f).to_string()
+}
+
+/// Fractional bar index of a time; extrapolates with the timeframe outside the data.
+fn index_of(bars: &[Bar], tf: i64, t: i64) -> f32 {
+    let n = bars.len();
+    if n == 0 {
+        return 0.0;
+    }
+    if t >= bars[n - 1].t {
+        return (n - 1) as f32 + (t - bars[n - 1].t) as f32 / tf as f32;
+    }
+    if t <= bars[0].t {
+        return (t - bars[0].t) as f32 / tf as f32;
+    }
+    match bars.binary_search_by_key(&t, |b| b.t) {
+        Ok(i) => i as f32,
+        Err(i) => (i - 1) as f32 + (t - bars[i - 1].t) as f32 / (bars[i].t - bars[i - 1].t) as f32,
+    }
+}
+fn time_of(bars: &[Bar], tf: i64, i: f32) -> i64 {
+    let n = bars.len();
+    if n == 0 {
+        return 0;
+    }
+    if i >= (n - 1) as f32 {
+        bars[n - 1].t + ((i - (n - 1) as f32) * tf as f32) as i64
+    } else if i <= 0.0 {
+        bars[0].t + (i * tf as f32) as i64
+    } else {
+        let (a, f) = (i.floor() as usize, i.fract());
+        bars[a].t + ((bars[a + 1].t - bars[a].t) as f32 * f) as i64
+    }
+}
+
+fn heikin(bars: &[Bar]) -> Vec<Bar> {
+    let mut out: Vec<Bar> = Vec::with_capacity(bars.len());
+    for b in bars {
+        let c = (b.o + b.h + b.l + b.c) / 4.0;
+        let o = out.last().map(|p| (p.o + p.c) / 2.0).unwrap_or((b.o + b.c) / 2.0);
+        out.push(Bar { o, c, h: b.h.max(o).max(c), l: b.l.min(o).min(c), ..*b });
+    }
+    out
+}
+
+/// Value scale of one pane.
+#[derive(Clone, Copy)]
+struct Scale {
+    lo: f64,
+    hi: f64,
+    top: f32,
+    bottom: f32,
+    log: bool,
+}
+impl Scale {
+    fn f(&self, v: f64) -> f64 {
+        if self.log {
+            v.max(1e-12).ln()
+        } else {
+            v
+        }
+    }
+    fn y(&self, v: f64) -> f32 {
+        let (a, b) = (self.f(self.lo), self.f(self.hi));
+        let k = if b > a { (self.f(v) - a) / (b - a) } else { 0.5 };
+        self.bottom - (self.bottom - self.top) * k as f32
+    }
+    fn value(&self, y: f32) -> f64 {
+        let (a, b) = (self.f(self.lo), self.f(self.hi));
+        let v = a + (b - a) * ((self.bottom - y) / (self.bottom - self.top)) as f64;
+        if self.log {
+            v.exp()
+        } else {
+            v
+        }
+    }
+    /// Round grid values.
+    fn ticks(&self, n: usize) -> Vec<f64> {
+        let span = self.hi - self.lo;
+        if !(span > 0.0) || !span.is_finite() {
+            return Vec::new();
+        }
+        let raw = span / n.max(1) as f64;
+        let mag = 10f64.powf(raw.log10().floor());
+        let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+        let mut v = (self.lo / step).ceil() * step;
+        let mut out = Vec::new();
+        while v <= self.hi && out.len() < 50 {
+            out.push(v);
+            v += step;
+        }
+        out
+    }
+}
+
+fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
+    let (lo, hi) = values.filter(|v| v.is_finite()).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    if lo > hi {
+        None
+    } else if lo == hi {
+        Some((lo - 1.0, hi + 1.0))
+    } else {
+        Some((lo, hi))
+    }
+}
+
+fn tag(painter: &egui::Painter, at: Pos2, text: &str, fill: Color32, ink: Color32) {
+    let galley = painter.layout_no_wrap(text.to_string(), mono(11.0), ink);
+    let r = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(galley.size().x + 10.0, 18.0));
+    painter.rect_filled(r, 3.0, fill);
+    painter.galley(pos2(r.left() + 5.0, r.center().y - galley.size().y / 2.0), galley, ink);
+}
+
+fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, color: Color32, style: Style, half: f32) {
+    match style {
+        Style::Line => {
+            let mut run: Vec<Pos2> = Vec::new();
+            for i in from..to.min(values.len()) {
+                if values[i].is_finite() {
+                    run.push(pos2(x(i), s.y(values[i])));
+                } else if run.len() > 1 {
+                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(1.4, color)));
+                } else {
+                    run.clear();
+                }
+            }
+            if run.len() > 1 {
+                painter.add(Shape::line(run, Stroke::new(1.4, color)));
+            }
+        }
+        Style::Histogram => {
+            let base = s.y(0.0f64.clamp(s.lo, s.hi));
+            for i in from..to.min(values.len()) {
+                if values[i].is_finite() {
+                    let y = s.y(values[i]);
+                    let r = Rect::from_x_y_ranges(x(i) - half..=x(i) + half, y.min(base)..=y.max(base));
+                    painter.rect_filled(r, 0.0, color.gamma_multiply(0.6));
+                }
+            }
+        }
+        Style::Marks => {
+            let d = half.clamp(1.5, 3.5);
+            for i in from..to.min(values.len()) {
+                if values[i].is_finite() {
+                    let c = pos2(x(i), s.y(values[i]));
+                    painter.line_segment([c - vec2(d, 0.0), c + vec2(d, 0.0)], Stroke::new(1.3, color));
+                    painter.line_segment([c - vec2(0.0, d), c + vec2(0.0, d)], Stroke::new(1.3, color));
+                }
+            }
+        }
+    }
+}
+
+pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx: Ctx) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let pal = cx.pal;
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, pal.panel);
+    if cx.active {
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.55)), StrokeKind::Inside);
+    }
+    let tf = TIMEFRAMES[pane.tf].2;
+    let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
+    let raw = &cx.bars[..total];
+    if raw.is_empty() {
+        painter.text(rect.center(), Align2::CENTER_CENTER, "Waiting for data", ui_font(14.0), pal.mute);
+        painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
+        if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
+            actions.push(Action::Focus);
+        }
+        return actions;
+    }
+    if view.dirty {
+        view.recompute(pane, cx.bars);
+    }
+    let ha;
+    let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
+        ha = heikin(raw);
+        &ha
+    } else {
+        raw
+    };
+
+    let plot_right = rect.right() - AXIS_W;
+    let width = (plot_right - rect.left()).max(50.0);
+    // Oscillator panes under the price pane.
+    let subs: Vec<usize> = pane
+        .studies
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| *i < view.studies.len() && by_id(&s.id).is_some_and(|d| !d.overlay))
+        .map(|(i, _)| i)
+        .collect();
+    let avail = rect.height() - TIME_H;
+    let sub_h = if subs.is_empty() { 0.0 } else { (avail * 0.5 / subs.len() as f32).min(avail * 0.2).max(40.0) };
+    let price_bottom = (rect.bottom() - TIME_H - sub_h * subs.len() as f32).max(rect.top() + 80.0);
+    let main = Rect::from_min_max(rect.min, pos2(plot_right, price_bottom));
+    let plot = Rect::from_min_max(rect.min, pos2(plot_right, rect.bottom() - TIME_H));
+    let resp = ui.interact(plot, ui.scope_id().with(("plot", cx.index)), Sense::click_and_drag());
+    let axis = Rect::from_min_max(pos2(plot_right, rect.top()), pos2(rect.right(), price_bottom));
+    let axis_resp = ui.interact(axis, ui.scope_id().with(("axis", cx.index)), Sense::click_and_drag());
+
+    // Zoom eases toward its target; the bar under the pointer stays put.
+    let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| plot.contains(*p) && resp.contains_pointer());
+    if let Some(p) = hover {
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+        let factor = (scroll.y * 0.0025).exp() * zoom;
+        if factor != 1.0 {
+            let before = (plot_right - p.x) / view.bar_w;
+            view.bar_w_to = (view.bar_w_to * factor).clamp(1.0, 60.0);
+            let k = view.bar_w_to / view.bar_w;
+            view.offset -= before - before / k;
+            view.bar_w = view.bar_w_to;
+        }
+        view.offset += scroll.x / view.bar_w;
+    }
+    if (view.bar_w - view.bar_w_to).abs() > 0.01 {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        view.bar_w += (view.bar_w_to - view.bar_w) * (1.0 - (-18.0 * dt).exp());
+        ui.ctx().request_repaint();
+    }
+    let n = bars.len();
+    view.offset = view.offset.clamp(-(n as f32 - 5.0).max(0.0), (width / view.bar_w - 5.0).max(0.0));
+    let bw = view.bar_w;
+    let off = view.offset;
+    let x = move |i: f32| plot_right - ((n as f32 - 1.0 + off - i) + 0.5) * bw;
+    let index_at = move |px: f32| n as f32 - 1.0 + off - ((plot_right - px) / bw - 0.5);
+    let from = index_at(rect.left()).floor().max(0.0) as usize;
+    let to = (index_at(plot_right).ceil().max(0.0) as usize + 1).min(n);
+    let half = (bw * 0.35).max(0.5);
+
+    // Price scale from bars, overlays and compare line.
+    let compare: Vec<f64> = match cx.compare {
+        // Rebase the other symbol onto this one at the first visible bar.
+        Some(other) if !other.is_empty() && from < to => {
+            let at = |t: i64| match other.binary_search_by_key(&t, |b| b.t) {
+                Ok(i) => Some(other[i].c),
+                Err(0) => None,
+                Err(i) => Some(other[i - 1].c),
+            };
+            let mut base = None;
+            let mut v = vec![f64::NAN; n];
+            for i in from..to {
+                if let Some(c) = at(bars[i].t) {
+                    let b = *base.get_or_insert((c, bars[i].c));
+                    v[i] = b.1 * c / b.0;
+                }
+            }
+            v
+        }
+        _ => Vec::new(),
+    };
+    let overlay_values = pane
+        .studies
+        .iter()
+        .zip(&view.studies)
+        .filter(|(s, _)| by_id(&s.id).is_some_and(|d| d.overlay))
+        .flat_map(|(_, o)| o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()));
+    let visible = bars[from.min(n)..to].iter().flat_map(|b| [b.h, b.l]);
+    let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
+    // Indicators may widen the scale a little, never flatten the candles.
+    if let Some((a, b)) = range(overlay_values.chain(compare.iter().copied())) {
+        let room = (hi - lo) * 0.3;
+        lo = lo.min(a.max(lo - room));
+        hi = hi.max(b.min(hi + room));
+    }
+    let pad = (hi - lo) * 0.07;
+    let auto = (lo - pad, hi + pad * 1.6);
+    let (lo, hi) = view.manual.unwrap_or(auto);
+    let scale = Scale { lo, hi, top: main.top(), bottom: main.bottom(), log: pane.log && lo > 0.0 };
+
+    // Drag: pan in time, and in price once the scale is manual.
+    let drawing_tool = cx.tool.is_some();
+    if resp.dragged() && !drawing_tool {
+        let d = resp.drag_delta();
+        view.offset += d.x / bw;
+        if let Some((a, b)) = view.manual {
+            let k = d.y as f64 / main.height() as f64 * (b - a);
+            view.manual = Some((a + k, b + k));
+        }
+    }
+    if axis_resp.dragged() {
+        let k = (axis_resp.drag_delta().y as f64 * 0.005).exp();
+        let mid = (lo + hi) / 2.0;
+        view.manual = Some((mid - (mid - lo) * k, mid + (hi - mid) * k));
+    }
+    if axis_resp.double_clicked() {
+        view.manual = None;
+    }
+    if resp.clicked() || resp.drag_started() || axis_resp.clicked() {
+        actions.push(Action::Focus);
+    }
+
+    // Grid and price axis.
+    let grid = Stroke::new(1.0, pal.line.gamma_multiply(0.55));
+    let base_close = bars[from.min(n - 1)].c;
+    for v in scale.ticks((main.height() / 48.0) as usize) {
+        let y = scale.y(v);
+        painter.hline(main.x_range(), y, grid);
+        let label = if pane.percent && base_close != 0.0 { format!("{:+.2}%", (v / base_close - 1.0) * 100.0) } else { price(v) };
+        painter.text(pos2(plot_right + 6.0, y), Align2::LEFT_CENTER, label, mono(11.0), pal.mute);
+    }
+    let every = (96.0 / bw).ceil().max(1.0) as usize;
+    for i in (from..to).filter(|i| i % every == 0) {
+        let px = x(i as f32);
+        if px > rect.left() + 30.0 && px < plot_right - 30.0 {
+            painter.vline(px, plot.y_range(), grid);
+            painter.text(pos2(px, rect.bottom() - TIME_H / 2.0), Align2::CENTER_CENTER, time_label(bars[i].t, tf, false), mono(10.5), pal.mute);
+        }
+    }
+
+    let clip = painter.with_clip_rect(main);
+    // Zones under the candles.
+    for (s, o) in pane.studies.iter().zip(&view.studies) {
+        if !by_id(&s.id).is_some_and(|d| d.overlay) {
+            continue;
+        }
+        for z in &o.zones {
+            let color = if z.bullish { pal.up } else { pal.down };
+            let (a, b) = (x(z.start as f32), plot_right);
+            if z.top == z.bottom {
+                let y = scale.y(z.top);
+                clip.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(1.0, color.gamma_multiply(0.7)));
+                clip.text(pos2(b - 4.0, y - 7.0), Align2::RIGHT_CENTER, z.label, mono(10.0), color);
+            } else {
+                let r = Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom));
+                clip.rect_filled(r, 0.0, color.gamma_multiply(0.13));
+                clip.rect_stroke(r, 0.0, Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
+                clip.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, z.label, mono(10.0), color);
+            }
+        }
+    }
+
+    // Price.
+    let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(bars[i].c)));
+    match pane.kind {
+        ChartType::Candles | ChartType::Hollow | ChartType::HeikinAshi | ChartType::Bars => {
+            for i in from..to {
+                let b = &bars[i];
+                let up = b.c >= b.o;
+                let color = if up { pal.up } else { pal.down };
+                let cx_ = x(i as f32).round() + 0.5;
+                if pane.kind == ChartType::Bars {
+                    let s = Stroke::new(1.2, color);
+                    clip.vline(cx_, scale.y(b.h)..=scale.y(b.l), s);
+                    clip.hline(cx_ - half..=cx_, scale.y(b.o), s);
+                    clip.hline(cx_..=cx_ + half, scale.y(b.c), s);
+                    continue;
+                }
+                let (top, bottom) = (scale.y(b.o.max(b.c)), scale.y(b.o.min(b.c)));
+                clip.vline(cx_, scale.y(b.h)..=top, Stroke::new(1.0, color));
+                clip.vline(cx_, bottom..=scale.y(b.l), Stroke::new(1.0, color));
+                let body = Rect::from_x_y_ranges(cx_ - half..=cx_ + half, top..=bottom.max(top + 1.0));
+                if pane.kind == ChartType::Hollow && up {
+                    clip.rect_stroke(body, 0.0, Stroke::new(1.0, color), StrokeKind::Inside);
+                } else {
+                    clip.rect_filled(body, 0.0, color);
+                }
+            }
+        }
+        ChartType::Line => {
+            clip.add(Shape::line(closes().collect(), Stroke::new(1.8, pal.accent)));
+        }
+        ChartType::StepLine => {
+            let mut pts: Vec<Pos2> = Vec::new();
+            for p in closes() {
+                if let Some(last) = pts.last() {
+                    pts.push(pos2(p.x, last.y));
+                }
+                pts.push(p);
+            }
+            clip.add(Shape::line(pts, Stroke::new(1.6, pal.accent)));
+        }
+        ChartType::Area | ChartType::Baseline => {
+            let base_value = if pane.kind == ChartType::Baseline { (auto.0 + auto.1) / 2.0 } else { lo };
+            let base_y = scale.y(base_value);
+            let pts: Vec<Pos2> = closes().collect();
+            for w in pts.windows(2) {
+                let above = pane.kind == ChartType::Area || w[1].y <= base_y;
+                let color = if pane.kind == ChartType::Area { pal.accent } else if above { pal.up } else { pal.down };
+                clip.add(Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, base_y), pos2(w[0].x, base_y)], color.gamma_multiply(0.14), Stroke::NONE));
+                clip.line_segment([w[0], w[1]], Stroke::new(1.6, color));
+            }
+            if pane.kind == ChartType::Baseline {
+                clip.hline(main.x_range(), base_y, Stroke::new(1.0, pal.mute));
+            }
+        }
+    }
+
+    // Overlay indicators.
+    let mut ci = 0;
+    for (s, o) in pane.studies.iter().zip(&view.studies) {
+        if !by_id(&s.id).is_some_and(|d| d.overlay) {
+            continue;
+        }
+        for p in &o.plots {
+            series(&clip, &p.values, from, to, |i| x(i as f32), scale, pal.series[ci % 6], p.style, half);
+            ci += 1;
+        }
+    }
+    if !compare.is_empty() {
+        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half);
+    }
+
+    // Alert levels.
+    for level in &cx.alerts {
+        let y = scale.y(*level);
+        if y > main.top() && y < main.bottom() {
+            painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0]), 6.0, 4.0));
+            tag(&painter, pos2(plot_right, y), &format!("{} {}", icon::BELL, price(*level)), pal.series[0], pal.panel);
+        }
+    }
+
+    // Last price.
+    let last = bars[n - 1];
+    let color = if last.c >= last.o { pal.up } else { pal.down };
+    let y = scale.y(last.c);
+    if y > main.top() && y < main.bottom() {
+        painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.7)), 3.0, 3.0));
+        tag(&painter, pos2(plot_right, y), &price(last.c), color, pal.panel);
+    }
+
+    // Indicator panes.
+    let mut readout: Vec<(Rect, Scale)> = Vec::new();
+    for (k, &si) in subs.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.left(), price_bottom + sub_h * k as f32), vec2(width, sub_h));
+        painter.hline(rect.x_range(), r.top(), Stroke::new(1.0, pal.line));
+        let o = &view.studies[si];
+        let vals = o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()).chain(o.levels.iter().copied());
+        let Some((mut a, mut b)) = range(vals) else { continue };
+        if o.plots.iter().any(|p| p.style == Style::Histogram) {
+            a = a.min(0.0);
+            b = b.max(0.0);
+        }
+        let pad = (b - a) * 0.1;
+        let s = Scale { lo: a - pad, hi: b + pad, top: r.top() + 2.0, bottom: r.bottom() - 2.0, log: false };
+        let c = painter.with_clip_rect(r);
+        for &level in &o.levels {
+            c.extend(Shape::dashed_line(&[pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line), 4.0, 4.0));
+            painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
+        }
+        for (j, p) in o.plots.iter().enumerate() {
+            if pane.studies[si].id == "volume" && p.style == Style::Histogram {
+                for i in from..to.min(p.values.len()) {
+                    let col = if bars[i].c >= bars[i].o { pal.up } else { pal.down };
+                    let rr = Rect::from_x_y_ranges(x(i as f32) - half..=x(i as f32) + half, s.y(p.values[i])..=s.y(0.0));
+                    c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
+                }
+            } else {
+                series(&c, &p.values, from, to, |i| x(i as f32), s, pal.series[(j + si) % 6], p.style, half);
+            }
+        }
+        if o.levels.is_empty() {
+            painter.text(pos2(plot_right + 6.0, r.top() + 10.0), Align2::LEFT_CENTER, compact(b), mono(10.0), pal.mute);
+        }
+        readout.push((r, s));
+    }
+    painter.vline(plot_right, rect.y_range(), Stroke::new(1.0, pal.line));
+    painter.hline(rect.x_range(), rect.bottom() - TIME_H, Stroke::new(1.0, pal.line));
+
+    // Drawings.
+    let to_px = |a: &Anchor| (x(index_of(bars, tf, a.t)), scale.y(a.p));
+    let area = (main.left(), main.top(), main.right(), main.bottom());
+    let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|p| main.contains(*p) && (resp.hovered() || resp.dragged() || resp.clicked()));
+    let snap = |p: Pos2| {
+        let i = index_at(p.x);
+        let mut a = Anchor { t: time_of(bars, tf, i), p: scale.value(p.y) };
+        let k = i.round();
+        if cx.magnet && k >= 0.0 && (k as usize) < n {
+            let b = &bars[k as usize];
+            let best = [b.o, b.h, b.l, b.c].into_iter().min_by(|u, v| (scale.y(*u) - p.y).abs().total_cmp(&(scale.y(*v) - p.y).abs())).unwrap_or(a.p);
+            a = Anchor { t: b.t, p: best };
+        }
+        a
+    };
+    let mut shapes: Vec<(Drawing, bool)> = cx.drawings.iter().enumerate().map(|(i, d)| (d.clone(), *cx.selected == Some(i))).collect();
+    if let Some(tool) = cx.tool {
+        if let Some(p) = pointer {
+            let at = snap(p);
+            if tool == Tool::Brush {
+                if resp.drag_started() {
+                    cx.pending.clear();
+                }
+                if resp.dragged() {
+                    cx.pending.push(Anchor { t: at.t, p: scale.value(p.y) });
+                }
+                if resp.drag_stopped() && cx.pending.len() > 1 {
+                    cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text: String::new() });
+                    actions.push(Action::ToolDone);
+                }
+            } else {
+                if resp.clicked() || resp.drag_stopped() {
+                    // A press-drag-release places both ends of a two-point tool.
+                    if resp.drag_stopped() && cx.pending.is_empty() {
+                        if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+                            cx.pending.push(snap(o));
+                        }
+                    }
+                    cx.pending.push(at);
+                    if cx.pending.len() >= tool.points() {
+                        let text = if tool == Tool::Text { "Text".to_string() } else { String::new() };
+                        cx.drawings.push(Drawing { tool, at: std::mem::take(cx.pending), text });
+                        *cx.selected = Some(cx.drawings.len() - 1);
+                        actions.push(Action::ToolDone);
+                    }
+                }
+                let mut preview = cx.pending.clone();
+                if !preview.is_empty() {
+                    preview.push(at);
+                }
+                if !preview.is_empty() {
+                    shapes.push((Drawing { tool, at: preview, text: String::new() }, true));
+                }
+            }
+        }
+        if tool == Tool::Brush && !cx.pending.is_empty() {
+            shapes.push((Drawing { tool, at: cx.pending.clone(), text: String::new() }, true));
+        }
+    }
+    let mut hit = None;
+    for (i, (d, selected)) in shapes.iter().enumerate() {
+        let pts: Vec<(f32, f32)> = d.at.iter().map(to_px).collect();
+        let prims = draw::primitives(d, &pts, area, |p| scale.y(p));
+        if cx.tool.is_none() && resp.clicked() && pointer.is_some_and(|p| draw::hit(&prims, (p.x, p.y))) {
+            hit = Some(i);
+        }
+        let width = if *selected { 2.0 } else { 1.3 };
+        for s in &prims {
+            let st = Stroke::new(width, pal.accent);
+            match s {
+                Prim::Line(a, b) => {
+                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], st);
+                }
+                Prim::Fill(q) => {
+                    clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), pal.accent.gamma_multiply(0.10), Stroke::NONE));
+                }
+                Prim::Path(v) => {
+                    clip.add(Shape::line(v.iter().map(|p| pos2(p.0, p.1)).collect(), st));
+                }
+                Prim::Label(a, t) => {
+                    let anchor = if a.0 > plot_right - 60.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+                    clip.text(pos2(a.0, a.1 - 2.0), anchor, t, mono(11.0), pal.ink);
+                }
+            }
+        }
+        if *selected {
+            for p in pts.iter().take(8) {
+                let h = Rect::from_center_size(pos2(p.0, p.1), vec2(7.0, 7.0));
+                clip.rect_filled(h, 1.0, pal.panel);
+                clip.rect_stroke(h, 1.0, Stroke::new(1.2, pal.accent), StrokeKind::Inside);
+            }
+        }
+    }
+    if cx.tool.is_none() && resp.clicked() {
+        *cx.selected = hit;
+    }
+
+    // Crosshair.
+    let mut hovered_index = n - 1;
+    if let Some(p) = hover {
+        let i = index_at(p.x).round();
+        let px = x(i);
+        let st = Stroke::new(1.0, pal.mute.gamma_multiply(0.8));
+        painter.extend(Shape::dashed_line(&[pos2(px, plot.top()), pos2(px, plot.bottom())], st, 4.0, 3.0));
+        painter.extend(Shape::dashed_line(&[pos2(plot.left(), p.y), pos2(plot_right, p.y)], st, 4.0, 3.0));
+        if i >= 0.0 && (i as usize) < n {
+            hovered_index = i as usize;
+        }
+        let value = if p.y <= main.bottom() {
+            Some(price(scale.value(p.y)))
+        } else {
+            readout.iter().find(|(r, _)| r.contains(p)).map(|(_, s)| compact(s.value(p.y)))
+        };
+        if let Some(v) = value {
+            tag(&painter, pos2(plot_right, p.y), &v, pal.ink, pal.panel);
+        }
+        let label = time_label(time_of(bars, tf, i), tf, true);
+        let g = painter.layout_no_wrap(label, mono(11.0), pal.panel);
+        let r = Rect::from_center_size(pos2(px.clamp(rect.left() + 70.0, plot_right - 40.0), rect.bottom() - TIME_H / 2.0), g.size() + vec2(10.0, 4.0));
+        painter.rect_filled(r, 3.0, pal.ink);
+        painter.galley(r.min + vec2(5.0, 2.0), g, pal.panel);
+    }
+
+    // Legend.
+    let b = bars[hovered_index];
+    let color = if b.c >= b.o { pal.up } else { pal.down };
+    let mut pos = rect.left_top() + vec2(10.0, 8.0);
+    let title = painter.text(pos, Align2::LEFT_TOP, format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
+    let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
+    let ohlc = format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c));
+    if rect.width() > 560.0 {
+        painter.text(pos2(title.right() + 12.0, pos.y + 2.0), Align2::LEFT_TOP, ohlc, mono(11.5), color);
+    } else {
+        pos.y += 17.0;
+        painter.text(pos + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("C {}  {change:+.2}%", price(b.c)), mono(11.5), color);
+    }
+    pos.y += 22.0;
+
+    let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool| -> (bool, bool) {
+        let g = painter.layout_no_wrap(text, mono(11.0), color);
+        let row = Rect::from_min_size(pos, vec2(g.size().x + 44.0, 17.0));
+        let over = ui.rect_contains_pointer(row);
+        if over {
+            painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
+        }
+        painter.galley(pos + vec2(2.0, 1.0), g.clone(), color);
+        let (mut e, mut r) = (false, false);
+        if over {
+            let mut bx = pos.x + g.size().x + 8.0;
+            for (glyph, show, out) in [(icon::GEAR_SIX, edit, &mut e), (icon::X, true, &mut r)] {
+                if !show {
+                    continue;
+                }
+                let at = Rect::from_min_size(pos2(bx, pos.y), vec2(16.0, 17.0));
+                let res = ui.interact(at, ui.scope_id().with((cx.index, pos.y as i32, glyph)), Sense::click());
+                painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(12.0), if res.hovered() { pal.ink } else { pal.mute });
+                *out = res.clicked();
+                bx += 18.0;
+            }
+        }
+        (e, r)
+    };
+    if let Some(other) = &pane.compare {
+        let (_, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false);
+        if remove {
+            actions.push(Action::RemoveCompare);
+        }
+        pos.y += 18.0;
+    }
+    let (mut ci, mut k) = (0, 0);
+    for (i, (s, o)) in pane.studies.iter().zip(&view.studies).enumerate() {
+        let Some(def) = by_id(&s.id) else { continue };
+        let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
+        let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
+        let text = format!("{} {}   {}", def.name, params.join(" "), values.join("  "));
+        let at = if def.overlay {
+            let at = pos;
+            pos.y += 18.0;
+            at
+        } else {
+            let at = pos2(rect.left() + 10.0, price_bottom + sub_h * k as f32 + 4.0);
+            k += 1;
+            at
+        };
+        let color = if def.overlay { pal.series[ci % 6] } else { pal.mute };
+        if def.overlay {
+            ci += o.plots.len().max(1);
+        }
+        let (edit, remove) = legend(ui, at, text, color, !s.params.is_empty());
+        if edit {
+            actions.push(Action::EditStudy(i));
+        }
+        if remove {
+            actions.push(Action::RemoveStudy(i));
+        }
+    }
+    if drawing_tool && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_and_index_round_trip() {
+        let bars = openview::core::synthetic(10, 60, 600, 100.0, 1);
+        for i in [-3.0f32, 0.0, 4.5, 9.0, 14.0] {
+            assert!((index_of(&bars, 60, time_of(&bars, 60, i)) - i).abs() < 0.02, "{i}");
+        }
+    }
+
+    #[test]
+    fn scale_inverts_and_ticks_are_round() {
+        for log in [false, true] {
+            let s = Scale { lo: 90.0, hi: 210.0, top: 0.0, bottom: 300.0, log };
+            assert!((s.value(s.y(150.0)) - 150.0).abs() < 1e-3);
+        }
+        let s = Scale { lo: 90.0, hi: 210.0, top: 0.0, bottom: 300.0, log: false };
+        assert_eq!(s.ticks(5), vec![100.0, 125.0, 150.0, 175.0, 200.0]);
+    }
+}
