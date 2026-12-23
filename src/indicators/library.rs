@@ -277,8 +277,13 @@ fn fisher_of(p: &Px, len: usize) -> (S, S) {
             continue;
         }
         let r = hh[i] - ll[i];
-        let raw = if r == 0.0 { 0.0 } else { (m[i] - ll[i]) / r - 0.5 };
-        v = (0.66 * raw + 0.67 * v).clamp(-0.999, 0.999);
+        // TradingView floors the range so flat windows do not blow up.
+        let raw = (m[i] - ll[i]) / r.max(0.001) - 0.5;
+        // TradingView snaps anything beyond ±0.99 to ±0.999.
+        v = 0.66 * raw + 0.67 * v;
+        if v.abs() > 0.99 {
+            v = 0.999f64.copysign(v);
+        }
         fi = 0.5 * ((1.0 + v) / (1.0 - v)).ln() + 0.5 * fi;
         f[i] = fi;
     }
