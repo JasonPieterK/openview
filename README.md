@@ -309,6 +309,10 @@ All 142 are checked on real GOOG daily and EURUSD hourly data ([full table](docs
 | `installer`, `scripts` | Windows setup and scripted install |
 | `assets` | Logo, icons, fonts, screenshots |
 
+## <img src="assets/icons/rocket-launch.svg" width="22" height="22" alt=""> Website
+
+The site is in `site/`. cPanel Git Version Control deploys it from the `deploy-web` branch: set it as the checked-out branch, then use "Update from Remote" and "Deploy HEAD Commit". To publish a site change, merge `main` into `deploy-web` first.
+
 ## <img src="assets/icons/scales.svg" width="22" height="22" alt=""> License and credits
 
 [MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya. Published and developed by Jason.
