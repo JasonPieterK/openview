@@ -40,6 +40,8 @@ pub struct App {
     agent_open: bool,
     account: Option<account::Account>,
     account_open: bool,
+    /// Account reset was pressed once.
+    wipe_armed: bool,
     /// Email and password as typed.
     login: [String; 2],
     /// What the agent changed, and the states to go back to.
@@ -202,6 +204,7 @@ impl App {
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
+            wipe_armed: false,
             login: Default::default(),
             log: Vec::new(),
             undo: Vec::new(),
