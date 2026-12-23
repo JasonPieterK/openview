@@ -1,0 +1,216 @@
+//! Everything that is saved between sessions.
+
+use crate::core::{Source, Symbol};
+use crate::draw::Drawing;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ChartType {
+    #[default]
+    Candles,
+    Hollow,
+    HeikinAshi,
+    Bars,
+    Line,
+    StepLine,
+    Area,
+    Baseline,
+}
+
+impl ChartType {
+    pub const ALL: [ChartType; 8] = [
+        ChartType::Candles, ChartType::Hollow, ChartType::HeikinAshi, ChartType::Bars,
+        ChartType::Line, ChartType::StepLine, ChartType::Area, ChartType::Baseline,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            ChartType::Candles => "Candles",
+            ChartType::Hollow => "Hollow candles",
+            ChartType::HeikinAshi => "Heikin Ashi",
+            ChartType::Bars => "Bars",
+            ChartType::Line => "Line",
+            ChartType::StepLine => "Step line",
+            ChartType::Area => "Area",
+            ChartType::Baseline => "Baseline",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Study {
+    pub id: String,
+    pub params: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pane {
+    pub symbol: Symbol,
+    /// Index into `core::TIMEFRAMES`.
+    pub tf: usize,
+    pub kind: ChartType,
+    pub studies: Vec<Study>,
+    pub compare: Option<Symbol>,
+    pub log: bool,
+    pub percent: bool,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Pane {
+            symbol: Symbol::new(Source::Binance, "BTCUSDT"),
+            tf: 3,
+            kind: ChartType::Candles,
+            studies: vec![
+                Study { id: "ema_cross".into(), params: vec![9.0, 21.0] },
+                Study { id: "volume".into(), params: vec![20.0] },
+                Study { id: "rsi".into(), params: vec![14.0] },
+            ],
+            compare: None,
+            log: false,
+            percent: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Alert {
+    pub symbol: Symbol,
+    pub price: f64,
+    /// Fire when the price rises to the level (true) or falls to it.
+    pub above: bool,
+    pub fired: bool,
+}
+
+impl Alert {
+    pub fn new(symbol: Symbol, price: f64, last: f64) -> Self {
+        Alert { symbol, price, above: price > last, fired: false }
+    }
+    /// True exactly once, when `last` reaches the level.
+    pub fn check(&mut self, last: f64) -> bool {
+        let reached = if self.above { last >= self.price } else { last <= self.price };
+        let fire = reached && !self.fired;
+        self.fired |= reached;
+        fire
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct Layout {
+    pub count: usize,
+    pub panes: Vec<Pane>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub dark: bool,
+    pub layout: Layout,
+    pub saved: BTreeMap<String, Layout>,
+    pub watch: Vec<Symbol>,
+    /// Keyed by `drawing_key`.
+    pub drawings: BTreeMap<String, Vec<Drawing>>,
+    pub alerts: Vec<Alert>,
+    pub show_watch: bool,
+}
+
+pub fn drawing_key(s: &Symbol) -> String {
+    format!("{:?}:{}", s.src, s.name)
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let b = |n: &str| Symbol::new(Source::Binance, n);
+        let m = |n: &str| Symbol::new(Source::Mt5, n);
+        State {
+            dark: true,
+            layout: Layout { count: 1, panes: vec![Pane::default()] },
+            saved: BTreeMap::new(),
+            watch: vec![
+                b("BTCUSDT"), b("ETHUSDT"), b("SOLUSDT"), b("BNBUSDT"), b("XRPUSDT"), b("PAXGUSDT"),
+                m("XAUUSD"), m("XAGUSD"), m("EURUSD"), m("GBPUSD"), m("USDJPY"),
+            ],
+            drawings: BTreeMap::new(),
+            alerts: Vec::new(),
+            show_watch: true,
+        }
+    }
+}
+
+impl State {
+    /// Clamp anything a hand-edited or old file could get wrong.
+    pub fn sanitize(&mut self) {
+        let l = &mut self.layout;
+        if ![1, 2, 4].contains(&l.count) {
+            l.count = 1;
+        }
+        while l.panes.len() < l.count {
+            let p = l.panes.last().cloned().unwrap_or_default();
+            l.panes.push(p);
+        }
+        for p in &mut l.panes {
+            p.tf = p.tf.min(crate::core::TIMEFRAMES.len() - 1);
+        }
+    }
+
+    /// Missing file: defaults. Unreadable file: keep a `.bad` copy, then defaults.
+    pub fn load(path: &Path) -> State {
+        let mut s = match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| {
+                let _ = std::fs::rename(path, path.with_extension("bad"));
+                State::default()
+            }),
+            Err(_) => State::default(),
+        };
+        s.sanitize();
+        s
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn path() -> PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_default();
+        base.join("OpenView").join("state.json")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_loads_and_survives_a_broken_file() {
+        let dir = std::env::temp_dir().join(format!("openview-test-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let mut s = State { dark: false, ..State::default() };
+        s.layout.count = 4;
+        s.save(&path).unwrap();
+        let back = State::load(&path);
+        assert!(!back.dark);
+        assert_eq!(back.layout.panes.len(), 4);
+        std::fs::write(&path, "{nonsense").unwrap();
+        assert!(State::load(&path).dark);
+        assert!(path.with_extension("bad").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn alert_fires_once() {
+        let mut a = Alert::new(Symbol::new(Source::Binance, "BTCUSDT"), 110.0, 100.0);
+        assert!(!a.check(109.0));
+        assert!(a.check(110.5));
+        assert!(!a.check(111.0));
+    }
+}
