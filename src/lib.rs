@@ -19,7 +19,9 @@ pub mod state;
 pub mod study;
 
 mod app;
+mod blur;
 mod chart;
+mod cue;
 mod extras;
 mod motion;
 mod theme;

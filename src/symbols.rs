@@ -202,7 +202,16 @@ impl App {
             if self.picking.is_some() {
                 res.request_focus();
             }
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                // Rounded chips, as TradingView's.
+                let widgets = &mut ui.visuals_mut().widgets;
+                for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
+                    w.corner_radius = 14.into();
+                }
+                ui.visuals_mut().selection.bg_fill = pal.ink;
+                ui.visuals_mut().selection.stroke.color = pal.panel;
+                ui.spacing_mut().button_padding = vec2(10.0, 5.0);
                 ui.selectable_value(&mut tab, None, format!("{}  All", icon::LIST));
                 for k in Kind::ALL {
                     ui.selectable_value(&mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
@@ -220,7 +229,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.label(RichText::new(src_name(s.src)).font(bold(11.5)).color(pal.mute));
                     }
-                    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
@@ -229,11 +238,12 @@ impl App {
                     if res.hovered() {
                         p.rect_filled(rect, 4.0, pal.panel2);
                     }
-                    self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
-                    p.text(rect.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, &s.name, bold(13.0), pal.ink);
-                    let short: String = desc.chars().take(42).collect();
-                    p.text(rect.left_center() + vec2(170.0, 0.0), Align2::LEFT_CENTER, short, theme::ui_font(12.0), pal.mute);
-                    p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, k.name(), theme::ui_font(10.5), pal.mute);
+                    self.marks.paint(p, rect.left_center() + vec2(18.0, 0.0), s, &path);
+                    p.text(rect.left_center() + vec2(40.0, -8.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
+                    let short: String = desc.chars().take(52).collect();
+                    p.text(rect.left_center() + vec2(40.0, 9.0), Align2::LEFT_CENTER, short, theme::ui_font(11.5), pal.mute);
+                    p.text(rect.right_center() + vec2(-10.0, -8.0), Align2::RIGHT_CENTER, src_name(s.src), theme::ui_font(11.5), pal.ink);
+                    p.text(rect.right_center() + vec2(-10.0, 9.0), Align2::RIGHT_CENTER, k.name(), theme::ui_font(10.5), pal.mute);
                     if res.clicked() {
                         chosen = Some(s.clone());
                     }

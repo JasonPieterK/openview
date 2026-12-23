@@ -93,6 +93,10 @@ impl App {
         });
         ui.checkbox(&mut self.state.motion, "Smooth animations");
         ui.checkbox(&mut self.state.show_watch, "Watchlist on the right");
+        ui.checkbox(&mut self.state.sound, "Sounds: orders, stops, targets and alerts");
+        if cfg!(target_os = "android") {
+            ui.checkbox(&mut self.state.vibrate, "Vibrate on taps and alerts");
+        }
         let p = &mut self.state.layout.panes[self.active];
         ui.checkbox(&mut p.log, "Logarithmic scale");
         ui.checkbox(&mut p.percent, "Percent scale");
