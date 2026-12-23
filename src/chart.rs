@@ -1,11 +1,13 @@
 //! One chart cell: price pane, indicator panes, axes, crosshair, drawings.
 
+use crate::motion;
 use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::indicators::{by_id, Output, Style};
+use openview::signals;
 use openview::state::{ChartType, Pane};
 
 const AXIS_W: f32 = 72.0;
@@ -24,12 +26,17 @@ pub struct View {
     pub replay: Option<usize>,
     pub playing: bool,
     pub studies: Vec<Output>,
+    pub signals: signals::Report,
     pub dirty: bool,
+    /// When this symbol and timeframe appeared, for the fade-in.
+    pub born: std::time::Instant,
+    /// Time of the newest signal already announced.
+    pub announced: Option<i64>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), dirty: true }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, born: std::time::Instant::now(), announced: None }
     }
 }
 
@@ -37,13 +44,18 @@ impl View {
     pub fn reset(&mut self) {
         *self = View::default();
     }
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar]) {
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
             .iter()
             .map(|s| by_id(&s.id).map(|i| i.run(shown, &s.params)).unwrap_or_default())
             .collect();
+        let closed = signals::closed(shown.len(), bars.len());
+        // Switched off: keep the old marks so they can fade out.
+        if cfg.on {
+            self.signals = signals::run(&bars[..closed], cfg);
+        }
         self.dirty = false;
     }
 }
@@ -69,6 +81,7 @@ pub struct Ctx<'a> {
     pub alerts: Vec<f64>,
     pub active: bool,
     pub index: usize,
+    pub signals: &'a signals::Settings,
 }
 
 pub fn decimals(p: f64) -> usize {
@@ -268,8 +281,12 @@ fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: im
 pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx: Ctx) -> Vec<Action> {
     let mut actions = Vec::new();
     let pal = cx.pal;
-    let painter = ui.painter_at(rect);
+    let mut painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, pal.panel);
+    let ctx = ui.ctx().clone();
+    let id = egui::Id::unique(("chart", cx.index));
+    let shown = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.45);
+    painter.multiply_opacity(0.15 + 0.85 * shown);
     if cx.active {
         painter.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.55)), StrokeKind::Inside);
     }
@@ -277,6 +294,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
     let raw = &cx.bars[..total];
     if raw.is_empty() {
+        view.born = std::time::Instant::now();
         painter.text(rect.center(), Align2::CENTER_CENTER, "Waiting for data", ui_font(14.0), pal.mute);
         painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
         if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
@@ -285,7 +303,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars);
+        view.recompute(pane, cx.bars, cx.signals);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -380,7 +398,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     let pad = (hi - lo) * 0.07;
     let auto = (lo - pad, hi + pad * 1.6);
-    let (lo, hi) = view.manual.unwrap_or(auto);
+    let glide = |k: &str, v: f64| motion::follow(&ctx, id.with((k, &pane.symbol.name, pane.tf)), v, 14.0);
+    let (lo, hi) = view.manual.unwrap_or_else(|| (glide("lo", auto.0), glide("hi", auto.1)));
     let scale = Scale { lo, hi, top: main.top(), bottom: main.bottom(), log: pane.log && lo > 0.0 };
 
     // Drag: pan in time, and in price once the scale is manual.
@@ -446,12 +465,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
 
+    // The forming candle glides to each new tick.
+    let mut last = bars[n - 1];
+    last.c = motion::follow(&ctx, id.with(("last", last.t, &pane.symbol.name, pane.tf)), last.c, 12.0);
+    let eased = |i: usize| if i == n - 1 { last } else { bars[i] };
+
     // Price.
-    let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(bars[i].c)));
+    let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(eased(i).c)));
     match pane.kind {
         ChartType::Candles | ChartType::Hollow | ChartType::HeikinAshi | ChartType::Bars => {
             for i in from..to {
-                let b = &bars[i];
+                let b = &eased(i);
                 let up = b.c >= b.o;
                 let color = if up { pal.up } else { pal.down };
                 let cx_ = x(i as f32).round() + 0.5;
@@ -517,6 +541,61 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half);
     }
 
+    // Signals: trailing stop, arrows and the newest trade's levels.
+    let cfg = cx.signals;
+    let presence = motion::presence(&ctx, id.with("signals"), cfg.on);
+    if presence > 0.0 && !view.signals.trail.is_empty() {
+        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        let (buy, sell) = (rgb(cfg.buy_color), rgb(cfg.sell_color));
+        let r = &view.signals;
+        let mut over = clip.clone();
+        over.multiply_opacity(presence);
+        for i in from.max(1)..to.min(r.trail.len()) {
+            let (a, b) = (r.trail[i - 1], r.trail[i]);
+            if a.is_finite() && b.is_finite() {
+                let color = if bars[i].c > b { buy } else { sell };
+                over.line_segment([pos2(x(i as f32 - 1.0), scale.y(a)), pos2(x(i as f32), scale.y(b))], Stroke::new(1.4, color.gamma_multiply(0.8)));
+            }
+        }
+        if let Some(s) = r.signals.last().filter(|_| cfg.levels) {
+            let from_x = x(s.index as f32);
+            for (label, price_at, color) in [("Entry", s.entry, pal.mute), ("SL", s.stop, if s.buy { sell } else { buy })]
+                .into_iter()
+                .chain(["TP1", "TP2", "TP3"].into_iter().zip(s.tp).map(|(l, p)| (l, p, if s.buy { buy } else { sell })))
+            {
+                let y = scale.y(price_at);
+                over.extend(Shape::dashed_line(&[pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.75)), 5.0, 3.0));
+                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}", price(price_at)), mono(10.5), color);
+            }
+        }
+        for s in r.signals.iter().filter(|s| s.index >= from && s.index < to && s.index < n) {
+            // Each new arrow rises into place once.
+            let pop = presence.min(motion::presence(&ctx, id.with(("sig", s.t, &pane.symbol.name, pane.tf)), true));
+            let (dir, color, tip) = if s.buy { (1.0, buy, bars[s.index].l) } else { (-1.0, sell, bars[s.index].h) };
+            let at = pos2(x(s.index as f32), scale.y(tip) + dir * (8.0 + 14.0 * (1.0 - pop)));
+            let mut p = clip.clone();
+            p.multiply_opacity(pop);
+            p.add(Shape::convex_polygon(vec![at, at + vec2(6.0, 9.0 * dir), at + vec2(-6.0, 9.0 * dir)], color, Stroke::NONE));
+            if cfg.labels {
+                let text = if s.buy { "Buy" } else { "Sell" };
+                p.text(at + vec2(0.0, 18.0 * dir), Align2::CENTER_CENTER, text, bold(11.0), color);
+            }
+        }
+        if cfg.score_panel {
+            let q = r.score;
+            let pct = |n: usize| if q.done == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * n as f64 / q.done as f64) };
+            let text = format!("Past signals  {}\nTP1 {}   TP2 {}   TP3 {}\nStopped first {}", q.done, pct(q.hit[0]), pct(q.hit[1]), pct(q.hit[2]), pct(q.stopped));
+            let g = painter.layout_no_wrap(text, mono(11.0), pal.ink);
+            let size = g.size() + vec2(16.0, 12.0);
+            // Bottom left, clear of the legend and the level labels.
+            let r = Rect::from_min_size(pos2(rect.left() + 8.0, main.bottom() - size.y - 8.0 + 8.0 * (1.0 - presence)), size);
+            let mut p = painter.clone();
+            p.multiply_opacity(presence);
+            p.rect(r, 4.0, pal.panel2, Stroke::new(1.0, pal.line), StrokeKind::Inside);
+            p.galley(r.min + vec2(8.0, 6.0), g, pal.ink);
+        }
+    }
+
     // Alert levels.
     for level in &cx.alerts {
         let y = scale.y(*level);
@@ -527,7 +606,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     // Last price.
-    let last = bars[n - 1];
     let color = if last.c >= last.o { pal.up } else { pal.down };
     let y = scale.y(last.c);
     if y > main.top() && y < main.bottom() {

@@ -2,6 +2,7 @@
 
 mod app;
 mod chart;
+mod motion;
 mod theme;
 
 fn main() -> eframe::Result {

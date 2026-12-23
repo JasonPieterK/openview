@@ -33,6 +33,8 @@ The installer is not code signed, so Windows SmartScreen can show a warning.
 | | |
 |---|---|
 | 📈 **Charts** | Candles, hollow, Heikin Ashi, bars, line, step, area, baseline. 1m to 1M. Log and percent scale |
+| 🚦 **OpenView Signals** | Buy and sell arrows from a flipping ATR line, stop and three targets, past-signal score. Closed candles only. Off by default |
+| 🎞️ **Motion** | Eased panels, dialogs, prices and transitions. Can be turned off |
 | 🧮 **142 indicators** | Moving averages, trend, momentum, volatility, volume, statistics |
 | 🧱 **Structure** | Order blocks, fair value gaps, break of structure, support and resistance, pivots, auto Fibonacci |
 | ✏️ **Drawings** | 21 tools: lines, channels, pitchfork, Fibonacci, shapes, brush, text, measure. Saved per symbol |
@@ -40,6 +42,12 @@ The installer is not code signed, so Windows SmartScreen can show a warning.
 | ⏯️ **Replay** | Step or play through past bars |
 | 🔔 **Alerts** | Price levels, while the app is open |
 | 🌗 **Themes** | Ledger design, dark and light |
+
+## 🚦 OpenView Signals
+
+Press **Signals** in the toolbar to switch it on or off. The sliders button next to it sets the ATR, the EMA filter, targets, colours and alerts.
+
+Signals use closed candles only and do not move. On past GOOG daily and EURUSD hourly data, about half of the signals reached the first target before the stop. It is not a way to win every time.
 
 ## 📡 Data
 
