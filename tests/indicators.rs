@@ -69,8 +69,9 @@ fn structure_studies() {
     let bars = synthetic(800, 60, 1_700_000_000, 100.0, 11);
     let ob = by_id("orderblocks").unwrap().run(&bars, &[5.0, 8.0]);
     assert!(!ob.zones.is_empty() && ob.zones.len() <= 8);
-    for z in &ob.zones {
-        let b = &bars[z.start];
-        assert!(if z.bullish { b.c < b.o } else { b.c > b.o }, "order block must be the opposite candle");
+    let bos = by_id("bos").unwrap().run(&bars, &[5.0]);
+    for z in &bos.zones {
+        let broke = &bars[z.end];
+        assert!(if z.bullish { broke.c > z.top } else { broke.c < z.top }, "a break needs a close beyond the level");
     }
 }

@@ -1,18 +1,34 @@
 # Indicator accuracy
 
 Real data: GOOG daily (2,148 bars) and EURUSD hourly (5,000 bars). Default settings.
-Pass: every bar after a 400-bar warm-up within 0.0001% of the reference, on both sets.
+Pass: every drawn series matches bar for bar after a 400-bar warm-up (relative error up to 1e-8,
+gaps in the same places); boxes and levels match as sets over the whole history.
 Reproduce: `python tests/compare.py`.
 
 | Result | Indicators |
 |---|---|
-| Match a public library | 103 |
-| Match a published formula only (no library has the same definition) | 31 |
-| No public reference, unit tests only | 8 |
+| Match a public library | 116 |
+| Match a published formula (no library has the same definition) | 26 |
+| Not verified | 0 |
 | Total | 142 |
 
-Where only some plots have a library (for example a signal line), the indicator counts as formula only.
-Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
+If any one series of an indicator has only a formula, it counts as formula.
+
+## The eight that had no reference before
+
+| Indicator | Reference |
+|---|---|
+| `frama` | TA-Lib `FRAMA` (John Ehlers, median price) |
+| `zigzag` | talipp `ZigZag` |
+| `orderblocks` | smartmoneyconcepts `ob` |
+| `fvg` | smartmoneyconcepts `fvg` |
+| `bos` | smartmoneyconcepts `bos_choch`, with its float32 level read at full precision |
+| `sr` | TA-Lib `FRACTAL` pivots |
+| `autofib` | TA-Lib `MAX`/`MIN`, talipp Fibonacci ratios |
+| `atr_trail` | Sylvain Vervoort's rule as in the UT Bot Pine script (no library has it) |
+
+Order blocks, fair value gaps and breaks use swings that need later bars to confirm,
+so old marks can change. That is how the reference defines them.
 
 ## Per indicator
 
@@ -25,52 +41,57 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `adx` | TA-Lib |
 | `adxr` | TA-Lib |
 | `alligator` | pandas-ta |
-| `alma` | TradingView rule |
+| `alma` | TA-Lib, TradingView rule |
 | `ao` | ta |
 | `apo` | TA-Lib |
 | `aroon` | TA-Lib |
 | `aroonosc` | TA-Lib |
 | `atr` | TA-Lib |
+| `atr_trail` | Vervoort rule |
+| `autofib` | TA-Lib + talipp ratios |
 | `avgprice` | TA-Lib |
 | `bb` | TA-Lib |
 | `bbpct` | ta |
 | `bbw` | ta |
 | `bias` | pandas-ta |
 | `bop` | TA-Lib |
+| `bos` | smartmoneyconcepts |
 | `cci` | TA-Lib |
 | `chaikin_vol` | finta, tulipy |
-| `chandelier` | TradingView rule |
-| `chop` | pandas-ta |
+| `chandelier` | TA-Lib, TradingView rule |
+| `chop` | TA-Lib, pandas-ta |
 | `cmf` | ta |
-| `cmo` | TradingView rule, pandas-ta |
-| `connors` | TradingView rule |
-| `coppock` | pandas-ta |
+| `cmo` | TA-Lib, TradingView rule, pandas-ta |
+| `connors` | TA-Lib, TradingView rule |
+| `coppock` | TA-Lib, pandas-ta |
 | `correl` | TA-Lib |
 | `delta` | TradingView rule |
 | `dema` | TA-Lib, pandas-ta |
 | `demarker` | TradingView rule |
-| `donchian` | ta |
+| `donchian` | TA-Lib, ta |
 | `dpo` | TradingView rule |
 | `dx` | TA-Lib |
-| `elder_ray` | TradingView rule, finta |
+| `elder_ray` | TA-Lib, TradingView rule, finta |
 | `ema` | TA-Lib, pandas-ta |
 | `ema_cross` | TA-Lib |
 | `envelope` | TA-Lib |
-| `eom` | TradingView rule |
-| `er` | pandas-ta |
-| `fisher` | pandas-ta |
-| `force` | ta |
-| `fractals` | Williams rule |
+| `eom` | TA-Lib, TradingView rule |
+| `er` | TA-Lib, pandas-ta |
+| `fisher` | TA-Lib, pandas-ta |
+| `force` | TA-Lib, ta |
+| `fractals` | TA-Lib, Williams rule |
+| `frama` | TA-Lib |
+| `fvg` | smartmoneyconcepts |
 | `gator` | pandas-ta |
 | `gmma` | TA-Lib |
 | `hma` | pandas-ta, tulipy |
 | `hv` | TradingView rule |
 | `ichimoku` | TradingView rule, ta |
-| `imi` | TradingView rule |
+| `imi` | TA-Lib, TradingView rule |
 | `kama` | TA-Lib, ta |
 | `keltner` | TradingView rule |
 | `klinger` | TradingView rule |
-| `kroll` | pandas-ta |
+| `kroll` | TA-Lib, pandas-ta |
 | `kst` | ta |
 | `linreg_angle` | TA-Lib |
 | `linreg_channel` | numpy polyfit |
@@ -80,7 +101,7 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `ma_ribbon` | TA-Lib |
 | `macd` | TA-Lib |
 | `mass` | pandas-ta, tulipy |
-| `mcginley` | TradingView rule |
+| `mcginley` | TA-Lib, TradingView rule |
 | `median` | TA-Lib |
 | `mfi` | TA-Lib, ta |
 | `midpoint` | TA-Lib |
@@ -88,8 +109,9 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `mom` | TA-Lib |
 | `natr` | TA-Lib |
 | `net_volume` | TradingView rule |
-| `nvi` | TradingView rule, ta |
+| `nvi` | TA-Lib, TradingView rule, ta |
 | `obv` | TA-Lib |
+| `orderblocks` | smartmoneyconcepts |
 | `percentrank` | TradingView rule |
 | `pivots` | TradingView rule |
 | `pivots_cam` | TradingView rule |
@@ -98,8 +120,8 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `pivots_woodie` | TradingView rule |
 | `ppo` | TA-Lib |
 | `price_channel` | ta |
-| `psy` | pandas-ta |
-| `pvi` | TradingView rule |
+| `psy` | TA-Lib, pandas-ta |
+| `pvi` | TA-Lib, TradingView rule |
 | `pvo` | ta |
 | `pvt` | pandas-ta, ta |
 | `qqe` | pandas-ta |
@@ -114,7 +136,8 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `sma` | TA-Lib, pandas-ta |
 | `sma_cross` | TA-Lib |
 | `smi` | ta |
-| `squeeze` | pandas-ta |
+| `squeeze` | TA-Lib, pandas-ta |
+| `sr` | TA-Lib |
 | `starc` | TradingView rule |
 | `stc` | pandas-ta, ta |
 | `stdev` | TA-Lib |
@@ -122,14 +145,14 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `stochf` | TA-Lib |
 | `stochrsi` | TA-Lib, pandas-ta |
 | `supertrend` | pandas-ta |
-| `swings` | scipy |
+| `swings` | TA-Lib, scipy |
 | `t3` | TA-Lib |
 | `tema` | TA-Lib, pandas-ta |
 | `trange` | TA-Lib |
 | `trima` | TA-Lib, pandas-ta |
 | `trix` | TA-Lib |
 | `tsf` | TA-Lib |
-| `tsi` | TradingView rule, ta |
+| `tsi` | TA-Lib, TradingView rule, ta |
 | `typical` | TA-Lib |
 | `ulcer` | pandas-ta, ta |
 | `uo` | TA-Lib |
@@ -138,39 +161,43 @@ Libraries: TA-Lib, pandas-ta-classic, ta, finta, tulipy, scipy.
 | `vidya` | pandas-ta |
 | `vixfix` | TradingView rule |
 | `volume` | TA-Lib, raw data |
-| `vortex` | ta |
+| `vortex` | TA-Lib, ta |
 | `vosc` | tulipy |
 | `vroc` | TA-Lib |
 | `vwap` | pandas-ta |
-| `vwap_bands` | pandas-ta |
+| `vwap_bands` | TradingView rule, pandas-ta |
 | `vwap_week` | pandas-ta |
 | `vwma` | pandas-ta, tulipy |
-| `wavetrend` | finta |
+| `wavetrend` | TA-Lib, finta |
 | `wclose` | TA-Lib |
 | `willr` | TA-Lib |
 | `wma` | TA-Lib, pandas-ta |
 | `woodies` | TA-Lib |
+| `zigzag` | talipp |
 | `zlema` | pandas-ta, tulipy |
 | `zscore` | TradingView rule, pandas-ta |
 
-## No public reference
-
-`atr_trail`, `autofib`, `bos`, `frama`, `fvg`, `orderblocks`, `sr`, `zigzag`
-
-`frama`: finta uses closing prices; OpenView uses high and low (Ehlers). `orderblocks`, `fvg`, `bos`, `sr`, `zigzag`, `autofib`, `atr_trail`: no agreed definition.
-
-## Libraries that differ from the TradingView definition
+## Libraries that differ from the matching source
 
 OpenView follows the matching source above where these disagree.
 
 - `alma`: pandas-ta
 - `chandelier`: finta
+- `dpo`: TA-Lib
 - `dpo`: ta
 - `eom`: ta
+- `fisher`: TA-Lib
 - `hv`: tulipy
+- `keltner`: TA-Lib
+- `klinger`: TA-Lib
 - `klinger`: pandas-ta
 - `kst`: ta
 - `mfi`: TA-Lib
 - `nvi`: finta
+- `percentrank`: TA-Lib
+- `rvi`: TA-Lib
 - `rvi`: pandas-ta
+- `rvol`: TA-Lib
+- `stc`: ta
+- `swings`: scipy
 - `vixfix`: finta

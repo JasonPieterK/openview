@@ -12,106 +12,232 @@ fn pivot_points(b: &[Bar], k: usize) -> (Vec<usize>, Vec<usize>) {
     }
     for i in k..b.len() - k {
         let around = (i - k..=i + k).filter(|&j| j != i);
-        if around.clone().all(|j| b[j].h < b[i].h || (j > i && b[j].h == b[i].h)) {
+        if around.clone().all(|j| b[j].h < b[i].h) {
             hi.push(i);
         }
-        if around.clone().all(|j| b[j].l > b[i].l || (j > i && b[j].l == b[i].l)) {
+        if around.clone().all(|j| b[j].l > b[i].l) {
             lo.push(i);
         }
     }
     (hi, lo)
 }
 
-/// A close beyond the last confirmed swing: (break bar, swing bar, bullish).
-fn breaks(b: &[Bar], k: usize) -> Vec<(usize, usize, bool)> {
-    let (hi, lo) = pivot_points(b, k);
-    let mut out = Vec::new();
-    let (mut h, mut l) = (None::<usize>, None::<usize>);
-    let (mut hn, mut ln) = (0, 0);
-    for i in 0..b.len() {
-        // A swing is only known k bars after it happens.
-        while hn < hi.len() && hi[hn] + k < i {
-            h = Some(hi[hn]);
-            hn += 1;
+/// Swing points as in `smartmoneyconcepts.swing_highs_lows`: 1 high, -1 low, 0 none.
+/// A window of `len - 1` bars before and `len` after, then alternating highs and lows.
+fn smc_swings(b: &[Bar], len: usize) -> Vec<i8> {
+    let n = b.len();
+    let mut hl = vec![0i8; n];
+    let len = len.max(1);
+    for i in len - 1..n.saturating_sub(len) {
+        let w = &b[i + 1 - len..=i + len];
+        if w.iter().all(|x| x.h <= b[i].h) {
+            hl[i] = 1;
+        } else if w.iter().all(|x| x.l >= b[i].l) {
+            hl[i] = -1;
         }
-        while ln < lo.len() && lo[ln] + k < i {
-            l = Some(lo[ln]);
-            ln += 1;
-        }
-        if let Some(s) = h {
-            if b[i].c > b[s].h {
-                out.push((i, s, true));
-                h = None;
+    }
+    loop {
+        let pos: Vec<usize> = (0..n).filter(|&i| hl[i] != 0).collect();
+        let mut drop = vec![false; pos.len()];
+        for k in 0..pos.len().saturating_sub(1) {
+            let (a, z) = (pos[k], pos[k + 1]);
+            if hl[a] == 1 && hl[z] == 1 {
+                if b[a].h < b[z].h {
+                    drop[k] = true;
+                } else {
+                    drop[k + 1] = true;
+                }
+            }
+            if hl[a] == -1 && hl[z] == -1 {
+                if b[a].l > b[z].l {
+                    drop[k] = true;
+                } else {
+                    drop[k + 1] = true;
+                }
             }
         }
-        if let Some(s) = l {
-            if b[i].c < b[s].l {
-                out.push((i, s, false));
-                l = None;
+        if !drop.contains(&true) {
+            break;
+        }
+        for (k, d) in drop.iter().enumerate() {
+            if *d {
+                hl[pos[k]] = 0;
             }
         }
     }
-    out
+    let pos: Vec<usize> = (0..n).filter(|&i| hl[i] != 0).collect();
+    if let (Some(&first), Some(&last)) = (pos.first(), pos.last()) {
+        hl[0] = -hl[first];
+        hl[n - 1] = -hl[last];
+    }
+    hl
 }
 
-/// Keep zones price has not yet closed through, newest `show`.
-fn unmitigated(b: &[Bar], zones: Vec<Zone>, show: usize) -> Vec<Zone> {
-    let mut live: Vec<Zone> = zones
-        .into_iter()
-        .filter(|z| {
-            b[z.end.min(b.len() - 1)..].iter().skip(1).all(|x| if z.bullish { x.c >= z.bottom } else { x.c <= z.top })
+/// Order blocks as in `smartmoneyconcepts.ob`; only the ones price has not mitigated are shown.
+pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
+    let n = b.len();
+    let hl = smc_swings(b, len);
+    // Per bar: (direction, top, bottom, mitigated, formed at).
+    let mut ob: Vec<Option<(i8, f64, f64, usize, usize)>> = vec![None; n];
+    for dir in [1i8, -1] {
+        let mut active: Vec<usize> = Vec::new();
+        let mut broken = vec![false; n];
+        let mut crossed = vec![false; n];
+        let mut last_swing: Option<usize> = None;
+        for i in 0..n {
+            let x = &b[i];
+            active.retain(|&k| {
+                let Some((_, top, bottom, ..)) = ob[k] else { return true };
+                if broken[k] {
+                    let gone = if dir == 1 { x.h > top } else { x.l < bottom };
+                    if gone {
+                        ob[k] = None;
+                    }
+                    !gone
+                } else {
+                    if (dir == 1 && x.l < bottom) || (dir == -1 && x.h > top) {
+                        broken[k] = true;
+                        if let Some(o) = &mut ob[k] {
+                            o.3 = if dir == 1 { i - 1 } else { i };
+                        }
+                    }
+                    true
+                }
+            });
+            if i > 0 && hl[i - 1] == dir {
+                last_swing = Some(i - 1);
+            }
+            let Some(s) = last_swing else { continue };
+            let crosses = if dir == 1 { x.c > b[s].h } else { x.c < b[s].l };
+            if !crosses || crossed[s] {
+                continue;
+            }
+            crossed[s] = true;
+            // Default: the previous candle (the library swaps its high and low for bullish blocks).
+            let mut at = i - 1;
+            let (mut top, mut bottom) = if dir == 1 { (b[at].l, b[at].h) } else { (b[at].h, b[at].l) };
+            if i - s > 1 {
+                let mut best = s + 1;
+                for k in s + 1..i {
+                    if (dir == 1 && b[k].l <= b[best].l) || (dir == -1 && b[k].h >= b[best].h) {
+                        best = k;
+                    }
+                }
+                at = best;
+                (top, bottom) = (b[at].h, b[at].l);
+            }
+            ob[at] = Some((dir, top, bottom, 0, i));
+            active.push(at);
+        }
+    }
+    let mut zones: Vec<Zone> = ob
+        .iter()
+        .enumerate()
+        .filter_map(|(k, o)| {
+            let (dir, top, bottom, mitigated, _) = (*o)?;
+            (mitigated == 0).then(|| Zone {
+                start: k,
+                end: n - 1,
+                top: top.max(bottom),
+                bottom: top.min(bottom),
+                bullish: dir == 1,
+                label: "OB",
+            })
         })
         .collect();
-    live.sort_by_key(|z| z.start);
-    live.dedup_by_key(|z| z.start);
-    let skip = live.len().saturating_sub(show);
-    live.drain(..skip);
-    for z in &mut live {
-        z.end = b.len() - 1;
-    }
-    live
+    let skip = zones.len().saturating_sub(show);
+    zones.drain(..skip);
+    Output { zones, ..Default::default() }
 }
 
-/// Order block: the last opposite candle before a break of structure.
-pub fn order_blocks(b: &[Bar], k: usize, show: usize) -> Output {
-    let zones = breaks(b, k)
-        .into_iter()
-        .filter_map(|(at, swing, bull)| {
-            let ob = (swing..at).rev().find(|&i| if bull { b[i].c < b[i].o } else { b[i].c > b[i].o })?;
-            Some(Zone { start: ob, end: at, top: b[ob].h, bottom: b[ob].l, bullish: bull, label: "OB" })
-        })
-        .collect::<Vec<_>>();
-    Output { zones: unmitigated(b, zones, show), ..Default::default() }
-}
-
-/// Three-candle imbalance.
+/// Fair value gaps as in `smartmoneyconcepts.fvg`: a three-candle gap whose middle candle
+/// points the same way. Shown until price trades back into the gap.
 pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
     let mut zones = Vec::new();
-    for i in 2..b.len() {
-        if b[i].l > b[i - 2].h {
-            zones.push(Zone { start: i - 1, end: i, top: b[i].l, bottom: b[i - 2].h, bullish: true, label: "FVG" });
-        } else if b[i].h < b[i - 2].l {
-            zones.push(Zone { start: i - 1, end: i, top: b[i - 2].l, bottom: b[i].h, bullish: false, label: "FVG" });
+    for i in 1..b.len().saturating_sub(1) {
+        let (a, m, z) = (&b[i - 1], &b[i], &b[i + 1]);
+        let (top, bottom, bull) = if a.h < z.l && m.c > m.o {
+            (z.l, a.h, true)
+        } else if a.l > z.h && m.c < m.o {
+            (a.l, z.h, false)
+        } else {
+            continue;
+        };
+        let filled = b[i + 2..].iter().any(|x| if bull { x.l <= top } else { x.h >= bottom });
+        if !filled {
+            zones.push(Zone { start: i, end: b.len() - 1, top, bottom, bullish: bull, label: "FVG" });
         }
     }
-    Output { zones: unmitigated(b, zones, show), ..Default::default() }
+    let skip = zones.len().saturating_sub(show);
+    zones.drain(..skip);
+    Output { zones, ..Default::default() }
 }
 
-pub fn break_of_structure(b: &[Bar], k: usize) -> Output {
-    let (mut up, mut dn) = (nans(b.len()), nans(b.len()));
-    for (at, swing, bull) in breaks(b, k) {
-        let (line, level) = if bull { (&mut up, b[swing].h) } else { (&mut dn, b[swing].l) };
-        for v in line.iter_mut().take(at + 1).skip(swing) {
-            *v = level;
+/// Break of structure and change of character as in `smartmoneyconcepts.bos_choch`
+/// (close must break the level).
+pub fn break_of_structure(b: &[Bar], len: usize) -> Output {
+    let n = b.len();
+    let hl = smc_swings(b, len);
+    let mut pos: Vec<usize> = Vec::new();
+    let mut levels: Vec<f64> = Vec::new();
+    // Per bar: (direction, is change of character, level).
+    let mut mark: Vec<Option<(i8, bool, f64)>> = vec![None; n];
+    for i in 0..n {
+        if hl[i] == 0 {
+            continue;
+        }
+        levels.push(if hl[i] == 1 { b[i].h } else { b[i].l });
+        if levels.len() >= 4 {
+            let at = pos[pos.len() - 2];
+            let v = &levels[levels.len() - 4..];
+            let kinds: Vec<i8> = pos[pos.len() - 3..].iter().map(|&k| hl[k]).chain([hl[i]]).collect();
+            let rising = kinds == [-1, 1, -1, 1];
+            let falling = kinds == [1, -1, 1, -1];
+            let level = v[1];
+            if rising && v[0] < v[2] && v[2] < v[1] && v[1] < v[3] {
+                mark[at] = Some((1, false, level));
+            } else if falling && v[0] > v[2] && v[2] > v[1] && v[1] > v[3] {
+                mark[at] = Some((-1, false, level));
+            } else if rising && v[3] > v[1] && v[1] > v[0] && v[0] > v[2] {
+                mark[at] = Some((1, true, level));
+            } else if falling && v[3] < v[1] && v[1] < v[0] && v[0] < v[2] {
+                mark[at] = Some((-1, true, level));
+            } else {
+                mark[at] = None;
+            }
+        }
+        pos.push(i);
+    }
+    let mut broke = vec![0usize; n];
+    let marked: Vec<usize> = (0..n).filter(|&i| mark[i].is_some()).collect();
+    for &i in &marked {
+        let Some((dir, _, level)) = mark[i] else { continue };
+        let hit = (i + 2..n).find(|&j| if dir == 1 { b[j].c > level } else { b[j].c < level });
+        if let Some(j) = hit {
+            broke[i] = j;
+            // A later break that happens first cancels earlier, still open ones.
+            for &k in &marked {
+                if k < i && broke[k] >= j {
+                    mark[k] = None;
+                }
+            }
         }
     }
-    Output {
-        plots: vec![
-            Plot { name: "Bullish break", values: up, style: Style::Line },
-            Plot { name: "Bearish break", values: dn, style: Style::Line },
-        ],
-        ..Default::default()
-    }
+    let zones = marked
+        .iter()
+        .filter_map(|&i| {
+            let (dir, choch, level) = mark[i]?;
+            (broke[i] != 0).then(|| Zone {
+                start: i,
+                end: broke[i],
+                top: level,
+                bottom: level,
+                bullish: dir == 1,
+                label: if choch { "CHoCH" } else { "BOS" },
+            })
+        })
+        .collect();
+    Output { zones, ..Default::default() }
 }
 
 pub fn support_resistance(b: &[Bar], k: usize, show: usize) -> Output {
@@ -152,39 +278,29 @@ pub fn swings(b: &[Bar], k: usize) -> Output {
     }
 }
 
-/// Straight segments between reversals of at least `dev` percent.
+/// Swing pivots as in `talipp.indicators.ZigZag` (no minimum trend length), joined by lines.
 pub fn zigzag(b: &[Bar], dev: f64) -> Output {
     let mut z: S = nans(b.len());
-    if !b.is_empty() {
-        let mut points: Vec<(usize, f64)> = Vec::new();
-        let (mut hi, mut lo, mut up) = (0usize, 0usize, None::<bool>);
-        for i in 1..b.len() {
-            if b[i].h > b[hi].h {
-                hi = i;
-            }
-            if b[i].l < b[lo].l {
-                lo = i;
-            }
-            if up != Some(false) && b[i].l <= b[hi].h * (1.0 - dev / 100.0) && hi < i {
-                points.push((hi, b[hi].h));
-                up = Some(false);
-                lo = i;
-            } else if up != Some(true) && b[i].h >= b[lo].l * (1.0 + dev / 100.0) && lo < i {
-                points.push((lo, b[lo].l));
-                up = Some(true);
-                hi = i;
-            }
+    let k = dev / 100.0;
+    // (bar, price, is high)
+    let mut pts: Vec<(usize, f64, bool)> = b.first().map(|x| vec![(0, x.l, false)]).unwrap_or_default();
+    for (i, x) in b.iter().enumerate().skip(1) {
+        let last = *pts.last().expect("seeded with the first bar");
+        let (turned, further) = if last.2 {
+            (x.l <= last.1 * (1.0 - k), x.h >= last.1)
+        } else {
+            (x.h >= last.1 * (1.0 + k), x.l <= last.1)
+        };
+        if turned {
+            pts.push((i, if last.2 { x.l } else { x.h }, !last.2));
+        } else if further {
+            *pts.last_mut().expect("seeded") = (i, if last.2 { x.h } else { x.l }, last.2);
         }
-        match up {
-            Some(true) => points.push((hi, b[hi].h)),
-            Some(false) => points.push((lo, b[lo].l)),
-            None => {}
-        }
-        for w in points.windows(2) {
-            let ((a, pa), (c, pc)) = (w[0], w[1]);
-            for i in a..=c {
-                z[i] = if c == a { pc } else { pa + (pc - pa) * (i - a) as f64 / (c - a) as f64 };
-            }
+    }
+    for w in pts.windows(2) {
+        let ((a, pa, _), (c, pc, _)) = (w[0], w[1]);
+        for i in a..=c {
+            z[i] = if c == a { pc } else { pa + (pc - pa) * (i - a) as f64 / (c - a) as f64 };
         }
     }
     Output { plots: vec![Plot { name: "ZigZag", values: z, style: Style::Line }], ..Default::default() }
