@@ -17,7 +17,11 @@ pub struct Custom {
     pub name: String,
     /// Drawn on the price chart, or in its own pane.
     pub overlay: bool,
+    #[serde(default)]
     pub lines: Vec<Line>,
+    /// A TradingView Pine Script instead of formulas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pine: Option<String>,
 }
 
 pub const HELP: &str = "Series: open high low close volume hl2 hlc3. Numbers. + - * / and > < >= <= (give 1 or 0). \
@@ -197,6 +201,9 @@ impl Custom {
         if self.name.trim().is_empty() || self.name.len() > 40 {
             return Err("name must be 1 to 40 characters".into());
         }
+        if let Some(source) = &self.pine {
+            return crate::pine::check(source).map(|_| ());
+        }
         if self.lines.is_empty() || self.lines.len() > 6 {
             return Err("give 1 to 6 lines".into());
         }
@@ -206,7 +213,10 @@ impl Custom {
         }
         Ok(())
     }
-    pub fn run(&self, bars: &[Bar]) -> Output {
+    pub fn run(&self, params: &[f64], bars: &[Bar]) -> Output {
+        if let Some(source) = &self.pine {
+            return crate::pine::run(source, params, bars).map(|r| r.1).unwrap_or_default();
+        }
         let plots = self
             .lines
             .iter()
@@ -229,7 +239,7 @@ pub fn info<'a>(customs: &'a [Custom], id: &str) -> Option<(&'a str, bool)> {
 
 pub fn run(customs: &[Custom], id: &str, params: &[f64], bars: &[Bar]) -> Output {
     match id.strip_prefix("custom:") {
-        Some(name) => customs.iter().find(|c| c.name == name).map(|c| c.run(bars)).unwrap_or_default(),
+        Some(name) => customs.iter().find(|c| c.name == name).map(|c| c.run(params, bars)).unwrap_or_default(),
         None => crate::indicators::by_id(id).map(|i| i.run(bars, params)).unwrap_or_default(),
     }
 }

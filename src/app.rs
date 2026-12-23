@@ -42,6 +42,8 @@ pub struct App {
     agent_open: bool,
     account: Option<account::Account>,
     account_open: bool,
+    /// The Pine Script being written, if the editor is open.
+    pine: Option<pine_editor::Editor>,
     /// Charts the source has nothing for.
     nodata: HashMap<openview::feed::Key, String>,
     /// Account reset was pressed once.
@@ -114,6 +116,8 @@ mod home;
 mod settings;
 #[path = "symbols.rs"]
 mod symbols;
+#[path = "pine_editor.rs"]
+mod pine_editor;
 #[path = "trade.rs"]
 pub(crate) mod trade;
 #[path = "phone.rs"]
@@ -247,6 +251,7 @@ impl App {
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
+            pine: None,
             nodata: HashMap::new(),
             wipe_armed: false,
             login: Default::default(),
@@ -827,6 +832,28 @@ impl App {
             ui.set_width(width);
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
             ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(format!("{}  Paste a Pine Script", icon::CODE)).on_hover_text("Add a TradingView indicator").clicked() {
+                    self.pine = Some(pine_editor::Editor::default());
+                }
+                let mine: Vec<String> = self.state.custom.iter().filter(|c| c.pine.is_some()).map(|c| c.name.clone()).collect();
+                for name in mine {
+                    let res = ui.button(format!("{}  {name}", icon::SCROLL)).on_hover_text("Press to add to the chart; right click to edit or delete");
+                    if res.clicked() {
+                        self.add_script(&name);
+                    }
+                    res.context_menu(|ui| {
+                        if ui.button(format!("{}  Edit", icon::PENCIL_SIMPLE)).clicked() {
+                            let code = self.state.custom.iter().find(|c| c.name == name).and_then(|c| c.pine.clone()).unwrap_or_default();
+                            self.pine = Some(pine_editor::Editor { old: Some(name.clone()), name: name.clone(), code, error: String::new() });
+                        }
+                        if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
+                            self.delete_script(&name);
+                        }
+                    });
+                }
+            });
+            ui.add_space(4.0);
             let mut cats = vec!["Favorites", "All"];
             for i in ALL {
                 if !cats.contains(&i.category) {
@@ -889,7 +916,7 @@ impl App {
                 });
             });
         });
-        self.indicators_open &= open;
+        self.indicators_open &= open && self.pine.is_none();
     }
 
     /// An indicator's Inputs, Style and Visibility, as on TradingView.
@@ -923,6 +950,16 @@ impl App {
         };
         let before = study.clone();
         let tab = &mut self.editing_tab;
+        let script = study.id.strip_prefix("custom:").and_then(|n| custom.iter().find(|c| c.name == n)).and_then(|c| c.pine.as_deref());
+        // Reading a script's inputs means running it, so do that once per script.
+        let inputs: Vec<(String, f64)> = script.map_or_else(Vec::new, |src| {
+            let slot = egui::Id::unique(("pine-inputs", src));
+            ctx.data(|d| d.get_temp(slot)).unwrap_or_else(|| {
+                let found = openview::pine::check(src).map(|m| m.inputs).unwrap_or_default();
+                ctx.data_mut(|d| d.insert_temp(slot, found.clone()));
+                found
+            })
+        });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.set_width(340.0);
             ui.horizontal(|ui| {
@@ -936,6 +973,17 @@ impl App {
             };
             egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(220.0).show(ui, |ui| match *tab {
                 0 => {
+                    if !inputs.is_empty() {
+                        for k in study.params.len()..inputs.len() {
+                            study.params.push(inputs[k].1);
+                        }
+                        for (k, (name, _)) in inputs.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                label(ui, name);
+                                ui.add(egui::DragValue::new(&mut study.params[k]).speed(0.2));
+                            });
+                        }
+                    }
                     if let Some(def) = def {
                         study.params.resize(def.params.len(), 0.0);
                         for (k, (name, default)) in def.params.iter().enumerate() {
@@ -1767,6 +1815,7 @@ impl eframe::App for App {
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);
+        self.pine_window(&ctx);
         self.account_window(&ctx);
         self.signal_window(&ctx);
         self.ticket_window(&ctx, pal);
