@@ -490,7 +490,7 @@ impl App {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "OpenView.exe".into());
         let command = format!("claude mcp add openview -- \"{exe}\" --mcp");
         dialog(ctx, "Agent control", "agent", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(460.0);
+            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.state.agent_control, "Let my local agent control this app");
                 help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It cannot trade. Nothing outside this computer can connect.");

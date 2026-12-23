@@ -37,6 +37,11 @@ pub struct App {
     colours_open: bool,
     agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
     agent_open: bool,
+    hub: Option<openview::relay::Hub>,
+    phone_open: bool,
+    /// Address and code as typed on the phone's keypad.
+    pair_text: [String; 2],
+    pair_field: usize,
     /// What the agent changed, and the states to go back to.
     log: Vec<(Instant, String)>,
     undo: Vec<State>,
@@ -76,6 +81,9 @@ pub struct App {
 
 #[path = "app_agent.rs"]
 mod app_agent;
+
+#[path = "phone.rs"]
+mod phone;
 
 fn src_id(s: Source) -> u8 {
     s as u8
@@ -147,11 +155,15 @@ impl App {
             colours_open: false,
             agent: {
                 // The demo never listens unless a test asks for it.
-                let wanted = !demo || std::env::var_os("OPENVIEW_AGENT_FILE").is_some();
+                let wanted = cfg!(not(target_os = "android")) && !demo || std::env::var_os("OPENVIEW_AGENT_FILE").is_some();
                 let ctx = cc.egui_ctx.clone();
                 wanted.then(|| openview::agent::serve(openview::agent::info_path(), move || ctx.request_repaint()).ok()).flatten()
             },
             agent_open: false,
+            hub: None,
+            phone_open: false,
+            pair_text: Default::default(),
+            pair_field: 0,
             log: Vec::new(),
             undo: Vec::new(),
             look_name: String::new(),
@@ -254,6 +266,19 @@ impl App {
         for a in self.state.alerts.iter().filter(|a| !a.fired) {
             if !watch.contains(&a.symbol) {
                 watch.push(a.symbol.clone());
+            }
+        }
+        if let Some(hub) = &mut self.hub {
+            let phones = hub.wishes();
+            for k in phones.charts {
+                if !charts.contains(&k) {
+                    charts.push(k);
+                }
+            }
+            for s in phones.watch {
+                if !watch.contains(&s) {
+                    watch.push(s);
+                }
             }
         }
         // Recent series stay cached: a fast switch away and back may not reload them.
@@ -583,6 +608,12 @@ impl App {
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(11.5)).color(pal.mute));
+                if ui.ctx().content_rect().width() < 700.0 {
+                    return;
+                }
+                if ui.button(RichText::new(format!("{}  Phone", icon::DEVICE_MOBILE)).size(11.5)).on_hover_text("Link your phone for gold and forex").clicked() {
+                    self.phone_open = !self.phone_open;
+                }
                 let label = if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if self.state.agent_control { pal.accent } else { pal.mute };
                 if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(11.5).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
@@ -626,7 +657,7 @@ impl App {
         let mut open = true;
         let mut chosen = None;
         dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 90.0, &mut open, |ui| {
-            ui.set_width(380.0);
+            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(380.0));
             let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search, e.g. BTC or XAUUSD").desired_width(f32::INFINITY));
             if self.picking.is_some() {
                 res.request_focus();
@@ -689,7 +720,7 @@ impl App {
         }
         let mut open = true;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
-            ui.set_width(520.0);
+            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(520.0));
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("Search {} indicators", ALL.len())).desired_width(f32::INFINITY));
             let mut cats = vec!["All"];
             for i in ALL {
@@ -1161,6 +1192,7 @@ impl eframe::App for App {
         self.pump(ctx);
         self.wishes();
         self.serve_agent(ctx);
+        self.serve_phones(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1175,12 +1207,17 @@ impl eframe::App for App {
         }
         let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
-        egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
-        egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
-        egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show(ui, |ui| self.tool_bar(ui, pal));
-        let mut open = self.state.show_watch;
-        egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
-        self.state.show_watch = open;
+        if phone::compact(&ctx) {
+            egui::Panel::top("phone-top").frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
+            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+        } else {
+            egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show(ui, |ui| self.tool_bar(ui, pal));
+            let mut open = self.state.show_watch;
+            egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
+            self.state.show_watch = open;
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| self.charts(ui, pal));
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);
@@ -1190,6 +1227,7 @@ impl eframe::App for App {
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);
+        self.phone_window(&ctx);
         self.signal_window(&ctx);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
