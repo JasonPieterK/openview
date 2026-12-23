@@ -8,6 +8,8 @@
 - Eased animations, in and out (menus, lists, tooltips and charts too), with a switch to turn them off.
 - All 142 indicators checked against public references.
 - TradingView-style structure and zones (BOS, CHoCH, order blocks, fair value gaps, HH/HL/LH/LL, premium and discount, swing Fibonacci, support and resistance), each switchable and recolourable.
+- Your own colours for candles, background and lines, saved as looks.
+- Agent control (MCP) for Claude Code and other local agents, with formula indicators, activity log and undo.
 - "My setup" in one tap, RSI divergence, moving average cross marks, price tags and candle countdown.
 - Tooltips and short explanations; DirectX drawing on Windows with an OpenGL fallback.
 - Windows setup with its own artwork, component choice (Full, Minimal or custom) and uninstaller.

@@ -1,4 +1,6 @@
+pub mod agent;
 pub mod core;
+pub mod custom;
 pub mod draw;
 pub mod feed;
 pub mod indicators;

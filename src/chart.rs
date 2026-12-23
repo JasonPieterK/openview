@@ -7,6 +7,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, 
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
+use openview::custom::{self, Custom};
 use openview::indicators::{by_id, Output, Style, Zone};
 use openview::overlays::{self, Range};
 use openview::signals;
@@ -31,6 +32,8 @@ pub struct View {
     pub studies: Vec<Output>,
     pub signals: signals::Report,
     pub dirty: bool,
+    /// First and one-past-last candle on screen.
+    pub visible: (usize, usize),
     /// Swing zones, swing Fibonacci and automatic key levels.
     pub range: Option<Range>,
     pub fib: Option<(usize, f64, f64)>,
@@ -50,7 +53,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
     }
 }
 
@@ -58,12 +61,12 @@ impl View {
     pub fn reset(&mut self) {
         *self = View::default();
     }
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc) {
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc, customs: &[Custom]) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
             .iter()
-            .map(|s| by_id(&s.id).map(|i| i.run(shown, &s.params)).unwrap_or_default())
+            .map(|s| custom::run(customs, &s.id, &s.params, shown))
             .collect();
         self.range = overlays::swing_range(shown, smc.range_len);
         self.fib = overlays::swing_fib(shown, smc.fib_deviation, smc.fib_depth);
@@ -143,6 +146,7 @@ pub struct Ctx<'a> {
     pub index: usize,
     pub signals: &'a signals::Settings,
     pub smc: &'a Smc,
+    pub custom: &'a [Custom],
     /// Hand-set key levels; 0 keeps the automatic one.
     pub levels: [f64; 6],
     pub bid_ask: Option<(f64, f64)>,
@@ -369,7 +373,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars, cx.signals, cx.smc);
+        view.recompute(pane, cx.bars, cx.signals, cx.smc, cx.custom);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -386,7 +390,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .studies
         .iter()
         .enumerate()
-        .filter(|(i, s)| *i < view.studies.len() && by_id(&s.id).is_some_and(|d| !d.overlay))
+        .filter(|(i, s)| *i < view.studies.len() && custom::info(cx.custom, &s.id).is_some_and(|d| !d.1))
         .map(|(i, _)| i)
         .collect();
     let avail = rect.height() - TIME_H;
@@ -426,6 +430,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let from = index_at(rect.left()).floor().max(0.0) as usize;
     let to = (index_at(plot_right).ceil().max(0.0) as usize + 1).min(n);
     let half = (bw * 0.35).max(0.5);
+    view.visible = (from.min(to), to);
 
     // Price scale from bars, overlays and compare line.
     let compare: Vec<f64> = match cx.compare {
@@ -452,7 +457,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .studies
         .iter()
         .zip(&view.studies)
-        .filter(|(s, _)| by_id(&s.id).is_some_and(|d| d.overlay))
+        .filter(|(s, _)| custom::info(cx.custom, &s.id).is_some_and(|d| d.1))
         .flat_map(|(_, o)| o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()));
     let visible = bars[from.min(n)..to].iter().flat_map(|b| [b.h, b.l]);
     let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
@@ -563,7 +568,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     // Zones under the candles.
     for (s, o) in pane.studies.iter().zip(&view.studies) {
-        if !by_id(&s.id).is_some_and(|d| d.overlay) {
+        if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
             continue;
         }
         for z in &o.zones {
@@ -641,7 +646,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Overlay indicators.
     let mut ci = 0;
     for (s, o) in pane.studies.iter().zip(&view.studies) {
-        if !by_id(&s.id).is_some_and(|d| d.overlay) {
+        if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
             continue;
         }
         let cross = s.id.ends_with("_cross");
@@ -728,7 +733,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let y = scale.y(*level);
         if y > main.top() && y < main.bottom() {
             painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0]), 6.0, 4.0));
-            tag(&painter, pos2(plot_right, y), &format!("{} {}", icon::BELL, price(*level)), pal.series[0], pal.panel);
+            tag(&painter, pos2(plot_right, y), &format!("Alert {}", price(*level)), pal.series[0], pal.panel);
         }
     }
 
@@ -999,11 +1004,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     let (mut ci, mut k) = (0, 0);
     for (i, (s, o)) in pane.studies.iter().zip(&view.studies).enumerate() {
-        let Some(def) = by_id(&s.id) else { continue };
+        let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
         let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
-        let text = format!("{} {}   {}", def.name, params.join(" "), values.join("  "));
-        let at = if def.overlay {
+        let text = format!("{} {}   {}", name, params.join(" "), values.join("  "));
+        let at = if overlay {
             let at = pos;
             pos.y += 18.0;
             at
@@ -1012,8 +1017,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             k += 1;
             at
         };
-        let color = if def.overlay { pal.series[ci % 6] } else { pal.mute };
-        if def.overlay {
+        let color = if overlay { pal.series[ci % 6] } else { pal.mute };
+        if overlay {
             ci += o.plots.len().max(1);
         }
         let (edit, remove) = legend(ui, at, text, color, !s.params.is_empty());
