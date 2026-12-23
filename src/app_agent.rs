@@ -111,8 +111,16 @@ impl App {
                     self.refresh();
                     return Ok(format!("deleted {name}"));
                 }
-                let lines = serde_json::from_value(a["lines"].clone()).map_err(|_| "lines must be [{name, formula}]")?;
-                let c = Custom { name: name.clone(), overlay: a["overlay"] == true, lines };
+                let c = match a["pine"].as_str() {
+                    Some(source) => {
+                        let meta = openview::pine::check(source)?;
+                        Custom { name: name.clone(), overlay: meta.overlay, lines: Vec::new(), pine: Some(source.to_string()) }
+                    }
+                    None => {
+                        let lines = serde_json::from_value(a["lines"].clone()).map_err(|_| "give pine, or lines as [{name, formula}]")?;
+                        Custom { name: name.clone(), overlay: a["overlay"] == true, lines, pine: None }
+                    }
+                };
                 c.check()?;
                 self.state.custom.retain(|x| x.name != name);
                 self.state.custom.push(c);

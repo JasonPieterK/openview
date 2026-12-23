@@ -1,0 +1,93 @@
+//! Where a Pine Script is pasted, checked and put on the chart.
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Editor {
+    /// The saved script being changed.
+    pub old: Option<String>,
+    pub name: String,
+    pub code: String,
+    pub error: String,
+}
+
+impl App {
+    pub(super) fn add_script(&mut self, name: &str) {
+        let id = format!("custom:{name}");
+        let studies = &mut self.state.layout.panes[self.active].studies;
+        if studies.len() >= 12 {
+            self.toast = Some(("The chart already has 12 indicators".into(), Instant::now()));
+            return;
+        }
+        studies.push(Study::new(&id, Vec::new()));
+        self.views[self.active].dirty = true;
+    }
+
+    pub(super) fn delete_script(&mut self, name: &str) {
+        let id = format!("custom:{name}");
+        self.state.custom.retain(|c| c.name != name);
+        for p in &mut self.state.layout.panes {
+            p.studies.retain(|s| s.id != id);
+        }
+        self.editing = None;
+        self.views.iter_mut().for_each(|v| v.dirty = true);
+    }
+
+    /// Check, save and show the script; the reason when it cannot run.
+    fn save_script(&mut self, editor: &Editor) -> Result<(), String> {
+        let meta = openview::pine::check(&editor.code)?;
+        let typed = if editor.name.trim().is_empty() { meta.title.as_str() } else { editor.name.trim() };
+        let name: String = if typed.is_empty() { "My script".into() } else { typed.chars().take(40).collect() };
+        let script = openview::custom::Custom { name: name.clone(), overlay: meta.overlay, lines: Vec::new(), pine: Some(editor.code.clone()) };
+        // Renaming carries the study on the chart along.
+        if let Some(old) = editor.old.as_ref().filter(|o| **o != name) {
+            let (from, to) = (format!("custom:{old}"), format!("custom:{name}"));
+            for s in self.state.layout.panes.iter_mut().flat_map(|p| &mut p.studies).filter(|s| s.id == from) {
+                s.id.clone_from(&to);
+            }
+            self.state.custom.retain(|c| c.name != *old);
+        }
+        self.state.custom.retain(|c| c.name != name);
+        self.state.custom.push(script);
+        let id = format!("custom:{name}");
+        let studies = &mut self.state.layout.panes[self.active].studies;
+        if let Some(s) = studies.iter_mut().find(|s| s.id == id) {
+            s.params.clear();
+        } else {
+            self.add_script(&name);
+        }
+        self.views.iter_mut().for_each(|v| v.dirty = true);
+        Ok(())
+    }
+
+    pub(super) fn pine_window(&mut self, ctx: &egui::Context) {
+        let Some(mut editor) = self.pine.take() else { return };
+        let mut open = true;
+        let mut save = false;
+        dialog(ctx, "Pine Script", "pine", 1.0, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            let screen = ui.ctx().content_rect().size();
+            ui.set_width((screen.x - 48.0).min(720.0));
+            ui.label("Paste a TradingView indicator script (version 4 or 5), then add it to the chart.");
+            ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));
+            egui::ScrollArea::vertical().max_height((screen.y - 280.0).clamp(160.0, 440.0)).auto_shrink([false, false]).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut editor.code).code_editor().desired_rows(20).desired_width(f32::INFINITY).hint_text("//@version=5\nindicator(\"My EMA\", overlay=true)\nplot(ta.ema(close, 20))"));
+            });
+            if !editor.error.is_empty() {
+                ui.colored_label(theme::SELL, &editor.error);
+            }
+            save = ui.add_enabled(!editor.code.trim().is_empty(), egui::Button::new(format!("{}  Add to chart", icon::PLAY))).clicked();
+        });
+        if save {
+            match self.save_script(&editor) {
+                Ok(()) => {
+                    self.indicators_open = false;
+                    return;
+                }
+                Err(e) => editor.error = format!("This script cannot run here: {e}"),
+            }
+        }
+        if open {
+            self.pine = Some(editor);
+        }
+    }
+}

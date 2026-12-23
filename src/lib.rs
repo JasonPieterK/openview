@@ -13,6 +13,7 @@ pub mod look;
 pub mod mt5;
 pub mod oauth;
 pub mod overlays;
+pub mod pine;
 pub mod signals;
 pub mod smc;
 pub mod state;

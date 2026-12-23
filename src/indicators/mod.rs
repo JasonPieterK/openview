@@ -15,7 +15,7 @@ pub enum Style {
     Marks,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Plot {
     pub name: &'static str,
     pub values: Vec<f64>,
@@ -33,7 +33,7 @@ pub struct Zone {
     pub label: &'static str,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Output {
     pub plots: Vec<Plot>,
     pub zones: Vec<Zone>,

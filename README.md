@@ -34,7 +34,7 @@ Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md
 
 ## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Every indicator you reach for
 
-Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, or make your own from formulas. Search the catalog by name, grouped by type, with a plain explanation on hover.
+Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (version 4 or 5). Plots, shapes and horizontal lines are drawn; fills, boxes, labels, other timeframes, libraries and strategies are not. Search the catalog by name, grouped by type, with a plain explanation on hover.
 
 <p align="center"><img src="assets/screenshots/indicators.jpg" width="820" alt="Bollinger Bands, MACD and Stochastic"></p>
 
@@ -333,6 +333,8 @@ All 142 are checked on real GOOG daily and EURUSD hourly data ([full table](docs
 The site is in `site/`. cPanel Git Version Control deploys it from the `deploy-web` branch: set it as the checked-out branch, then use "Update from Remote" and "Deploy HEAD Commit". To publish a site change, merge `main` into `deploy-web` first.
 
 ## <img src="assets/icons/scales.svg" width="22" height="22" alt=""> License and credits
+
+Pine Script runs on [Pinecone](https://github.com/ferranbt/pinecone) (`pine-lang`, MPL-2.0), used unchanged.
 
 [MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya. Published and developed by Jason.
 
