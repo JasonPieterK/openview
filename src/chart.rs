@@ -1,17 +1,21 @@
 //! One chart cell: price pane, indicator panes, axes, crosshair, drawings.
 
+use crate::extras::{self, Tag};
 use crate::motion;
 use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
-use openview::indicators::{by_id, Output, Style};
+use openview::indicators::{by_id, Output, Style, Zone};
+use openview::overlays::{self, Range};
 use openview::signals;
+use openview::smc::Smc;
 use openview::state::{ChartType, Pane};
 
-const AXIS_W: f32 = 72.0;
+const AXIS_W: f32 = 86.0;
 const TIME_H: f32 = 22.0;
+const CROSS: [Color32; 2] = [Color32::from_rgb(242, 54, 69), Color32::from_rgb(251, 192, 45)];
 
 /// Per-cell view state that is not saved.
 pub struct View {
@@ -28,6 +32,17 @@ pub struct View {
     pub studies: Vec<Output>,
     pub signals: signals::Report,
     pub dirty: bool,
+    /// Swing zones, swing Fibonacci and automatic key levels.
+    pub range: Option<Range>,
+    pub fib: Option<(usize, f64, f64)>,
+    pub levels: [Option<f64>; 6],
+    /// Breaks of structure, order blocks and gaps, and named swing points.
+    pub breaks: Vec<Zone>,
+    pub blocks: Vec<Zone>,
+    pub gaps: Vec<Zone>,
+    pub swings: Vec<(usize, f64, bool, &'static str)>,
+    /// Per study: crossover marks or divergence lines, and the RSI signal line.
+    pub notes: Vec<Note>,
     /// When this symbol and timeframe appeared, for the fade-in.
     pub born: std::time::Instant,
     /// Time of the newest signal already announced.
@@ -36,7 +51,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
     }
 }
 
@@ -44,19 +59,65 @@ impl View {
     pub fn reset(&mut self) {
         *self = View::default();
     }
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings) {
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
             .iter()
             .map(|s| by_id(&s.id).map(|i| i.run(shown, &s.params)).unwrap_or_default())
             .collect();
+        self.range = overlays::swing_range(shown, smc.range_len);
+        self.fib = overlays::swing_fib(shown, smc.fib_deviation, smc.fib_depth);
+        let zones = |id: &str, params: &[usize]| {
+            let p: Vec<f64> = params.iter().map(|&v| v as f64).collect();
+            by_id(id).map(|i| i.run(shown, &p).zones).unwrap_or_default()
+        };
+        // Switched-off items keep their last shapes so they can fade out.
+        if smc.bos.on || smc.choch.on {
+            self.breaks = zones("bos", &[smc.bos_len]);
+        }
+        if smc.order_blocks.on {
+            self.blocks = zones("orderblocks", &[smc.ob_len, smc.ob_show]);
+        }
+        if smc.fvg.on {
+            self.gaps = zones("fvg", &[smc.fvg_show]);
+        }
+        if smc.swings.on {
+            self.swings = overlays::swing_labels(shown, smc.swing_len);
+        }
+        self.levels = overlays::key_levels(shown);
+        self.notes = pane.studies.iter().zip(&self.studies).map(|(s, o)| Note::of(&s.id, o, shown)).collect();
         let closed = signals::closed(shown.len(), bars.len());
         // Switched off: keep the old marks so they can fade out.
         if cfg.on {
             self.signals = signals::run(&bars[..closed], cfg);
         }
         self.dirty = false;
+    }
+}
+
+/// What a study shows besides its series.
+#[derive(Default)]
+pub struct Note {
+    crosses: Vec<(usize, bool)>,
+    divergences: Vec<(usize, usize, bool)>,
+    signal: Vec<f64>,
+}
+impl Note {
+    fn of(id: &str, o: &Output, bars: &[Bar]) -> Note {
+        let mut n = Note::default();
+        match (id, o.plots.as_slice()) {
+            ("ema_cross" | "sma_cross", [fast, slow, ..]) => n.crosses = overlays::crosses(&fast.values, &slow.values),
+            ("rsi", [rsi, ..]) => {
+                n.divergences = overlays::divergences(bars, &rsi.values);
+                // Average only the values that exist, then put the warm-up back.
+                let first = rsi.values.iter().position(|v| v.is_finite()).unwrap_or(rsi.values.len());
+                n.signal = vec![f64::NAN; first];
+                n.signal.extend(openview::indicators::math::sma(&rsi.values[first..], 14));
+            }
+            _ => {}
+        }
+        n
     }
 }
 
@@ -82,6 +143,12 @@ pub struct Ctx<'a> {
     pub active: bool,
     pub index: usize,
     pub signals: &'a signals::Settings,
+    pub smc: &'a Smc,
+    /// Hand-set key levels; 0 keeps the automatic one.
+    pub levels: [f64; 6],
+    pub bid_ask: Option<(f64, f64)>,
+    /// Change since the day (or 24 h) open, in percent.
+    pub change: Option<f64>,
 }
 
 pub fn decimals(p: f64) -> usize {
@@ -303,7 +370,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars, cx.signals);
+        view.recompute(pane, cx.bars, cx.signals, cx.smc);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -443,6 +510,58 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     let clip = painter.with_clip_rect(main);
+    let area = extras::Area { painter: &clip, pal, main };
+    let smc = cx.smc;
+    // Every item eases in and out on its own.
+    let show_of = |what: &str, item: openview::smc::Item| (item, motion::presence(&ctx, id.with(what), item.on));
+    let (mark, mark_in) = show_of("watermark", smc.watermark);
+    if mark_in > 0.0 {
+        let source = format!("{:?}", pane.symbol.src).replace("Mt5", "MetaTrader 5");
+        let under = if mark.label { source } else { String::new() };
+        extras::watermark(&area, &format!("{}, {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), &under, extras::rgb(mark.color), mark_in);
+    }
+    let zone_items = [show_of("premium", smc.premium), show_of("equilibrium", smc.equilibrium), show_of("discount", smc.discount), show_of("extremes", smc.extremes)];
+    if let Some(r) = view.range.filter(|_| zone_items.iter().any(|z| z.1 > 0.0)) {
+        extras::zones(&area, r, x(r.start as f32), |v| scale.y(v), zone_items);
+    }
+    let (fib, fib_in) = show_of("fib", smc.fib);
+    if let Some((start, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
+        extras::fib(&area, x(start as f32), a, b, |v| scale.y(v), fib, fib_in);
+    }
+    // Structure: order blocks, gaps, breaks and swing names.
+    let end_x = |z: &Zone| if z.end + 1 >= n { plot_right } else { x(z.end as f32) };
+    let breaks = [(show_of("bos", smc.bos), "BOS"), (show_of("choch", smc.choch), "CHoCH")];
+    let boxes = [(show_of("ob", smc.order_blocks), &view.blocks), (show_of("fvg", smc.fvg), &view.gaps)];
+    for ((item, fade), zones) in boxes.into_iter().filter(|b| b.0 .1 > 0.0) {
+        let mut p = clip.clone();
+        p.multiply_opacity(fade);
+        for z in zones.iter().filter(|z| z.end < n) {
+            let r = Rect::from_x_y_ranges(x(z.start as f32)..=end_x(z), scale.y(z.top)..=scale.y(z.bottom));
+            extras::zone(&p, r, extras::rgb(item.color), if item.label { z.label } else { "" });
+        }
+    }
+    for ((item, fade), name) in breaks.into_iter().filter(|b| b.0 .1 > 0.0) {
+        let mut p = clip.clone();
+        p.multiply_opacity(fade);
+        for z in view.breaks.iter().filter(|z| z.label == name && z.end < n) {
+            let y = scale.y(z.top);
+            let r = Rect::from_x_y_ranges(x(z.start as f32)..=x(z.end as f32), y..=y);
+            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" });
+        }
+    }
+    let (sw, sw_in) = show_of("swings", smc.swings);
+    if sw_in > 0.0 {
+        let mut p = clip.clone();
+        p.multiply_opacity(sw_in);
+        for &(i, v, high, name) in view.swings.iter().filter(|s| s.0 >= from && s.0 < to) {
+            let at = pos2(x(i as f32), scale.y(v) + if high { -9.0 } else { 9.0 });
+            if sw.label {
+                p.text(at, Align2::CENTER_CENTER, name, bold(10.0), extras::rgb(sw.color));
+            } else {
+                p.circle_filled(at, 2.5, extras::rgb(sw.color));
+            }
+        }
+    }
     // Zones under the candles.
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if !by_id(&s.id).is_some_and(|d| d.overlay) {
@@ -452,16 +571,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let color = if z.bullish { pal.up } else { pal.down };
             // Zones that are still open run to the price axis.
             let (a, b) = (x(z.start as f32), if z.end + 1 >= n { plot_right } else { x(z.end as f32) });
-            if z.top == z.bottom {
-                let y = scale.y(z.top);
-                clip.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(1.0, color.gamma_multiply(0.7)));
-                clip.text(pos2(b - 4.0, y - 7.0), Align2::RIGHT_CENTER, z.label, mono(10.0), color);
-            } else {
-                let r = Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom));
-                clip.rect_filled(r, 0.0, color.gamma_multiply(0.13));
-                clip.rect_stroke(r, 0.0, Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
-                clip.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, z.label, mono(10.0), color);
-            }
+            extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, z.label);
         }
     }
 
@@ -532,9 +642,24 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if !by_id(&s.id).is_some_and(|d| d.overlay) {
             continue;
         }
-        for p in &o.plots {
-            series(&clip, &p.values, from, to, |i| x(i as f32), scale, pal.series[ci % 6], p.style, half);
+        let cross = s.id.ends_with("_cross");
+        for (j, p) in o.plots.iter().enumerate() {
+            // The crossover pair reads as on TradingView: thick red (fast) and yellow (slow).
+            if cross && j < 2 {
+                let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
+                clip.add(Shape::line(run, Stroke::new(2.4, CROSS[j])));
+            } else {
+                series(&clip, &p.values, from, to, |i| x(i as f32), scale, pal.series[ci % 6], p.style, half);
+            }
             ci += 1;
+        }
+    }
+    for (o, note) in view.studies.iter().zip(&view.notes) {
+        for &(i, _) in note.crosses.iter().filter(|c| c.0 >= from && c.0 < to) {
+            let c = pos2(x(i as f32), scale.y(o.plots[0].values[i]));
+            for d in [vec2(5.0, 0.0), vec2(0.0, 5.0)] {
+                clip.line_segment([c - d, c + d], Stroke::new(3.0, pal.ink));
+            }
         }
     }
     if !compare.is_empty() {
@@ -605,13 +730,43 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
 
-    // Last price.
+    // Key levels, then every price label on the axis, last price included.
+    let level_items = [show_of("resistance", smc.resistance), show_of("pivot", smc.pivot), show_of("support", smc.support)];
+    let values = std::array::from_fn(|k| Some(cx.levels[k]).filter(|v| *v > 0.0).or(view.levels[k]));
+    let mut list = extras::levels(&area, values, |v| scale.y(v), level_items);
+    let inside = |v: f64| scale.y(v) > main.top() && scale.y(v) < main.bottom();
+    if smc.extremes.on {
+        if let Some((lo_, hi_)) = range(visible.clone()) {
+            for (name, v) in [("High", hi_), ("Low", lo_)] {
+                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill: CROSS[1], ink: Color32::BLACK });
+            }
+        }
+    }
+    if let Some((bid, ask)) = cx.bid_ask.filter(|_| view.replay.is_none()) {
+        for (name, v, fill) in [("Ask", ask, pal.down), ("Bid", bid, pal.accent)] {
+            if inside(v) {
+                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill, ink: pal.panel });
+            }
+        }
+    }
     let color = if last.c >= last.o { pal.up } else { pal.down };
     let y = scale.y(last.c);
-    if y > main.top() && y < main.bottom() {
+    if inside(last.c) {
         painter.extend(Shape::dashed_line(&[pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.7)), 3.0, 3.0));
-        tag(&painter, pos2(plot_right, y), &price(last.c), color, pal.panel);
+        let mut text = price(last.c);
+        if let Some(c) = cx.change {
+            text += &format!("\n{c:+.2}%");
+        }
+        // Time left in the forming candle.
+        let left = last.t + tf - chrono::Utc::now().timestamp();
+        if view.replay.is_none() && left > 0 && left <= tf {
+            let (h, m, s) = (left / 3600, left / 60 % 60, left % 60);
+            text += &if h > 0 { format!("\n{h}:{m:02}:{s:02}") } else { format!("\n{m:02}:{s:02}") };
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        list.push(Tag { y, text, fill: color, ink: pal.panel });
     }
+    extras::tags(&painter, plot_right, list);
 
     // Indicator panes.
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
@@ -632,6 +787,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             c.extend(Shape::dashed_line(&[pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line), 4.0, 4.0));
             painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
         }
+        let rsi = pane.studies[si].id == "rsi";
+        if rsi {
+            let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(70.0)..=s.y(30.0));
+            c.rect_filled(band, 0.0, Color32::from_rgb(126, 87, 194).gamma_multiply(0.14));
+        }
         for (j, p) in o.plots.iter().enumerate() {
             if pane.studies[si].id == "volume" && p.style == Style::Histogram {
                 for i in from..to.min(p.values.len()) {
@@ -641,6 +801,21 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 }
             } else {
                 series(&c, &p.values, from, to, |i| x(i as f32), s, pal.series[(j + si) % 6], p.style, half);
+            }
+        }
+        if let Some(note) = view.notes.get(si).filter(|_| rsi) {
+            let pink = Color32::from_rgb(233, 30, 99);
+            let line: Vec<Pos2> = (from..to.min(note.signal.len())).filter(|&i| note.signal[i].is_finite()).map(|i| pos2(x(i as f32), s.y(note.signal[i]))).collect();
+            c.extend(Shape::dashed_line(&line, Stroke::new(1.4, pink), 3.0, 4.0));
+            for &(a, z, bull) in note.divergences.iter().filter(|d| d.1 >= from && d.0 < to) {
+                let v = &o.plots[0].values;
+                let color = if bull { pal.up } else { pal.down };
+                let (from_at, to_at) = (pos2(x(a as f32), s.y(v[a])), pos2(x(z as f32), s.y(v[z])));
+                c.line_segment([from_at, to_at], Stroke::new(2.0, color));
+                let dir = if bull { 1.0 } else { -1.0 };
+                let at = pos2(to_at.x, (to_at.y + 14.0 * dir).clamp(r.top() + 9.0, r.bottom() - 9.0));
+                c.rect_filled(Rect::from_center_size(at, vec2(32.0, 15.0)), 3.0, color);
+                c.text(at, Align2::CENTER_CENTER, if bull { "Bull" } else { "Bear" }, bold(10.0), pal.panel);
             }
         }
         if o.levels.is_empty() {

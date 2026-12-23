@@ -7,5 +7,8 @@
 - OpenView Signals: buy and sell marks with stop, targets, score and alerts.
 - Eased animations, in and out (menus, lists, tooltips and charts too), with a switch to turn them off.
 - All 142 indicators checked against public references.
+- TradingView-style structure and zones (BOS, CHoCH, order blocks, fair value gaps, HH/HL/LH/LL, premium and discount, swing Fibonacci, support and resistance), each switchable and recolourable.
+- "My setup" in one tap, RSI divergence, moving average cross marks, price tags and candle countdown.
+- Tooltips and short explanations; DirectX drawing on Windows with an OpenGL fallback.
 - Windows setup with its own artwork, component choice (Full, Minimal or custom) and uninstaller.
 - Indicator accuracy checked on real market data, see docs/accuracy.md.

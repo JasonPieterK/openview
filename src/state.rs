@@ -117,6 +117,9 @@ pub struct State {
     pub signals: crate::signals::Settings,
     /// Ease panels, prices and transitions.
     pub motion: bool,
+    pub smc: crate::smc::Smc,
+    /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
+    pub levels: BTreeMap<String, [f64; 6]>,
 }
 
 pub fn drawing_key(s: &Symbol) -> String {
@@ -140,13 +143,25 @@ impl Default for State {
             show_watch: true,
             signals: Default::default(),
             motion: true,
+            smc: Default::default(),
+            levels: BTreeMap::new(),
         }
     }
 }
 
 impl State {
+    /// One tap: moving average cross, RSI, structure, zones, Fibonacci and levels.
+    pub fn apply_setup(&mut self, pane: usize) {
+        let study = |id: &str, params: &[f64]| Study { id: id.into(), params: params.to_vec() };
+        if let Some(p) = self.layout.panes.get_mut(pane) {
+            p.studies = vec![study("sma_cross", &[9.0, 21.0]), study("rsi", &[14.0])];
+        }
+        self.smc.switch_all_on();
+    }
+
     /// Clamp anything a hand-edited or old file could get wrong.
     pub fn sanitize(&mut self) {
+        self.smc.sanitize();
         let l = &mut self.layout;
         if ![1, 2, 4].contains(&l.count) {
             l.count = 1;

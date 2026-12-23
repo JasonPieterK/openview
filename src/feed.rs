@@ -22,6 +22,8 @@ pub enum Event {
     Bar(Key, Bar),
     /// Last price and change since the day (or 24 h) open, in percent.
     Quote(Symbol, f64, f64),
+    /// Best bid and ask.
+    BidAsk(Symbol, f64, f64),
     Symbols(Source, Vec<String>),
     Status(Source, bool, String),
 }
@@ -114,12 +116,17 @@ pub fn parse_kline(row: &Value) -> Option<Bar> {
 pub enum Tick {
     Kline(String, String, Bar),
     Mini(String, f64, f64),
+    /// Best bid and ask (`bookTicker`, the one stream without an event name).
+    Book(String, f64, f64),
 }
 
 /// One websocket message.
 pub fn parse_stream(text: &str) -> Option<Tick> {
     let v: Value = serde_json::from_str(text).ok()?;
     let symbol = v.get("s")?.as_str()?.to_string();
+    if v.get("e").is_none() {
+        return Some(Tick::Book(symbol, num(v.get("b")?)?, num(v.get("a")?)?));
+    }
     match v.get("e")?.as_str()? {
         "kline" => {
             let k = v.get("k")?;
@@ -187,6 +194,7 @@ fn streams(w: &Want) -> BTreeSet<String> {
     for (sym, tf) in &w.charts {
         if sym.src == Source::Binance {
             s.insert(format!("{}@kline_{}", sym.name.to_lowercase(), TIMEFRAMES[*tf].1));
+            s.insert(format!("{}@bookTicker", sym.name.to_lowercase()));
         }
     }
     for sym in w.watch.iter().chain(w.charts.iter().map(|c| &c.0)) {
@@ -207,6 +215,7 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
     let mut retry_at = Instant::now();
     let mut heard = Instant::now();
     let mut id = 0u64;
+    let mut booked: HashMap<String, Instant> = HashMap::new();
     loop {
         let wait = if ws.is_some() { Duration::ZERO } else { Duration::from_millis(250) };
         if !latest(&rx, &mut want, wait) {
@@ -280,10 +289,15 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                             out.send(Event::Status(Source::Binance, true, "Live".into()));
                         }
                     }
+                    // Books change hundreds of times a second; four a second is plenty.
+                    Some(Tick::Book(s, bid, ask)) if booked.get(&s).is_none_or(|t: &Instant| t.elapsed() > Duration::from_millis(250)) => {
+                        booked.insert(s.clone(), Instant::now());
+                        out.send(Event::BidAsk(Symbol::new(Source::Binance, &s), bid, ask));
+                    }
                     Some(Tick::Mini(s, last, chg)) => {
                         out.send(Event::Quote(Symbol::new(Source::Binance, &s), last, chg));
                     }
-                    None => {}
+                    Some(Tick::Book(..)) | None => {}
                 }
             }
             Ok(Message::Close(_)) => dead = true,
@@ -328,13 +342,14 @@ pub fn parse_bars(text: &str) -> Vec<Bar> {
     bars
 }
 
-/// `name,last,dayOpen`
-pub fn parse_quote(line: &str) -> Option<(String, f64, f64)> {
-    let mut f = line.rsplitn(3, ',');
-    let open: f64 = f.next()?.trim().parse().ok()?;
-    let last: f64 = f.next()?.trim().parse().ok()?;
+/// `name,bid,dayOpen[,ask]`
+pub fn parse_quote(line: &str) -> Option<(String, f64, f64, Option<f64>)> {
+    let mut f = line.split(',');
     let name = f.next()?.to_string();
-    Some((name, last, if open == 0.0 { 0.0 } else { (last - open) / open * 100.0 }))
+    let last: f64 = f.next()?.trim().parse().ok()?;
+    let open: f64 = f.next()?.trim().parse().ok()?;
+    let ask = f.next().and_then(|x| x.trim().parse().ok());
+    Some((name, last, if open == 0.0 { 0.0 } else { (last - open) / open * 100.0 }, ask))
 }
 
 fn age(path: &Path) -> Option<Duration> {
@@ -377,8 +392,12 @@ fn mt5_loop(rx: Receiver<Want>, out: Out) {
             }
         }
         if let Ok(text) = std::fs::read_to_string(dir.join("quotes.csv")) {
-            for (name, last, chg) in text.lines().filter_map(parse_quote) {
-                out.send(Event::Quote(Symbol::new(Source::Mt5, &name), last, chg));
+            for (name, last, chg, ask) in text.lines().filter_map(parse_quote) {
+                let s = Symbol::new(Source::Mt5, &name);
+                if let Some(ask) = ask {
+                    out.send(Event::BidAsk(s.clone(), last, ask));
+                }
+                out.send(Event::Quote(s, last, chg));
             }
         }
         seen.retain(|k| want.charts.contains(k));
@@ -446,7 +465,9 @@ fn demo_loop(rx: Receiver<Want>, out: Out) {
         for (i, s) in want.watch.iter().enumerate() {
             let chg = ((i as f64 * 1.7 + tick as f64 / 9.0).sin()) * 2.1;
             let last = series.iter().find(|(k, _)| k.0 == *s).and_then(|(_, v)| v.last()).map(|b| b.c);
-            out.send(Event::Quote(s.clone(), last.unwrap_or(demo_base(&s.name) * (1.0 + chg / 100.0)), chg));
+            let last = last.unwrap_or(demo_base(&s.name) * (1.0 + chg / 100.0));
+            out.send(Event::BidAsk(s.clone(), last * 0.99999, last * 1.00003));
+            out.send(Event::Quote(s.clone(), last, chg));
         }
         for src in [Source::Binance, Source::Mt5] {
             out.send(Event::Status(src, true, "Demo data".into()));
@@ -467,6 +488,8 @@ mod tests {
         let m = r#"{"e":"24hrMiniTicker","E":1,"s":"ETHUSDT","c":"110","o":"100","h":"1","l":"1","v":"1","q":"1"}"#;
         assert_eq!(parse_stream(m), Some(Tick::Mini("ETHUSDT".into(), 110.0, 10.0)));
         assert_eq!(parse_stream(r#"{"result":null,"id":1}"#), None);
+        let t = r#"{"u":1,"s":"BNBUSDT","b":"25.35","B":"31","a":"25.36","A":"40"}"#;
+        assert_eq!(parse_stream(t), Some(Tick::Book("BNBUSDT".into(), 25.35, 25.36)));
     }
 
     #[test]
@@ -474,7 +497,8 @@ mod tests {
         let bars = parse_bars("60,1,2,0.5,1.5,10\ngarbage\n120,1.5,2,1,2,5\n120,1.5,3,1,2,6\n");
         assert_eq!(bars.len(), 2);
         assert_eq!(bars[1].h, 3.0);
-        assert_eq!(parse_quote("XAUUSD,2650,2600"), Some(("XAUUSD".into(), 2650.0, 50.0 / 2600.0 * 100.0)));
+        assert_eq!(parse_quote("XAUUSD,2650,2600"), Some(("XAUUSD".into(), 2650.0, 50.0 / 2600.0 * 100.0, None)));
+        assert_eq!(parse_quote("XAUUSD,2650,2600,2650.2").unwrap().3, Some(2650.2));
         assert_eq!(file_safe("EUR/USD#"), "EUR_USD_");
     }
 }
