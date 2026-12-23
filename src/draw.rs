@@ -1,0 +1,327 @@
+//! Drawing tools: anchors in (time, price), geometry in screen pixels.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// Unix seconds; may lie between or beyond bars.
+    pub t: i64,
+    pub p: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tool {
+    Trend,
+    Ray,
+    Extended,
+    Arrow,
+    HLine,
+    HRay,
+    VLine,
+    Cross,
+    Channel,
+    Pitchfork,
+    FibRetracement,
+    FibExtension,
+    FibFan,
+    FibTimeZones,
+    Rect,
+    Ellipse,
+    Triangle,
+    Brush,
+    Text,
+    PriceLabel,
+    Measure,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 21] = [
+        Tool::Trend, Tool::Ray, Tool::Extended, Tool::Arrow, Tool::HLine, Tool::HRay, Tool::VLine, Tool::Cross,
+        Tool::Channel, Tool::Pitchfork, Tool::FibRetracement, Tool::FibExtension, Tool::FibFan, Tool::FibTimeZones,
+        Tool::Rect, Tool::Ellipse, Tool::Triangle, Tool::Brush, Tool::Text, Tool::PriceLabel, Tool::Measure,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Trend => "Trend line",
+            Tool::Ray => "Ray",
+            Tool::Extended => "Extended line",
+            Tool::Arrow => "Arrow",
+            Tool::HLine => "Horizontal line",
+            Tool::HRay => "Horizontal ray",
+            Tool::VLine => "Vertical line",
+            Tool::Cross => "Cross line",
+            Tool::Channel => "Parallel channel",
+            Tool::Pitchfork => "Pitchfork",
+            Tool::FibRetracement => "Fibonacci retracement",
+            Tool::FibExtension => "Fibonacci extension",
+            Tool::FibFan => "Fibonacci fan",
+            Tool::FibTimeZones => "Fibonacci time zones",
+            Tool::Rect => "Rectangle",
+            Tool::Ellipse => "Ellipse",
+            Tool::Triangle => "Triangle",
+            Tool::Brush => "Brush",
+            Tool::Text => "Text",
+            Tool::PriceLabel => "Price label",
+            Tool::Measure => "Measure",
+        }
+    }
+
+    /// Clicks needed to finish; the brush collects points while dragging.
+    pub fn points(self) -> usize {
+        match self {
+            Tool::HLine | Tool::HRay | Tool::VLine | Tool::Cross | Tool::Text | Tool::PriceLabel => 1,
+            Tool::Channel | Tool::Pitchfork | Tool::FibExtension | Tool::Triangle => 3,
+            Tool::Brush => usize::MAX,
+            _ => 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Drawing {
+    pub tool: Tool,
+    pub at: Vec<Anchor>,
+    #[serde(default)]
+    pub text: String,
+}
+
+type P = (f32, f32);
+
+#[derive(Debug, PartialEq)]
+pub enum Prim {
+    Line(P, P),
+    /// Translucent band between two edges, as a quad.
+    Fill([P; 4]),
+    Path(Vec<P>),
+    Label(P, String),
+}
+
+/// Pixel rectangle of the chart: (left, top, right, bottom).
+pub type Area = (f32, f32, f32, f32);
+
+fn add(a: P, b: P) -> P {
+    (a.0 + b.0, a.1 + b.1)
+}
+fn sub(a: P, b: P) -> P {
+    (a.0 - b.0, a.1 - b.1)
+}
+fn mul(a: P, k: f32) -> P {
+    (a.0 * k, a.1 * k)
+}
+/// Extend from `a` through `b` far past the chart.
+fn far(a: P, b: P) -> P {
+    let d = sub(b, a);
+    let len = (d.0 * d.0 + d.1 * d.1).sqrt();
+    if len < 1e-3 {
+        b
+    } else {
+        add(a, mul(d, 20_000.0 / len))
+    }
+}
+fn quad(a: P, b: P, c: P, d: P) -> Prim {
+    Prim::Fill([a, b, c, d])
+}
+
+/// `pts` are the anchors in pixels; `y` maps price to pixels.
+pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) -> Vec<Prim> {
+    use Prim::{Label, Line, Path};
+    let (l, t, r, b) = area;
+    let mut o = Vec::new();
+    let Some(&a) = pts.first() else { return o };
+    let z = *pts.get(1).unwrap_or(&a);
+    let w = *pts.get(2).unwrap_or(&z);
+    let price = |i: usize| d.at.get(i).or(d.at.last()).map(|x| x.p).unwrap_or(0.0);
+    match d.tool {
+        Tool::Trend => o.push(Line(a, z)),
+        Tool::Ray => o.push(Line(a, far(a, z))),
+        Tool::Extended => o.push(Line(far(z, a), far(a, z))),
+        Tool::Arrow => {
+            o.push(Line(a, z));
+            let v = sub(a, z);
+            let len = (v.0 * v.0 + v.1 * v.1).sqrt().max(1e-3);
+            let u = mul(v, 10.0 / len);
+            o.push(Line(z, add(z, (u.0 - u.1 * 0.5, u.1 + u.0 * 0.5))));
+            o.push(Line(z, add(z, (u.0 + u.1 * 0.5, u.1 - u.0 * 0.5))));
+        }
+        Tool::HLine => {
+            o.push(Line((l, a.1), (r, a.1)));
+            o.push(Label((r - 4.0, a.1), num(price(0))));
+        }
+        Tool::HRay => o.push(Line(a, (r, a.1))),
+        Tool::VLine => o.push(Line((a.0, t), (a.0, b))),
+        Tool::Cross => {
+            o.push(Line((l, a.1), (r, a.1)));
+            o.push(Line((a.0, t), (a.0, b)));
+        }
+        Tool::Channel => {
+            o.push(Line(a, z));
+            if pts.len() > 2 {
+                // Offset the base line vertically so it passes through the third point.
+                let along = if (z.0 - a.0).abs() < 1e-3 { 0.0 } else { (w.0 - a.0) / (z.0 - a.0) };
+                let off = (0.0, w.1 - (a.1 + (z.1 - a.1) * along));
+                o.push(Line(add(a, off), add(z, off)));
+                o.push(quad(a, z, add(z, off), add(a, off)));
+            }
+        }
+        Tool::Pitchfork => {
+            if pts.len() > 2 {
+                let mid = mul(add(z, w), 0.5);
+                let dir = sub(mid, a);
+                o.push(Line(a, far(a, mid)));
+                for s in [z, w] {
+                    o.push(Line(s, far(s, add(s, dir))));
+                }
+                o.push(Line(z, w));
+            } else {
+                o.push(Line(a, z));
+            }
+        }
+        Tool::FibRetracement => {
+            o.push(Line(a, z));
+            let (hi_x, lo_x) = (a.0.max(z.0), a.0.min(z.0));
+            for k in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618] {
+                // 0 sits at the second anchor, 1 at the first, as on TradingView.
+                let p = price(1) + (price(0) - price(1)) * k;
+                let yy = y(p);
+                o.push(Line((lo_x, yy), (hi_x, yy)));
+                o.push(Label((lo_x, yy), format!("{k}  {}", num(p))));
+            }
+        }
+        Tool::FibExtension => {
+            o.push(Line(a, z));
+            if pts.len() > 2 {
+                o.push(Line(z, w));
+                for k in [0.0, 0.618, 1.0, 1.272, 1.618, 2.618] {
+                    let p = price(2) + (price(1) - price(0)) * k;
+                    let yy = y(p);
+                    o.push(Line((w.0, yy), (w.0 + (z.0 - a.0).abs().max(80.0), yy)));
+                    o.push(Label((w.0, yy), format!("{k}  {}", num(p))));
+                }
+            }
+        }
+        Tool::FibFan => {
+            o.push(Line(a, z));
+            for k in [0.382, 0.5, 0.618] {
+                let q = (z.0, a.1 + (z.1 - a.1) * k);
+                o.push(Line(a, far(a, q)));
+            }
+        }
+        Tool::FibTimeZones => {
+            let unit = z.0 - a.0;
+            o.push(Line((a.0, t), (a.0, b)));
+            for k in [1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0] {
+                let x = a.0 + unit * k;
+                o.push(Line((x, t), (x, b)));
+                o.push(Label((x, b - 14.0), format!("{k}")));
+            }
+        }
+        Tool::Rect => {
+            o.push(Line(a, (z.0, a.1)));
+            o.push(Line((z.0, a.1), z));
+            o.push(Line(z, (a.0, z.1)));
+            o.push(Line((a.0, z.1), a));
+            o.push(quad(a, (z.0, a.1), z, (a.0, z.1)));
+        }
+        Tool::Ellipse => {
+            let c = mul(add(a, z), 0.5);
+            let (rx, ry) = ((z.0 - a.0) / 2.0, (z.1 - a.1) / 2.0);
+            let ring = (0..=64).map(|i| {
+                let th = i as f32 / 64.0 * std::f32::consts::TAU;
+                (c.0 + rx * th.cos(), c.1 + ry * th.sin())
+            });
+            o.push(Path(ring.collect()));
+        }
+        Tool::Triangle => {
+            o.push(Line(a, z));
+            if pts.len() > 2 {
+                o.push(Line(z, w));
+                o.push(Line(w, a));
+            }
+        }
+        Tool::Brush => o.push(Path(pts.to_vec())),
+        Tool::Text => o.push(Label(a, d.text.clone())),
+        Tool::PriceLabel => {
+            o.push(Line(a, (a.0 + 24.0, a.1)));
+            o.push(Label((a.0 + 28.0, a.1), num(price(0))));
+        }
+        Tool::Measure => {
+            o.push(quad(a, (z.0, a.1), z, (a.0, z.1)));
+            o.push(Line(a, z));
+            let (p0, p1) = (price(0), price(1));
+            let pct = if p0 != 0.0 { (p1 - p0) / p0 * 100.0 } else { 0.0 };
+            let secs = d.at.get(1).map(|x| x.t - d.at[0].t).unwrap_or(0);
+            o.push(Label(z, format!("{}  {pct:+.2}%  {}", num(p1 - p0), span(secs))));
+        }
+    }
+    o
+}
+
+/// Price with as many decimals as its size needs.
+fn num(p: f64) -> String {
+    let a = p.abs();
+    let d = if a >= 1000.0 { 2 } else if a >= 10.0 { 3 } else if a >= 0.1 { 5 } else { 8 };
+    format!("{p:.d$}")
+}
+
+fn span(s: i64) -> String {
+    let a = s.abs();
+    let sign = if s < 0 { "-" } else { "" };
+    if a >= 86400 {
+        format!("{sign}{}d {}h", a / 86400, a % 86400 / 3600)
+    } else if a >= 3600 {
+        format!("{sign}{}h {}m", a / 3600, a % 3600 / 60)
+    } else {
+        format!("{sign}{}m", a / 60)
+    }
+}
+
+fn seg_dist(p: P, a: P, b: P) -> f32 {
+    let (d, q) = (sub(b, a), sub(p, a));
+    let l2 = d.0 * d.0 + d.1 * d.1;
+    let k = if l2 == 0.0 { 0.0 } else { ((q.0 * d.0 + q.1 * d.1) / l2).clamp(0.0, 1.0) };
+    let e = sub(q, mul(d, k));
+    (e.0 * e.0 + e.1 * e.1).sqrt()
+}
+
+/// Is the pointer on any stroke or label of the drawing?
+pub fn hit(prims: &[Prim], p: P) -> bool {
+    prims.iter().any(|s| match s {
+        Prim::Line(a, b) => seg_dist(p, *a, *b) <= 6.0,
+        Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
+        Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
+        Prim::Fill(_) => false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_draws_and_can_be_picked() {
+        for tool in Tool::ALL {
+            let n = tool.points().min(4);
+            let at: Vec<Anchor> = (0..n).map(|i| Anchor { t: 60 * i as i64, p: 100.0 + i as f64 }).collect();
+            let d = Drawing { tool, at, text: "note".into() };
+            let pts: Vec<P> = (0..n).map(|i| (100.0 + 50.0 * i as f32, 200.0 - 20.0 * i as f32 * i as f32)).collect();
+            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), |p| (500.0 - p * 3.0) as f32);
+            assert!(!prims.is_empty(), "{tool:?}");
+            let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_))).unwrap() {
+                Prim::Line(a, b) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                Prim::Path(v) => v[0],
+                Prim::Label(a, _) => *a,
+                Prim::Fill(_) => unreachable!(),
+            };
+            assert!(hit(&prims, on), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn fib_levels_run_from_second_anchor_to_first() {
+        let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new() };
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), |p| (200.0 - p) as f32);
+        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Label(_, s) = p { Some(s.as_str()) } else { None }).collect();
+        assert!(labels.contains(&"0.618  138.200"), "{labels:?}");
+    }
+}
