@@ -1,5 +1,6 @@
 //! Window layout: toolbar, drawing tools, watchlist, panels and dialogs.
 
+use crate::motion;
 use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke};
@@ -8,6 +9,7 @@ use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::{by_id, ALL};
+use openview::signals;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -46,6 +48,14 @@ pub struct App {
     layout_name: String,
     toast: Option<(String, Instant)>,
     replayed: Instant,
+    signals_open: bool,
+    /// Theme blend and motion flag last applied to the style.
+    styled: (f32, bool),
+    /// Last tick per symbol: when and in which direction.
+    ticks: HashMap<Symbol, (Instant, bool)>,
+    toast_text: String,
+    picking_last: &'static str,
+    editing_last: usize,
 }
 
 fn src_id(s: Source) -> u8 {
@@ -68,13 +78,33 @@ fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool
     ui.add(b).on_hover_text(tip).clicked()
 }
 
+/// A window that eases in from just below its place and eases out again.
+#[allow(clippy::too_many_arguments)]
+fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::window(&ctx.global_style()).multiply_with_opacity(t);
+    egui::Window::new(title)
+        .id(egui::Id::unique(id))
+        .open(open)
+        .frame(frame)
+        .fade_in(false)
+        .fade_out(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(anchor, [0.0, y + 14.0 * (1.0 - t)])
+        .show(ctx, |ui| {
+            ui.set_opacity(t);
+            body(ui);
+        });
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::fonts(&cc.egui_ctx);
         let demo = std::env::var_os("OPENVIEW_DEMO").is_some();
         let path = std::env::var_os("OPENVIEW_STATE").map(PathBuf::from).unwrap_or_else(State::path);
         let state = State::load(&path);
-        theme::apply(&cc.egui_ctx, state.dark);
+        let light = if state.dark { 0.0 } else { 1.0 };
+        theme::apply(&cc.egui_ctx, light, state.motion);
         let ctx = cc.egui_ctx.clone();
         let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(100)));
         let saved = serde_json::to_string(&state).unwrap_or_default();
@@ -104,6 +134,12 @@ impl App {
             layout_name: String::new(),
             toast: None,
             replayed: Instant::now(),
+            signals_open: false,
+            styled: (-1.0, true),
+            ticks: HashMap::new(),
+            toast_text: String::new(),
+            picking_last: "",
+            editing_last: 0,
         }
     }
 
@@ -141,6 +177,11 @@ impl App {
                         if a.check(last) {
                             self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), Instant::now()));
                             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                        }
+                    }
+                    if let Some(&(before, _)) = self.quotes.get(&symbol) {
+                        if before != last {
+                            self.ticks.insert(symbol.clone(), (Instant::now(), last > before));
                         }
                     }
                     self.quotes.insert(symbol, (last, change));
@@ -204,6 +245,9 @@ impl App {
             ui.separator();
             let tf = self.state.layout.panes[i].tf;
             let wide = ui.available_width() > 1150.0;
+            // Narrow windows keep the icons and drop the words.
+            let roomy = ui.available_width() > 1500.0;
+            let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
             if wide {
                 for (k, t) in TIMEFRAMES.iter().enumerate() {
                     if ui.selectable_label(tf == k, t.0).clicked() {
@@ -228,21 +272,35 @@ impl App {
                     ui.selectable_value(&mut self.state.layout.panes[i].kind, k, k.name());
                 }
             });
-            if ui.button(format!("{}  Indicators", icon::FUNCTION)).clicked() {
+            if self.state.layout.panes[i].kind != kind {
+                self.views[i].born = Instant::now();
+            }
+            if ui.button(label(icon::FUNCTION, "Indicators")).on_hover_text("Indicators").clicked() {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            if ui.button(format!("{}  Compare", icon::GIT_DIFF)).clicked() {
+            let on = self.state.signals.on;
+            if ui.selectable_label(on, label(icon::SIGNPOST, "Signals")).on_hover_text("Buy and sell signals on or off").clicked() {
+                self.state.signals.on = !on;
+                self.views.iter_mut().for_each(|v| {
+                    v.dirty = true;
+                    v.announced = None;
+                });
+            }
+            if tool_button(ui, pal, icon::SLIDERS_HORIZONTAL, "Signal settings", false) {
+                self.signals_open = !self.signals_open;
+            }
+            if ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare").clicked() {
                 self.picking = Some(Picking::Compare);
                 self.query.clear();
             }
-            if ui.button(format!("{}  Alert", icon::BELL)).clicked() {
+            if ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert").clicked() {
                 self.alert_open = true;
                 let key = self.key(i);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
             }
             let replaying = self.views[i].replay.is_some();
-            if ui.selectable_label(replaying, format!("{}  Replay", icon::CLOCK_COUNTER_CLOCKWISE)).clicked() {
+            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Replay past bars").clicked() {
                 let key = self.key(i);
                 let n = self.bars.get(&key).map(|b| b.len()).unwrap_or(0);
                 let v = &mut self.views[i];
@@ -258,7 +316,6 @@ impl App {
                 let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                 if tool_button(ui, pal, glyph, tip, false) {
                     self.state.dark = !self.state.dark;
-                    theme::apply(ui.ctx(), self.state.dark);
                 }
                 ui.menu_button(RichText::new(icon::LAYOUT).size(18.0), |ui| {
                     for (n, label) in [(1, "1 chart"), (2, "2 charts"), (4, "4 charts")] {
@@ -266,6 +323,7 @@ impl App {
                             self.set_count(n);
                         }
                     }
+                    ui.checkbox(&mut self.state.motion, "Animations");
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
@@ -378,12 +436,17 @@ impl App {
                 } else if res.hovered() {
                     p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(0.6));
                 }
+                if let Some(&(at, up)) = self.ticks.get(s) {
+                    let fade = 1.0 - motion::entered(ui.ctx(), at.elapsed().as_secs_f32(), 0.9);
+                    let color = if up { pal.up } else { pal.down };
+                    p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
+                }
                 p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0), pal.ink);
                 p.text(rect.left_bottom() + vec2(8.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5), pal.mute);
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
-                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5), pal.ink);
+                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(motion::follow(ui.ctx(), egui::Id::unique(("quote", s)), last, 12.0)), mono(12.5), pal.ink);
                         p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0), color);
                     }
                     None => {
@@ -464,18 +527,26 @@ impl App {
     }
 
     fn symbol_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(mode) = &self.picking else { return };
-        let title = match mode {
-            Picking::Main => "Choose symbol",
-            Picking::Watch => "Add to market watch",
-            Picking::Compare => "Compare with",
-        };
+        let t = motion::presence(ctx, egui::Id::unique("symbols-t"), self.picking.is_some());
+        if let Some(mode) = &self.picking {
+            self.picking_last = match mode {
+                Picking::Main => "Choose symbol",
+                Picking::Watch => "Add to market watch",
+                Picking::Compare => "Compare with",
+            };
+        }
+        if t <= 0.0 {
+            return;
+        }
+        let title = self.picking_last;
         let mut open = true;
         let mut chosen = None;
-        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
+        dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 90.0, &mut open, |ui| {
             ui.set_width(380.0);
             let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search, e.g. BTC or XAUUSD").desired_width(f32::INFINITY));
-            res.request_focus();
+            if self.picking.is_some() {
+                res.request_focus();
+            }
             let q = self.query.to_uppercase();
             let mut found: Vec<Symbol> = Vec::new();
             for src in [Source::Binance, Source::Mt5] {
@@ -528,8 +599,12 @@ impl App {
     }
 
     fn indicator_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let mut open = self.indicators_open;
-        egui::Window::new("Indicators").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
+        let t = motion::presence(ctx, egui::Id::unique("indicators-t"), self.indicators_open);
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
             ui.set_width(520.0);
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("Search {} indicators", ALL.len())).desired_width(f32::INFINITY));
             let mut cats = vec!["All"];
@@ -559,11 +634,16 @@ impl App {
                 }
             });
         });
-        self.indicators_open = open;
+        self.indicators_open &= open;
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let Some(i) = self.editing else { return };
+        let t = motion::presence(ctx, egui::Id::unique("settings-t"), self.editing.is_some());
+        self.editing_last = self.editing.unwrap_or(self.editing_last);
+        if t <= 0.0 {
+            return;
+        }
+        let i = self.editing_last;
         let mut open = true;
         let studies = &mut self.state.layout.panes[self.active].studies;
         let Some(study) = studies.get_mut(i) else {
@@ -572,7 +652,7 @@ impl App {
         };
         let Some(def) = by_id(&study.id) else { return };
         let mut changed = false;
-        egui::Window::new(def.name).id(egui::Id::unique("settings")).open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        dialog(ctx, def.name, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             study.params.resize(def.params.len(), 0.0);
             for (k, (name, default)) in def.params.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -598,14 +678,15 @@ impl App {
     }
 
     fn alert_window(&mut self, ctx: &egui::Context) {
-        if !self.alert_open {
+        let t = motion::presence(ctx, egui::Id::unique("alert-t"), self.alert_open);
+        if t <= 0.0 {
             return;
         }
         let symbol = self.state.layout.panes[self.active].symbol.clone();
         let last = self.quotes.get(&symbol).map(|q| q.0).or_else(|| self.bars.get(&self.key(self.active)).and_then(|b| b.last()).map(|b| b.c));
         let mut open = true;
         let mut done = false;
-        egui::Window::new(format!("Alert on {}", symbol.name)).id(egui::Id::unique("alert")).open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        dialog(ctx, &format!("Alert on {}", symbol.name), "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.label("Tell me when the price reaches");
             ui.add(egui::TextEdit::singleline(&mut self.alert_price).desired_width(220.0));
             let value = self.alert_price.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
@@ -617,7 +698,57 @@ impl App {
             }
             ui.label(RichText::new("Alerts work while OpenView is open.").size(11.0));
         });
-        self.alert_open = open && !done;
+        self.alert_open &= open && !done;
+    }
+
+    fn signal_window(&mut self, ctx: &egui::Context) {
+        let t = motion::presence(ctx, egui::Id::unique("signals-t"), self.signals_open);
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        let before = self.state.signals.clone();
+        let s = &mut self.state.signals;
+        dialog(ctx, "OpenView Signals", "signal-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            ui.set_width(300.0);
+            ui.checkbox(&mut s.on, "Show buy and sell signals");
+            ui.separator();
+            let row = |ui: &mut egui::Ui, name: &str, w: egui::DragValue| {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 22.0], egui::Label::new(name));
+                    ui.add(w);
+                });
+            };
+            row(ui, "ATR length", egui::DragValue::new(&mut s.atr_len).range(1..=500));
+            row(ui, "ATR multiplier", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
+            ui.checkbox(&mut s.ema_filter, "Trend filter: buy above the EMA, sell below");
+            row(ui, "EMA length", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
+            for (k, tp) in s.tp.iter_mut().enumerate() {
+                row(ui, &format!("TP{} (times the risk)", k + 1), egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
+            }
+            ui.separator();
+            for (name, color) in [("Buy colour", &mut s.buy_color), ("Sell colour", &mut s.sell_color)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 22.0], egui::Label::new(name));
+                    ui.color_edit_button_srgb(color);
+                });
+            }
+            ui.checkbox(&mut s.labels, "Buy and Sell labels");
+            ui.checkbox(&mut s.levels, "Entry, stop and target lines");
+            ui.checkbox(&mut s.score_panel, "Past-signal score panel");
+            ui.checkbox(&mut s.alerts, "Alert me on a new signal");
+            if ui.button("Reset to defaults").clicked() {
+                *s = signals::Settings { on: s.on, ..Default::default() };
+            }
+            ui.label(RichText::new("Signals use closed candles only and do not move.\nNo signal wins every time. Not financial advice.").size(11.0));
+        });
+        if *s != before {
+            self.views.iter_mut().for_each(|v| {
+                v.dirty = true;
+                v.announced = None;
+            });
+        }
+        self.signals_open &= open;
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
@@ -645,7 +776,13 @@ impl App {
         let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
         for i in 0..count {
             let at = full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0));
-            let rect = Rect::from_min_size(pos2(at.x, at.y), size);
+            let target = Rect::from_min_size(pos2(at.x, at.y), size);
+            // Cells glide to their new place when the layout changes.
+            let glide = |k: u8, v: f32| motion::follow(ui.ctx(), egui::Id::unique(("cell", i, k)), v.into(), 16.0) as f32;
+            let rect = Rect::from_min_max(
+                pos2(glide(0, target.min.x), glide(1, target.min.y)),
+                pos2(glide(2, target.max.x), glide(3, target.max.y)),
+            );
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
@@ -667,8 +804,21 @@ impl App {
                 alerts,
                 active: active && count > 1,
                 index: i,
+                signals: &self.state.signals,
             };
             let actions = chart::show(ui, rect, &mut pane, &mut self.views[i], cx);
+            let view = &mut self.views[i];
+            if let (true, Some(s)) = (self.state.signals.on, view.signals.signals.last()) {
+                let new = view.announced.is_some_and(|t| s.t > t);
+                if new && self.state.signals.alerts && view.replay.is_none() {
+                    let side = if s.buy { "Buy" } else { "Sell" };
+                    self.toast = Some((format!("{side} signal on {} at {}", pane.symbol.name, price(s.entry)), Instant::now()));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                }
+                view.announced = Some(s.t);
+            } else if !view.dirty {
+                view.announced = Some(0);
+            }
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
@@ -749,7 +899,12 @@ impl eframe::App for App {
         self.wishes();
         self.keys(&ctx);
         self.replay_step(&ctx);
-        let pal = theme::palette(self.state.dark);
+        let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
+        if (light, self.state.motion) != self.styled {
+            theme::apply(&ctx, light, self.state.motion);
+            self.styled = (light, self.state.motion);
+        }
+        let pal = theme::blend(light);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
         egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
         egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
@@ -762,17 +917,20 @@ impl eframe::App for App {
         self.indicator_window(&ctx, pal);
         self.settings_window(&ctx);
         self.alert_window(&ctx);
-        if let Some((text, at)) = &self.toast {
-            if at.elapsed() < Duration::from_secs(8) {
-                egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).show(&ctx, |ui| {
-                    egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
-                        ui.label(RichText::new(format!("{}  {text}", icon::BELL_RINGING)).color(Color32::from(pal.ink)).size(14.0));
-                    });
+        self.signal_window(&ctx);
+        let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
+        if let Some((text, _)) = live {
+            self.toast_text = text.clone();
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live.is_some());
+        if t > 0.0 {
+            egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
+                ui.set_opacity(t);
+                egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
+                    ui.label(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0));
                 });
-                ctx.request_repaint_after(Duration::from_millis(500));
-            } else {
-                self.toast = None;
-            }
+            });
         }
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         // The clock and data ages keep moving without input.

@@ -49,11 +49,26 @@ pub const LIGHT: Palette = Palette {
     series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
 };
 
-pub fn palette(dark: bool) -> Palette {
-    if dark {
-        DARK
-    } else {
-        LIGHT
+/// `light` runs from 0 (dark) to 1 (light) while the theme cross-fades.
+pub fn blend(light: f32) -> Palette {
+    let m = |a: Color32, b: Color32| a.lerp_to_gamma(b, light);
+    let (d, l) = (DARK, LIGHT);
+    let mut series = d.series;
+    for (s, t) in series.iter_mut().zip(l.series) {
+        *s = m(*s, t);
+    }
+    Palette {
+        bg: m(d.bg, l.bg),
+        panel: m(d.panel, l.panel),
+        panel2: m(d.panel2, l.panel2),
+        line: m(d.line, l.line),
+        ink: m(d.ink, l.ink),
+        mute: m(d.mute, l.mute),
+        accent: m(d.accent, l.accent),
+        on: m(d.on, l.on),
+        up: m(d.up, l.up),
+        down: m(d.down, l.down),
+        series,
     }
 }
 
@@ -85,8 +100,9 @@ pub fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-pub fn apply(ctx: &egui::Context, dark: bool) {
-    let p = palette(dark);
+pub fn apply(ctx: &egui::Context, light: f32, motion: bool) {
+    let p = blend(light);
+    let dark = light < 0.5;
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     let radius = CornerRadius::same(4);
@@ -115,11 +131,13 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         w.expansion = 0.0;
     }
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    // Checkboxes and sliders use bg_fill: keep them visible on popups.
+    v.widgets.inactive.bg_fill = p.line;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.ink);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
-        s.animation_time = 0.22;
+        s.animation_time = if motion { 0.22 } else { 0.0 };
         s.spacing.item_spacing = egui::vec2(6.0, 4.0);
         s.spacing.button_padding = egui::vec2(8.0, 5.0);
         s.spacing.interact_size.y = 28.0;
