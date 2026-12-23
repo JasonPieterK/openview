@@ -3,13 +3,15 @@ name = "openview"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Open-source chart-only market viewer"
+description = "Open-source market charts with MetaTrader 5 trading"
 
 [dependencies]
 egui-phosphor = "0.15"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -22,6 +24,8 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+jni = "0.21"
+ndk-context = "0.1"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -38,6 +42,9 @@ target_sdk_version = 34
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.VIBRATE"
 
 [package.metadata.android.application]
 label = "OpenView"

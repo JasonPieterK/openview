@@ -103,11 +103,11 @@ pub fn swing_range(b: &[Bar], len: usize) -> Option<Range> {
     Some(Range { start: hi.min(lo), top: h[top], bottom: l[bottom], bearish: bottom > top })
 }
 
-/// The last swing leg, found with a zigzag (`depth` bars, reversal of at least
-/// `deviation` average true ranges): (start bar, start price, end price).
-pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64)> {
+/// Swing points of a zigzag (`depth` bars, reversals of at least `deviation`
+/// average true ranges): (bar, price, is high).
+fn zigzag(b: &[Bar], deviation: f64, depth: usize) -> Vec<(usize, f64, bool)> {
     if b.len() < depth + 2 {
-        return None;
+        return Vec::new();
     }
     let tr: Vec<f64> = (0..b.len())
         .map(|i| {
@@ -124,7 +124,9 @@ pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64,
         match legs.last().copied() {
             Some((_, last, was)) if was == high => {
                 if (high && price > last) || (!high && price < last) {
-                    *legs.last_mut()? = (i, price, high);
+                    if let Some(l) = legs.last_mut() {
+                        *l = (i, price, high);
+                    }
                 }
             }
             Some((_, last, _)) => {
@@ -135,8 +137,21 @@ pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64,
             None => legs.push((i, price, high)),
         }
     }
+    legs
+}
+
+/// The last swing leg: (start bar, start price, end price).
+pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64)> {
+    let legs = zigzag(b, deviation, depth);
     let n = legs.len();
     (n >= 2).then(|| (legs[n - 2].0, legs[n - 2].1, legs[n - 1].1))
+}
+
+/// The last three swing points for an extension: (bar of the third, A, B, C).
+pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64, f64)> {
+    let legs = zigzag(b, deviation, depth);
+    let n = legs.len();
+    (n >= 3).then(|| (legs[n - 1].0, legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
 }
 
 pub const LEVEL_NAMES: [&str; 6] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2"];

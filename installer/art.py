@@ -32,7 +32,7 @@ for i, (a, b) in enumerate(zip(price, price[1:])):
 m = mark(96)
 im.paste(m, (18, 14), m)
 d.text((20, 108), "OpenView", font=semi(24), fill=INK)
-d.text((20, 140), "Charts only, no trading", font=regular(11), fill=MUTE)
+d.text((20, 140), "Charts and trading", font=regular(11), fill=MUTE)
 d.line([(163, 0), (163, 314)], fill=LINE)
 im.save(ROOT / "installer/side.bmp")
 

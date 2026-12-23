@@ -35,7 +35,7 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
-const SETTINGS: [&str; 9] = ["dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
+const SETTINGS: [&str; 10] = ["utc", "dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
 
 impl App {
     /// Run waiting agent calls. Called even when the window is hidden.
@@ -121,7 +121,7 @@ impl App {
                     if studies.len() >= 12 {
                         return Err("saved, but the chart already has 12 indicators".into());
                     }
-                    studies.push(Study { id, params: Vec::new() });
+                    studies.push(Study::new(&id, Vec::new()));
                 }
                 self.refresh();
                 Ok(format!("{name} is on the chart"))
@@ -195,8 +195,38 @@ impl App {
                 Ok(v.replay.map_or("live".into(), |n| format!("replay at candle {n} of {total}")))
             }
             "undo" => self.agent_undo(),
+            "account" => Ok(self.account_text()),
+            "trade" => self.agent_trade(a),
             _ => Err(format!("unknown tool {tool}")),
         }
+    }
+
+    fn agent_trade(&mut self, a: &Value) -> Result<String, String> {
+        if !self.trade.prefs.agent_trade {
+            return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
+        }
+        let ticket = || a["ticket"].as_u64().ok_or("give ticket");
+        let level = |k: &str, old: f64| a[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(old);
+        let ask = match a["action"].as_str().unwrap_or("") {
+            side @ ("buy" | "sell") => {
+                let symbol = a["symbol"].as_str().map(str::to_string).unwrap_or_else(|| self.state.layout.panes[self.active].symbol.name.clone());
+                if !self.trade.specs.contains_key(&symbol) {
+                    return Err(format!("{symbol} is not a MetaTrader symbol"));
+                }
+                if let Some(v) = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+                    self.trade.prefs.lots = v;
+                }
+                trade::Ask::Open { symbol, buy: side == "buy" }
+            }
+            "close" => trade::Ask::Close(ticket()?),
+            "modify" => {
+                let id = ticket()?;
+                let p = self.trade.positions.iter().find(|p| p.ticket == id).ok_or("no such position")?;
+                trade::Ask::Modify { ticket: id, sl: level("sl", p.sl), tp: level("tp", p.tp) }
+            }
+            _ => return Err("action is buy, sell, close or modify".into()),
+        };
+        self.request(ask)
     }
 
     fn last_price(&self, i: usize) -> Option<f64> {
@@ -276,7 +306,7 @@ impl App {
                     return Err("the chart already has 12 indicators".into());
                 }
                 let defaults = openview::indicators::by_id(id).map(|d| d.defaults()).unwrap_or_default();
-                studies.push(Study { id: id.into(), params: params.unwrap_or(defaults) });
+                studies.push(Study::new(id, params.unwrap_or(defaults)));
             }
             "set" => {
                 let s = index.and_then(|k| studies.get_mut(k)).ok_or("no such index")?;
@@ -399,7 +429,7 @@ impl App {
         out += "\nindicators (value now, previous):";
         for (k, s) in p.studies.iter().enumerate() {
             let name = custom::info(&self.state.custom, &s.id).map_or("?", |x| x.0);
-            let out_ = custom::run(&self.state.custom, &s.id, &s.params, bars);
+            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf);
             let lines = self.state.custom.iter().find(|c| s.id.strip_prefix("custom:") == Some(c.name.as_str()));
             let values: Vec<String> = out_
                 .plots
@@ -447,8 +477,12 @@ impl App {
             );
         }
         if let Some((_, a, b)) = v.fib.filter(|_| smc.fib.on) {
-            let levels: Vec<String> = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
+            let levels: Vec<String> = openview::smc::RETRACEMENT.iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
             out += &format!("\nfibonacci: {}", levels.join(" "));
+        }
+        if let Some((_, a, b, c)) = v.ext.filter(|_| smc.fib_ext.on) {
+            let levels: Vec<String> = openview::smc::EXTENSION.iter().map(|r| format!("{r}={}", price(c + (b - a) * r))).collect();
+            out += &format!("\nfibonacci extension: {}", levels.join(" "));
         }
         let set = self.state.levels.get(&drawing_key(&p.symbol)).copied().unwrap_or_default();
         let shown: Vec<String> = LEVEL_NAMES
@@ -493,8 +527,12 @@ impl App {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.state.agent_control, "Let my local agent control this app");
-                help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It cannot trade. Nothing outside this computer can connect.");
+                help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
+            if !cfg!(target_os = "android") {
+                ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                    .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
+            }
             ui.label("Set up once, in a terminal:");
             ui.code(&command);
             if ui.button("Copy command").on_hover_text("Then paste it into a terminal and press Enter").clicked() {

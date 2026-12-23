@@ -5,8 +5,8 @@
   </picture>
 </p>
 
-<p align="center"><b>Charts. Only charts.</b><br>
-Free and open source market charts for Windows, with 142 checked indicators, smart-money zones and drawing tools. No trading.</p>
+<p align="center"><b>Chart it. Trade it.</b><br>
+Free and open source for Windows: TradingView-style charts with 142 checked indicators, joined to MetaTrader 5 trading.</p>
 
 <p align="center">
   <img src="https://shieldcn.dev/badge/platform-Windows%2010%2F11-2563eb.svg" alt="Platform: Windows 10/11">
@@ -16,7 +16,7 @@ Free and open source market charts for Windows, with 142 checked indicators, sma
 
 <p align="center"><img src="assets/screenshots/main.jpg" width="820" alt="OpenView chart with zones, levels and RSI, dark mode"></p>
 
-OpenView shows prices. It cannot place or see trades, and it is not financial advice. Screenshots show sample data.
+**Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
 | **142** indicators | **21** drawing tools | **13** timeframes |
 |:---:|:---:|:---:|
@@ -28,7 +28,7 @@ Crypto, gold, forex, indices and stocks. No account needed.
 
 1. **Download** `OpenView-Setup.exe` from this repository's Releases page and compare its checksum. No release is published yet; until then, [build it yourself](#build-from-source).
 2. **Install.** Run it. No admin rights are needed. The file is not code signed yet, so Windows SmartScreen can show a warning.
-3. **Connect data.** Crypto works at once. For gold and forex, attach the MetaTrader 5 bridge ([steps](mt5/README.txt)).
+3. **Connect data.** Crypto works at once. For gold, forex and trading, open MetaTrader 5 and log in once; OpenView finds it ([steps](mt5/README.txt)). Press **Algo Trading** there to send orders.
 
 Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md).
 
@@ -190,6 +190,24 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 
 </details>
 
+## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Trade from the chart
+
+<p align="center"><img src="assets/screenshots/trade.jpg" width="820" alt="Orders, positions and bulk actions"></p>
+
+- Buy and sell at market. Set stop loss and take profit as money ("lose at most 50") or as a price, or drag their lines on the chart.
+- One-click: every button acts on one press. Off by default.
+- Positions and history, as in MetaTrader's Toolbox.
+- In one press: set stops on many, move to breakeven, close half, reverse, close profitable, close losing, close all. Tick rows to limit any of these.
+- Lot size worked out from the share of equity you want to risk.
+- Daily loss limit, profit target and split take profits. These act by themselves, so they are off until you set them and work only while the app is open.
+- Demo and real accounts are labelled on every confirmation. Start with a demo account.
+
+## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Home and settings
+
+A dashboard with your watchlist, little price lines, biggest moves, saved layouts and account summary; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
+
+<p align="center"><img src="assets/screenshots/home.jpg" width="820" alt="Home dashboard"></p>
+
 ## <img src="assets/icons/stack.svg" width="22" height="22" alt=""> Structure, drawn for you
 
 Zones and levels sit on the price, each one switchable and recolourable under the star button.
@@ -235,7 +253,7 @@ Buy and sell marks with a stop and three targets. Off by default, closed candles
 
 ## <img src="assets/icons/robot.svg" width="22" height="22" alt=""> Your agent can drive it
 
-Claude Code and other MCP clients read the chart as text and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each step, with undo. It cannot trade.
+Claude Code and other MCP clients read the chart as text and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each step, with undo. It can trade only if you switch that on as well; each order still asks you unless One-click is on.
 
 ```powershell
 claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --mcp
@@ -247,7 +265,7 @@ Then press **Agent** at the bottom of OpenView and switch control on. It listens
 
 ## <img src="assets/icons/cloud-check.svg" width="22" height="22" alt=""> Account and sync (optional)
 
-Press **Account** to sign in with email and password. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on Supabase; each account can read only its own rows.
+Press **Account** to sign in with email, Google or GitHub (the last two once they are switched on for the service), reset a forgotten password, or reset the account. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on Supabase; each account can read only its own rows.
 
 ## <img src="assets/icons/device-mobile.svg" width="22" height="22" alt=""> Android
 
@@ -258,23 +276,24 @@ Not published yet. An APK builds from this source and has not been tried on a re
 | Source | Markets | Needs |
 |---|---|---|
 | Binance | Crypto, including gold-backed PAXG | Nothing. Public data, no key |
-| MetaTrader 5 | Gold, forex, indices and stocks, as your broker lists them | MT5 open with the bridge. It only reads prices |
+| MetaTrader 5 | Gold, forex, indices and stocks, as your broker lists them | MetaTrader 5 open and logged in. Nothing to install in it |
 
 ## <img src="assets/icons/question.svg" width="22" height="22" alt=""> Questions
 
 | Question | Answer |
 |---|---|
 | Is it free? | Yes. The source is open under the MIT licence |
-| Can it place trades? | No. It cannot place or see trades |
+| Can it place trades? | Yes: market orders through your MetaTrader 5, with a confirmation unless you switch One-click on |
 | Why does Windows warn me? | The setup file is not code signed yet |
-| Do I need MetaTrader 5? | Only for gold, forex, indices and stocks |
+| Do I need MetaTrader 5? | Only for trading, gold, forex, indices and stocks |
 | Do I need an account? | No. It is only for sync and gold or forex on the phone |
 | Where is my data? | `%APPDATA%\OpenView`. With an account, a copy of your settings and drawings is also stored there |
 | Is it TradingView? | No. OpenView is a separate project |
 
 ## <img src="assets/icons/warning.svg" width="22" height="22" alt=""> Limits
 
-- No trading and no account view.
+- Market orders only. No pending orders, no Binance trading, no trading on the phone.
+- Automatic closing works only while the app is open.
 - Windows 10 and 11. No Android download yet.
 - Not tested on real Windows, a real phone, live Binance or a live MetaTrader 5.
 - Alerts fire only while the app is open.

@@ -30,6 +30,14 @@ impl App {
                 ui.menu_button(RichText::new(icon::LIST).size(20.0), |ui| {
                     ui.set_min_width(220.0);
                     let item = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(210.0, 40.0))).clicked();
+                    if item(ui, "Home dashboard") {
+                        self.home = true;
+                        ui.close();
+                    }
+                    if item(ui, "Settings") {
+                        self.settings = Some(0);
+                        ui.close();
+                    }
                     if item(ui, "Apply my daily setup") {
                         self.state.apply_setup(i);
                         self.views[i].dirty = true;

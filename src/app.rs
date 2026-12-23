@@ -1,5 +1,7 @@
 //! Window layout: toolbar, drawing tools, watchlist, panels and dialogs.
 
+use crate::blur;
+use crate::cue::{self, Cue};
 use crate::motion;
 use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
@@ -32,6 +34,7 @@ pub struct App {
     bars: HashMap<Key, Vec<Bar>>,
     quotes: HashMap<Symbol, (f64, f64)>,
     books: HashMap<Symbol, (f64, f64)>,
+    trade: trade::Trading,
     levels_open: bool,
     smc_open: bool,
     colours_open: bool,
@@ -39,6 +42,8 @@ pub struct App {
     agent_open: bool,
     account: Option<account::Account>,
     account_open: bool,
+    /// Account reset was pressed once.
+    wipe_armed: bool,
     /// Email and password as typed.
     login: [String; 2],
     /// What the agent changed, and the states to go back to.
@@ -54,17 +59,35 @@ pub struct App {
     tool: Option<Tool>,
     pending: Vec<Anchor>,
     selected: Option<usize>,
+    /// Earlier drawings, for Ctrl+Z, and how they look now.
+    past: Vec<BTreeMap<String, Vec<openview::draw::Drawing>>>,
+    present: BTreeMap<String, Vec<openview::draw::Drawing>>,
+    /// Digits typed to change the timeframe.
+    typed_tf: String,
+    marks: symbols::Marks,
+    kind_tab: Option<symbols::Kind>,
+    /// The settings window, and the page it is on.
+    settings: Option<usize>,
+    settings_page: usize,
+    /// The dashboard is shown in place of the charts.
+    home: bool,
     magnet: bool,
     picking: Option<Picking>,
     query: String,
     indicators_open: bool,
     category: &'static str,
     editing: Option<usize>,
+    editing_tab: usize,
     alert_open: bool,
     alert_price: String,
     layout_name: String,
     toast: Option<(String, Instant)>,
     replayed: Instant,
+    speed: f32,
+    /// The newest deal seen, to notice a stop or target being hit.
+    last_deal: Option<u64>,
+    /// Which dialogs were open last frame.
+    shown: u32,
     signals_open: bool,
     /// Theme blend and motion flag last applied to the style.
     styled: (f32, bool, String),
@@ -83,8 +106,31 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "home.rs"]
+mod home;
+#[path = "settings.rs"]
+mod settings;
+#[path = "symbols.rs"]
+mod symbols;
+#[path = "trade.rs"]
+pub(crate) mod trade;
 #[path = "phone.rs"]
 mod phone;
+
+/// "15" is minutes, as on TradingView; "1h", "4H", "1d", "1w" and "1M" also work.
+fn timeframe(typed: &str) -> Option<usize> {
+    let digits: String = typed.chars().take_while(char::is_ascii_digit).collect();
+    let n: i64 = digits.parse().ok()?;
+    let seconds = match &typed[digits.len()..] {
+        "" | "m" => n * 60,
+        "h" | "H" => n * 3600,
+        "d" | "D" => n * 86400,
+        "w" | "W" => n * 604800,
+        "M" => n * 2592000,
+        _ => return None,
+    };
+    TIMEFRAMES.iter().position(|t| t.2 == seconds)
+}
 
 fn src_id(s: Source) -> u8 {
     s as u8
@@ -114,8 +160,13 @@ fn help(ui: &mut egui::Ui, explain: &str) {
 }
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
-    let frame = egui::Frame::window(&ctx.global_style()).multiply_with_opacity(t);
-    egui::Window::new(title)
+    let mut frame = egui::Frame::window(&ctx.global_style());
+    let radius = frame.corner_radius.nw;
+    if blur::ready(ctx) {
+        frame.fill = frame.fill.gamma_multiply(0.82);
+    }
+    let frame = frame.multiply_with_opacity(t);
+    let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .open(open)
         .frame(frame)
@@ -128,6 +179,9 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             ui.set_opacity(t);
             body(ui);
         });
+    if let Some(window) = shown {
+        blur::paint(ctx, window.response.rect, radius, t);
+    }
 }
 
 impl App {
@@ -143,7 +197,9 @@ impl App {
         let saved = serde_json::to_string(&state).unwrap_or_default();
         App {
             views: (0..4).map(|_| View::default()).collect(),
+            present: state.drawings.clone(),
             state,
+            trade: trade::Trading::load(&path),
             path,
             saved,
             saved_at: Instant::now(),
@@ -163,6 +219,7 @@ impl App {
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
+            wipe_armed: false,
             login: Default::default(),
             log: Vec::new(),
             undo: Vec::new(),
@@ -174,17 +231,28 @@ impl App {
             tool: None,
             pending: Vec::new(),
             selected: None,
+            past: Vec::new(),
+            typed_tf: String::new(),
+            marks: Default::default(),
+            kind_tab: None,
+            settings: None,
+            settings_page: 0,
+            home: std::env::var_os("OPENVIEW_HOME").is_some(),
             magnet: false,
             picking: None,
             query: String::new(),
             indicators_open: false,
             category: "All",
             editing: None,
+            editing_tab: 0,
             alert_open: false,
             alert_price: String::new(),
             layout_name: String::new(),
             toast: None,
             replayed: Instant::now(),
+            speed: 1.0,
+            last_deal: None,
+            shown: 0,
             signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
@@ -221,6 +289,14 @@ impl App {
                         merge(bars, bar);
                         if bars.len() > 6000 {
                             bars.drain(..1000);
+                            // Replay counts from the first bar kept.
+                            for i in 0..self.state.layout.count {
+                                let pane = &self.state.layout.panes[i];
+                                if (&pane.symbol, pane.tf) == (&key.0, key.1) {
+                                    let v = &mut self.views[i];
+                                    v.replay = v.replay.map(|n| n.saturating_sub(1000).max(2));
+                                }
+                            }
                         }
                         self.touch(&key);
                     }
@@ -229,6 +305,7 @@ impl App {
                     for a in self.state.alerts.iter_mut().filter(|a| a.symbol == symbol) {
                         if a.check(last) {
                             self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), Instant::now()));
+                            cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
                             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
                         }
                     }
@@ -246,8 +323,31 @@ impl App {
                     self.symbols.insert(src_id(src), names);
                 }
                 Event::Status(src, ok, text) => {
+                    if src == Source::Mt5 && !ok {
+                        self.trade.account = None;
+                        self.trade.positions.clear();
+                    }
                     self.status.insert(src_id(src), (ok, text));
                 }
+                Event::Specs(list) => self.trade.specs = list.into_iter().map(|s| (s.name.clone(), s)).collect(),
+                Event::Account(a) => self.trade.account = Some(a),
+                Event::Positions(p) => self.trade.positions = p,
+                Event::Deals(d) => {
+                    let newest = d.iter().map(|d| d.ticket).max().unwrap_or(0);
+                    if let Some(seen) = self.last_deal {
+                        for deal in d.iter().filter(|x| x.ticket > seen && !x.entry && matches!(x.reason, 4 | 5)) {
+                            let (cue, what) = if deal.reason == 4 { (Cue::StopHit, "Stop loss") } else { (Cue::TargetHit, "Take profit") };
+                            self.toast = Some((format!("{what} hit on {}: {:+.2}", deal.symbol, deal.profit + deal.commission + deal.swap), Instant::now()));
+                            self.cue(cue);
+                        }
+                    }
+                    self.last_deal = Some(newest.max(self.last_deal.unwrap_or(0)));
+                    self.trade.deals = d;
+                }
+                Event::Value(symbol, per_unit) => {
+                    self.trade.values.insert(symbol, per_unit);
+                }
+                Event::Traded(id, ok, why) => self.traded(id, ok, &why),
             }
         }
     }
@@ -281,14 +381,23 @@ impl App {
                 }
             }
         }
+        if self.home {
+            for s in self.home_symbols() {
+                let key = (s, home::SPARK_TF);
+                if !charts.contains(&key) {
+                    charts.push(key);
+                }
+            }
+        }
         // Recent series stay cached: a fast switch away and back may not reload them.
-        if self.bars.len() > 24 {
+        if self.bars.len() > 40 {
             self.bars.retain(|k, _| charts.contains(k));
         }
         self.feeds.want(Want { charts, watch });
     }
 
     fn set_symbol(&mut self, s: Symbol) {
+        self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
         self.views[self.active].reset();
@@ -306,6 +415,9 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
             let i = self.active;
+            if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
+                self.home = !self.home;
+            }
             let name = self.state.layout.panes[i].symbol.name.clone();
             if ui.add(egui::Button::new(RichText::new(format!("{}  {name}", icon::MAGNIFYING_GLASS)).font(bold(14.0))).fill(pal.panel2)).on_hover_text("Change symbol").clicked() {
                 self.picking = Some(Picking::Main);
@@ -313,7 +425,7 @@ impl App {
             }
             ui.separator();
             let tf = self.state.layout.panes[i].tf;
-            let wide = ui.available_width() > 1150.0;
+            let wide = ui.available_width() > 1210.0;
             // Narrow windows keep the icons and drop the words.
             let roomy = ui.available_width() > 1500.0;
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
@@ -369,17 +481,18 @@ impl App {
                 let key = self.key(i);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
             }
-            let replaying = self.views[i].replay.is_some();
-            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Replay past bars").clicked() {
-                let key = self.key(i);
-                let n = self.bars.get(&key).map(|b| b.len()).unwrap_or(0);
+            let replaying = self.views[i].replay.is_some() || self.views[i].pick;
+            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there").clicked() {
                 let v = &mut self.views[i];
-                v.replay = if replaying || n < 100 { None } else { Some(n - 80) };
+                v.pick = !replaying;
+                v.replay = None;
                 v.playing = false;
                 v.dirty = true;
-                v.offset = 12.0;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
+                    self.settings = self.settings.is_none().then_some(self.settings_page);
+                }
                 if tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) {
                     self.state.show_watch = !self.state.show_watch;
                 }
@@ -522,7 +635,12 @@ impl App {
         let mut remove = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let shown: Vec<bool> = self.state.watch.iter().map(|s| self.available(s)).collect();
+            let paths: Vec<String> = self.state.watch.iter().map(|s| self.path_of(s).to_string()).collect();
             for (i, s) in self.state.watch.iter().enumerate() {
+                if !shown[i] {
+                    continue;
+                }
                 let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::TIME));
                 if closing >= 1.0 {
                     remove = Some(i);
@@ -540,8 +658,9 @@ impl App {
                     let color = if up { pal.up } else { pal.down };
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
-                p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0), pal.ink);
-                p.text(rect.left_bottom() + vec2(8.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5), pal.mute);
+                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
+                p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0), pal.ink);
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5), pal.mute);
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
@@ -585,30 +704,6 @@ impl App {
                     .on_hover_text(text);
                 ui.add_space(8.0);
             }
-            let replaying = self.views[self.active].replay.is_some();
-            let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), replaying);
-            if t > 0.0 {
-                ui.set_opacity(t);
-                ui.separator();
-                let v = &mut self.views[self.active];
-                if ui.button(if v.playing { icon::PAUSE } else { icon::PLAY }).on_hover_text("Play or pause the replay").clicked() {
-                    v.playing = !v.playing;
-                }
-                if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
-                    v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
-                    v.dirty = true;
-                }
-                if ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar").clicked() {
-                    v.replay = v.replay.map(|n| n + 1);
-                    v.dirty = true;
-                }
-                if ui.button("Exit replay").on_hover_text("Back to live prices").clicked() {
-                    v.replay = None;
-                    v.playing = false;
-                    v.dirty = true;
-                }
-                ui.set_opacity(1.0);
-            }
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(11.5)).color(pal.mute));
@@ -617,6 +712,9 @@ impl App {
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(11.5)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
+                }
+                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(11.5)).on_hover_text("Positions and history").clicked() {
+                    self.trade.prefs.panel = !self.trade.prefs.panel;
                 }
                 let label = if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if self.state.agent_control { pal.accent } else { pal.mute };
@@ -645,78 +743,6 @@ impl App {
         });
     }
 
-    fn symbol_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("symbols-t"), self.picking.is_some());
-        if let Some(mode) = &self.picking {
-            self.picking_last = match mode {
-                Picking::Main => "Choose symbol",
-                Picking::Watch => "Add to market watch",
-                Picking::Compare => "Compare with",
-            };
-        }
-        if t <= 0.0 {
-            return;
-        }
-        let title = self.picking_last;
-        let mut open = true;
-        let mut chosen = None;
-        dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 90.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(380.0));
-            let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search, e.g. BTC or XAUUSD").desired_width(f32::INFINITY));
-            if self.picking.is_some() {
-                res.request_focus();
-            }
-            let q = self.query.to_uppercase();
-            let mut found: Vec<Symbol> = Vec::new();
-            for src in [Source::Binance, Source::Mt5] {
-                let listed = self.symbols.get(&src_id(src));
-                let names: Vec<&String> = match listed {
-                    Some(v) => v.iter().filter(|n| n.to_uppercase().contains(&q)).take(if q.is_empty() { 6 } else { 40 }).collect(),
-                    None => Vec::new(),
-                };
-                found.extend(names.iter().map(|n| Symbol::new(src, n)));
-                // Before a source has sent its list, still offer the watchlist and the typed name.
-                if listed.is_none() {
-                    found.extend(self.state.watch.iter().filter(|s| s.src == src && s.name.contains(&q)).cloned());
-                    if !q.is_empty() && !found.iter().any(|s| s.src == src && s.name == q) {
-                        found.push(Symbol::new(src, &q));
-                    }
-                }
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                chosen = found.iter().find(|s| s.name.eq_ignore_ascii_case(&q)).or(found.first()).cloned();
-            }
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for s in &found {
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(&s.name).min_size(vec2(250.0, 26.0))).clicked() {
-                            chosen = Some(s.clone());
-                        }
-                        ui.label(RichText::new(src_name(s.src)).size(11.0).color(pal.mute));
-                    });
-                }
-                if found.is_empty() {
-                    ui.label("No match. MetaTrader symbols appear while the bridge is running.");
-                }
-            });
-        });
-        if let Some(s) = chosen {
-            match self.picking {
-                Some(Picking::Watch) => {
-                    if !self.state.watch.contains(&s) {
-                        self.state.watch.push(s);
-                    }
-                }
-                Some(Picking::Compare) => self.state.layout.panes[self.active].compare = Some(s),
-                _ => self.set_symbol(s),
-            }
-            open = false;
-        }
-        if !open {
-            self.picking = None;
-        }
-    }
-
     fn indicator_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let t = motion::presence(ctx, egui::Id::unique("indicators-t"), self.indicators_open);
         if t <= 0.0 {
@@ -724,38 +750,76 @@ impl App {
         }
         let mut open = true;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(520.0));
-            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("Search {} indicators", ALL.len())).desired_width(f32::INFINITY));
-            let mut cats = vec!["All"];
+            let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
+            ui.set_width(width);
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
+            ui.add_space(4.0);
+            let mut cats = vec!["Favorites", "All"];
             for i in ALL {
                 if !cats.contains(&i.category) {
                     cats.push(i.category);
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                for c in cats {
-                    ui.selectable_value(&mut self.category, c, c);
-                }
-            });
-            ui.separator();
             let q = self.query.to_lowercase();
-            let studies = &mut self.state.layout.panes[self.active].studies;
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, false]).show(ui, |ui| {
-                for ind in ALL.iter().filter(|i| (self.category == "All" || i.category == self.category) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))) {
-                    let used = studies.iter().filter(|s| s.id == ind.id).count();
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(ind.name).min_size(vec2(360.0, 26.0))).clicked() && studies.len() < 12 {
-                            studies.push(Study { id: ind.id.to_string(), params: ind.defaults() });
-                            self.views[self.active].dirty = true;
+            let side = if width > 460.0 { 150.0 } else { 110.0 };
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(side);
+                    ui.spacing_mut().button_padding = vec2(10.0, 7.0);
+                    for c in cats {
+                        let glyph = if c == "Favorites" { format!("{}  ", icon::STAR) } else { String::new() };
+                        let chip = egui::Button::new(format!("{glyph}{c}")).selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text("");
+                        if ui.add(chip).clicked() {
+                            self.category = c;
                         }
-                        ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
-                    });
-                }
+                    }
+                });
+                ui.separator();
+                let studies = &mut self.state.layout.panes[self.active].studies;
+                let favorites = &mut self.state.favorites;
+                let right = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(right, 440.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(right);
+                egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, false]).show(ui, |ui| {
+                    let list: Vec<_> = ALL.iter().filter(|i| {
+                        let here = match self.category {
+                            "All" => true,
+                            "Favorites" => favorites.iter().any(|f| f == i.id),
+                            c => i.category == c,
+                        };
+                        // Typing searches everything.
+                        (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
+                    }).collect();
+                    for ind in &list {
+                        let used = studies.iter().filter(|s| s.id == ind.id).count();
+                        ui.horizontal(|ui| {
+                            let starred = favorites.iter().position(|f| f == ind.id);
+                            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
+                            if ui.add(egui::Button::new(star).frame(false)).on_hover_text("Favorite").clicked() {
+                                match starred {
+                                    Some(at) => _ = favorites.remove(at),
+                                    None => favorites.push(ind.id.to_string()),
+                                }
+                            }
+                            let row = egui::Button::new(ind.name).frame_when_inactive(false).min_size(vec2(ui.available_width() - 90.0, 30.0)).right_text("");
+                            if ui.add(row).clicked() && studies.len() < 12 {
+                                studies.push(Study::new(ind.id, ind.defaults()));
+                                self.views[self.active].dirty = true;
+                            }
+                            ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
+                        });
+                    }
+                    if list.is_empty() {
+                        ui.label(RichText::new(if q.is_empty() { "Press a star to keep an indicator here." } else { "No indicator matches." }).color(pal.mute));
+                    }
+                });
+                });
             });
         });
         self.indicators_open &= open;
     }
 
+    /// An indicator's Inputs, Style and Visibility, as on TradingView.
     fn settings_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("settings-t"), self.editing.is_some());
         self.editing_last = self.editing.unwrap_or(self.editing_last);
@@ -764,35 +828,147 @@ impl App {
         }
         let i = self.editing_last;
         let mut open = true;
+        let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 });
+        let custom = &self.state.custom;
+        let plots: Vec<&str> = self.views[self.active].studies.get(i).map(|o| o.plots.iter().map(|p| p.name).collect()).unwrap_or_default();
+        let guides: Vec<f64> = self.views[self.active].studies.get(i).map(|o| o.levels.clone()).unwrap_or_default();
         let studies = &mut self.state.layout.panes[self.active].studies;
         let Some(study) = studies.get_mut(i) else {
             self.editing = None;
             return;
         };
-        let Some(def) = by_id(&study.id) else {
-            // A formula indicator has nothing to tune here.
-            self.editing = None;
-            return;
+        let def = by_id(&study.id);
+        let title = match def {
+            Some(d) => d.name.to_string(),
+            None => match openview::custom::info(custom, &study.id) {
+                Some((name, _)) => name.to_string(),
+                None => {
+                    self.editing = None;
+                    return;
+                }
+            },
         };
-        let mut changed = false;
-        dialog(ctx, def.name, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            study.params.resize(def.params.len(), 0.0);
-            for (k, (name, default)) in def.params.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized([120.0, 22.0], egui::Label::new(*name));
-                    if study.params[k] <= 0.0 {
-                        study.params[k] = *default;
+        let before = study.clone();
+        let tab = &mut self.editing_tab;
+        dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            ui.set_width(340.0);
+            ui.horizontal(|ui| {
+                for (k, (glyph, name)) in [(icon::SLIDERS_HORIZONTAL, "Inputs"), (icon::PAINT_BRUSH, "Style"), (icon::EYE, "Visibility")].into_iter().enumerate() {
+                    ui.selectable_value(tab, k, format!("{glyph}  {name}"));
+                }
+            });
+            ui.separator();
+            let label = |ui: &mut egui::Ui, name: &str| {
+                ui.add_sized([150.0, 22.0], egui::Label::new(name));
+            };
+            egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(220.0).show(ui, |ui| match *tab {
+                0 => {
+                    if let Some(def) = def {
+                        study.params.resize(def.params.len(), 0.0);
+                        for (k, (name, default)) in def.params.iter().enumerate() {
+                            if study.params[k] <= 0.0 {
+                                study.params[k] = *default;
+                            }
+                            ui.horizontal(|ui| {
+                                label(ui, name);
+                                if name.ends_with("MA type") {
+                                    const TYPES: [&str; 4] = ["SMA", "EMA", "SMMA (RMA)", "WMA"];
+                                    let at = (study.params[k] as usize).clamp(1, 4);
+                                    egui::ComboBox::from_id_salt(("ma", k)).selected_text(TYPES[at - 1]).show_ui(ui, |ui| {
+                                        for (n, t) in TYPES.iter().enumerate() {
+                                            ui.selectable_value(&mut study.params[k], (n + 1) as f64, *t);
+                                        }
+                                    });
+                                } else {
+                                    let speed = if default.fract() != 0.0 { 0.01 } else { 0.2 };
+                                    ui.add(egui::DragValue::new(&mut study.params[k]).range(0.001..=5000.0).speed(speed));
+                                }
+                            });
+                        }
+                        if openview::study::takes_source(def) {
+                            ui.horizontal(|ui| {
+                                label(ui, "Source");
+                                let at = usize::from(study.source).min(6);
+                                egui::ComboBox::from_id_salt("source").selected_text(openview::study::SOURCES[at]).show_ui(ui, |ui| {
+                                    for (n, t) in openview::study::SOURCES.iter().enumerate() {
+                                        ui.selectable_value(&mut study.source, n as u8, *t);
+                                    }
+                                });
+                            });
+                        }
                     }
-                    let speed = if default.fract() != 0.0 { 0.01 } else { 0.2 };
-                    changed |= ui.add(egui::DragValue::new(&mut study.params[k]).range(0.001..=5000.0).speed(speed)).changed();
-                });
-            }
-            if ui.button("Reset to defaults").clicked() {
-                study.params = def.defaults();
-                changed = true;
+                    ui.horizontal(|ui| {
+                        label(ui, "Offset (bars)");
+                        ui.add(egui::DragValue::new(&mut study.offset).range(-500..=500).speed(0.2));
+                    });
+                }
+                1 => {
+                    for (j, name) in plots.iter().enumerate() {
+                        if study.styles.len() <= j {
+                            study.styles.resize(j + 1, Default::default());
+                        }
+                        let style = &mut study.styles[j];
+                        ui.horizontal(|ui| {
+                            let mut shown = !style.hidden;
+                            if ui.add_sized([150.0, 22.0], egui::Checkbox::new(&mut shown, *name)).changed() {
+                                style.hidden = !shown;
+                            }
+                            let now = pal.series[j % 6];
+                            let mut c = style.color.unwrap_or([now.r(), now.g(), now.b()]);
+                            if ui.color_edit_button_srgb(&mut c).changed() {
+                                style.color = Some(c);
+                            }
+                            let mut w = style.width.unwrap_or(1.4);
+                            if ui.add(egui::DragValue::new(&mut w).range(0.5..=6.0).speed(0.05).suffix(" px")).on_hover_text("Line width").changed() {
+                                style.width = Some(w);
+                            }
+                        });
+                    }
+                    if !guides.is_empty() || study.levels.is_some() {
+                        ui.separator();
+                        ui.label("Levels");
+                        let mut levels = study.levels.clone().unwrap_or_else(|| guides.clone());
+                        let (mut changed, mut gone) = (false, None);
+                        for (k, v) in levels.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                label(ui, &format!("Level {}", k + 1));
+                                changed |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                                if ui.small_button(icon::X).on_hover_text("Remove level").clicked() {
+                                    gone = Some(k);
+                                }
+                            });
+                        }
+                        if let Some(k) = gone {
+                            levels.remove(k);
+                            changed = true;
+                        }
+                        if levels.len() < 8 && ui.button(format!("{}  Add level", icon::PLUS)).clicked() {
+                            levels.push(0.0);
+                            changed = true;
+                        }
+                        if changed {
+                            study.levels = Some(levels);
+                        }
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new("Show on these timeframes").size(11.5));
+                    ui.horizontal_wrapped(|ui| {
+                        for (k, t) in TIMEFRAMES.iter().enumerate() {
+                            let mut on = !study.hidden_on(k);
+                            if ui.checkbox(&mut on, t.0).changed() {
+                                study.hidden_tfs ^= 1 << k;
+                            }
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                *study = Study::new(&study.id, def.map(|d| d.defaults()).unwrap_or_default());
             }
         });
-        if changed {
+        if *study != before {
             self.views[self.active].dirty = true;
         }
         if !open {
@@ -915,6 +1091,12 @@ impl App {
                 row(ui, "Zone range swing size", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
                 row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                 row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
+                ui.horizontal(|ui| {
+                    ui.add_sized([190.0, 22.0], egui::Label::new("Fibonacci level colours"));
+                    for (k, c) in smc.fib_colors.iter_mut().enumerate() {
+                        ui.color_edit_button_srgb(c).on_hover_text(format!("Level {}: retracement {}, extension {}", k + 1, openview::smc::RETRACEMENT[k], openview::smc::EXTENSION[k]));
+                    }
+                });
                 if ui.button("Reset colours and sizes").clicked() {
                     let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
                     *smc = Default::default();
@@ -1027,17 +1209,117 @@ impl App {
         self.levels_open &= open;
     }
 
+    /// TradingView's keys.
     fn keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let i = self.active;
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|x| x.consume_key(m, k));
+        if hit(Modifiers::NONE, Key::Escape) {
             self.tool = None;
             self.pending.clear();
             self.selected = None;
+            self.typed_tf.clear();
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+        if hit(Modifiers::NONE, Key::Delete) || (self.typed_tf.is_empty() && hit(Modifiers::NONE, Key::Backspace)) {
             self.delete_selected();
+        }
+        for (k, tool) in [(Key::T, Tool::Trend), (Key::H, Tool::HLine), (Key::V, Tool::VLine), (Key::C, Tool::Cross), (Key::F, Tool::FibRetracement)] {
+            if hit(Modifiers::ALT, k) {
+                self.tool = Some(tool);
+                self.pending.clear();
+            }
+        }
+        if hit(Modifiers::ALT | Modifiers::SHIFT, Key::R) {
+            self.tool = Some(Tool::Rect);
+            self.pending.clear();
+        }
+        if hit(Modifiers::ALT, Key::R) {
+            self.views[i].home();
+        }
+        let p = &mut self.state.layout.panes[i];
+        if hit(Modifiers::ALT, Key::L) {
+            p.log = !p.log;
+        }
+        if hit(Modifiers::ALT, Key::P) {
+            p.percent = !p.percent;
+        }
+        if hit(Modifiers::COMMAND, Key::Z) {
+            if let Some(back) = self.past.pop() {
+                self.state.drawings = back.clone();
+                self.present = back;
+                self.selected = None;
+            }
+        }
+        if hit(Modifiers::COMMAND, Key::K) {
+            self.picking = Some(Picking::Main);
+            self.query.clear();
+        }
+        let v = &mut self.views[i];
+        if hit(Modifiers::COMMAND, Key::ArrowUp) {
+            v.zoom(1.25, 0.0);
+        }
+        if hit(Modifiers::COMMAND, Key::ArrowDown) {
+            v.zoom(0.8, 0.0);
+        }
+        for (k, step) in [(Key::ArrowLeft, 1.0), (Key::ArrowRight, -1.0)] {
+            if hit(Modifiers::COMMAND, k) {
+                v.offset += step * 20.0;
+            }
+            if hit(Modifiers::NONE, k) {
+                v.offset += step;
+            }
+        }
+        // Digits then Enter pick a timeframe; a letter opens symbol search.
+        if self.home && hit(Modifiers::NONE, Key::Escape) {
+            self.home = false;
+        }
+        let dialog_open = self.picking.is_some() || self.indicators_open || self.editing.is_some() || self.alert_open || self.settings.is_some();
+        if dialog_open {
+            return;
+        }
+        let text: String = ctx.input(|x| {
+            x.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect()
+        });
+        if ctx.input(|x| x.modifiers.alt || x.modifiers.command) {
+            return;
+        }
+        for c in text.chars() {
+            if c.is_ascii_digit() || (!self.typed_tf.is_empty() && "mhHdDwWM".contains(c)) {
+                self.typed_tf.push(c);
+            } else if self.typed_tf.is_empty() && c.is_ascii_alphabetic() {
+                self.picking = Some(Picking::Main);
+                self.query = c.to_ascii_uppercase().to_string();
+                break;
+            }
+        }
+        if !self.typed_tf.is_empty() {
+            if hit(Modifiers::NONE, Key::Backspace) {
+                self.typed_tf.pop();
+            }
+            if hit(Modifiers::NONE, Key::Enter) {
+                match timeframe(&self.typed_tf) {
+                    Some(k) => {
+                        self.state.layout.panes[i].tf = k;
+                        self.views[i].reset();
+                    }
+                    None => self.toast = Some((format!("No timeframe \"{}\"", self.typed_tf), Instant::now())),
+                }
+                self.typed_tf.clear();
+            }
+        }
+    }
+
+    /// Remember drawings as they were before each finished change.
+    fn remember(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_down()) || self.state.drawings == self.present {
+            return;
+        }
+        self.past.push(std::mem::replace(&mut self.present, self.state.drawings.clone()));
+        if self.past.len() > 100 {
+            self.past.remove(0);
         }
     }
 
@@ -1086,12 +1368,18 @@ impl App {
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
+                trade: (key.0.src == Source::Mt5 && self.trade.account.is_some()).then(|| chart::Trade {
+                    positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
+                    volume: self.trade.volume_for(&key.0.name),
+                    step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
+                    per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
+                }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
             let print = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                let studies: Vec<_> = pane.studies.iter().map(|s| (&s.id, s.params.iter().map(|p| p.to_bits()).collect::<Vec<_>>())).collect();
+                let studies = format!("{:?}", pane.studies);
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
@@ -1110,6 +1398,7 @@ impl App {
                 if new && self.state.signals.alerts && view.replay.is_none() {
                     let side = if s.buy { "Buy" } else { "Sell" };
                     self.toast = Some((format!("{side} signal on {} at {}", pane.symbol.name, price(s.entry)), Instant::now()));
+                    cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
                 }
                 view.announced = Some(s.t);
@@ -1139,6 +1428,18 @@ impl App {
                     }
                     Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
+                    Action::AddAlert(level) => {
+                        let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
+                        if let Some(last) = last {
+                            self.state.alerts.push(Alert::new(pane.symbol.clone(), level, last));
+                            self.toast = Some((format!("Alert on {} at {}", pane.symbol.name, price(level)), Instant::now()));
+                        }
+                    }
+                    Action::OpenSettings => self.settings = Some(0),
+                    Action::Volume(v) => self.trade.prefs.lots = v,
+                    Action::Trade(ask) => {
+                        let _ = self.request(ask);
+                    }
                 }
             }
             self.state.layout.panes[i] = pane;
@@ -1156,12 +1457,126 @@ impl App {
         }
     }
 
+    fn cue(&self, cue: Cue) {
+        cue::play(cue, self.state.sound, self.state.vibrate);
+    }
+
+    fn open_dialogs(&self) -> u32 {
+        [
+            self.picking.is_some(),
+            self.indicators_open,
+            self.editing.is_some(),
+            self.alert_open,
+            self.settings.is_some(),
+            self.levels_open,
+            self.smc_open,
+            self.colours_open,
+            self.agent_open,
+            self.account_open,
+            self.signals_open,
+            self.trade.has_ticket(),
+            self.trade.has_bulk(),
+            self.trade.guards,
+            self.trade.has_split(),
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (i, &on)| mask | (u32::from(on) << i))
+    }
+
+    fn close_dialogs(&mut self, mask: u32) {
+        let on = |i: u32| mask & (1 << i) != 0;
+        if on(0) {
+            self.picking = None;
+        }
+        self.indicators_open &= !on(1);
+        if on(2) {
+            self.editing = None;
+        }
+        self.alert_open &= !on(3);
+        if on(4) {
+            self.settings = None;
+        }
+        self.levels_open &= !on(5);
+        self.smc_open &= !on(6);
+        self.colours_open &= !on(7);
+        self.agent_open &= !on(8);
+        self.account_open &= !on(9);
+        self.signals_open &= !on(10);
+        self.trade.close(on(11), on(12), on(13), on(14));
+    }
+
+    /// Only one dialog is up: a new one closes the rest, and so does a click on
+    /// the chart or a panel.
+    fn one_dialog(&mut self, ctx: &egui::Context) {
+        let now = self.open_dialogs();
+        let new = now & !self.shown;
+        if self.shown == 0 && now != 0 {
+            blur::request(ctx);
+        } else if now == 0 {
+            blur::forget(ctx);
+        }
+        if new != 0 {
+            // Keep the newest; the rest go.
+            self.close_dialogs(now & !(1 << (31 - new.leading_zeros())));
+        } else if now != 0 && now == self.shown {
+            let outside = ctx.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
+            let below = outside.and_then(|p| ctx.layer_id_at(p)).is_some_and(|l| l.order == egui::Order::Background);
+            if below {
+                self.close_dialogs(now);
+            }
+        }
+        self.shown = self.open_dialogs();
+    }
+
+    fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let v = &mut self.views[self.active];
+        let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), v.replay.is_some() || v.pick);
+        ui.set_opacity(t);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = vec2(10.0, 6.0);
+            if ui.selectable_label(v.pick, format!("{}  Select bar", icon::SCISSORS)).clicked() {
+                v.pick = !v.pick;
+                v.playing = false;
+            }
+            ui.separator();
+            ui.add_enabled_ui(v.replay.is_some(), |ui| {
+                let play = if v.playing { format!("{}  Pause", icon::PAUSE) } else { format!("{}  Play", icon::PLAY) };
+                if ui.button(play).clicked() {
+                    v.playing = !v.playing;
+                }
+                if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
+                    v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
+                    v.dirty = true;
+                }
+                if ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar").clicked() {
+                    v.replay = v.replay.map(|n| n + 1);
+                    v.dirty = true;
+                }
+                for (speed, name) in [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")] {
+                    ui.selectable_value(&mut self.speed, speed, name);
+                }
+            });
+            if v.replay.is_none() {
+                ui.label(RichText::new("Click a bar on the chart to start there.").color(pal.mute));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button(icon::X).on_hover_text("Back to live prices").clicked() {
+                    v.replay = None;
+                    v.pick = false;
+                    v.playing = false;
+                    v.dirty = true;
+                }
+            });
+        });
+    }
+
     fn replay_step(&mut self, ctx: &egui::Context) {
         if !self.views.iter().any(|v| v.playing) {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(100));
-        if self.replayed.elapsed() < Duration::from_millis(400) {
+        if self.replayed.elapsed() < Duration::from_secs_f32(0.4 / self.speed) {
             return;
         }
         self.replayed = Instant::now();
@@ -1194,6 +1609,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        self.guard();
         self.wishes();
         self.serve_agent(ctx);
         self.sync(ctx);
@@ -1202,6 +1618,13 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         openview::cloud::drawn();
+        chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
+        if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
+            self.cue(Cue::Tap);
+        }
+        if self.shown != 0 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.close_dialogs(u32::MAX);
+        }
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
@@ -1218,12 +1641,30 @@ impl eframe::App for App {
         } else {
             egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            if self.trade.prefs.panel && !cfg!(target_os = "android") {
+                let most = (ctx.content_rect().height() * 0.75).max(200.0);
+                egui::Panel::bottom("trade").resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+            }
             egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show(ui, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
             egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| self.charts(ui, pal));
+        if self.views[self.active].replay.is_some() || self.views[self.active].pick {
+            egui::Panel::bottom("replay").frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| {
+            // The dashboard and the charts fade into each other.
+            let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
+            if self.home {
+                ui.set_opacity(t);
+                egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
+            } else {
+                ui.set_opacity(1.0 - t);
+                self.charts(ui, pal);
+            }
+        });
+        self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);
         self.settings_window(&ctx);
@@ -1234,6 +1675,10 @@ impl eframe::App for App {
         self.agent_window(&ctx);
         self.account_window(&ctx);
         self.signal_window(&ctx);
+        self.ticket_window(&ctx, pal);
+        self.bulk_window(&ctx, pal);
+        self.guard_window(&ctx, pal);
+        self.split_window(&ctx, pal);
         let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
         if let Some((text, _)) = live {
             self.toast_text = text.clone();
@@ -1244,13 +1689,37 @@ impl eframe::App for App {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
-                    ui.label(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0));
+                    ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0)).extend());
                 });
             });
         }
+        if !self.typed_tf.is_empty() {
+            egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+            });
+        }
+        self.one_dialog(&ctx);
+        self.remember(&ctx);
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
+        self.trade.save();
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timeframe;
+
+    #[test]
+    fn typed_timeframes() {
+        assert_eq!(timeframe("1"), Some(0));
+        assert_eq!(timeframe("15"), Some(3));
+        assert_eq!(timeframe("60"), Some(5));
+        assert_eq!(timeframe("4h"), Some(7));
+        assert_eq!(timeframe("1d"), Some(10));
+        assert_eq!(timeframe("1M"), Some(12));
+        assert_eq!(timeframe("7"), None);
     }
 }

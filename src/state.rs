@@ -38,10 +38,41 @@ impl ChartType {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// How one line of a study is drawn; None keeps the standard look.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlotStyle {
+    pub color: Option<[u8; 3]>,
+    pub width: Option<f32>,
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Study {
     pub id: String,
     pub params: Vec<f64>,
+    /// Index into `study::SOURCES`.
+    pub source: u8,
+    /// Bars the lines are moved right (negative: left).
+    pub offset: i32,
+    pub styles: Vec<PlotStyle>,
+    /// Guide levels typed by the person.
+    pub levels: Option<Vec<f64>>,
+    /// One bit per timeframe it is not shown on.
+    pub hidden_tfs: u32,
+}
+
+impl Study {
+    pub fn new(id: &str, params: Vec<f64>) -> Study {
+        Study { id: id.into(), params, ..Study::default() }
+    }
+    pub fn hidden_on(&self, tf: usize) -> bool {
+        self.hidden_tfs & 1u32.checked_shl(tf as u32).unwrap_or(0) != 0
+    }
+    pub fn style(&self, plot: usize) -> PlotStyle {
+        self.styles.get(plot).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,9 +95,9 @@ impl Default for Pane {
             tf: 3,
             kind: ChartType::Candles,
             studies: vec![
-                Study { id: "ema_cross".into(), params: vec![9.0, 21.0] },
-                Study { id: "volume".into(), params: vec![20.0] },
-                Study { id: "rsi".into(), params: vec![14.0] },
+                Study::new("ema_cross", vec![9.0, 21.0]),
+                Study::new("volume", vec![20.0]),
+                Study::new("rsi", vec![14.0]),
             ],
             compare: None,
             log: false,
@@ -107,6 +138,8 @@ pub struct Layout {
 #[serde(default)]
 pub struct State {
     pub dark: bool,
+    /// Chart times in UTC instead of this computer's zone.
+    pub utc: bool,
     pub layout: Layout,
     pub saved: BTreeMap<String, Layout>,
     pub watch: Vec<Symbol>,
@@ -129,6 +162,11 @@ pub struct State {
     pub phone_relay: bool,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
+    /// Starred indicator ids.
+    pub favorites: Vec<String>,
+    pub sound: bool,
+    /// The phone only.
+    pub vibrate: bool,
 }
 
 pub fn drawing_key(s: &Symbol) -> String {
@@ -141,6 +179,7 @@ impl Default for State {
         let m = |n: &str| Symbol::new(Source::Mt5, n);
         State {
             dark: true,
+            utc: false,
             layout: Layout { count: 1, panes: vec![Pane::default()] },
             saved: BTreeMap::new(),
             watch: vec![
@@ -159,6 +198,9 @@ impl Default for State {
             agent_control: false,
             phone_relay: false,
             levels: BTreeMap::new(),
+            favorites: Vec::new(),
+            sound: true,
+            vibrate: true,
         }
     }
 }
@@ -166,7 +208,7 @@ impl Default for State {
 impl State {
     /// One tap: moving average cross, RSI, structure, zones, Fibonacci and levels.
     pub fn apply_setup(&mut self, pane: usize) {
-        let study = |id: &str, params: &[f64]| Study { id: id.into(), params: params.to_vec() };
+        let study = |id: &str, params: &[f64]| Study::new(id, params.to_vec());
         if let Some(p) = self.layout.panes.get_mut(pane) {
             p.studies = vec![study("sma_cross", &[9.0, 21.0]), study("rsi", &[14.0])];
         }
