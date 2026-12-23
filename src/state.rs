@@ -138,6 +138,8 @@ pub struct Layout {
 #[serde(default)]
 pub struct State {
     pub dark: bool,
+    /// Chart times in UTC instead of this computer's zone.
+    pub utc: bool,
     pub layout: Layout,
     pub saved: BTreeMap<String, Layout>,
     pub watch: Vec<Symbol>,
@@ -172,6 +174,7 @@ impl Default for State {
         let m = |n: &str| Symbol::new(Source::Mt5, n);
         State {
             dark: true,
+            utc: false,
             layout: Layout { count: 1, panes: vec![Pane::default()] },
             saved: BTreeMap::new(),
             watch: vec![

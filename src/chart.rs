@@ -14,6 +14,9 @@ use openview::signals;
 use openview::smc::Smc;
 use openview::state::{ChartType, Pane};
 
+/// Set from the settings each frame: chart times in UTC.
+pub static UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const AXIS_W: f32 = 86.0;
 const TIME_H: f32 = 22.0;
 
@@ -214,7 +217,8 @@ fn compact(v: f64) -> String {
 /// Local time label for an axis or the crosshair.
 pub fn time_label(t: i64, tf: i64, full: bool) -> String {
     use chrono::TimeZone;
-    let Some(d) = chrono::Local.timestamp_opt(t, 0).single() else { return String::new() };
+    let zone = if UTC.load(std::sync::atomic::Ordering::Relaxed) { chrono::FixedOffset::east_opt(0) } else { chrono::Local.timestamp_opt(t, 0).single().map(|d| *d.offset()) };
+    let Some(d) = zone.and_then(|z| z.timestamp_opt(t, 0).single()) else { return String::new() };
     let f = if tf >= 86400 {
         if full { "%a %d %b %Y" } else { "%d %b %y" }
     } else if full {

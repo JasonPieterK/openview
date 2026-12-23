@@ -35,7 +35,7 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
-const SETTINGS: [&str; 9] = ["dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
+const SETTINGS: [&str; 10] = ["utc", "dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
 
 impl App {
     /// Run waiting agent calls. Called even when the window is hidden.

@@ -64,6 +64,9 @@ pub struct App {
     kind_tab: Option<symbols::Kind>,
     /// The settings window, and the page it is on.
     settings: Option<usize>,
+    settings_page: usize,
+    /// The dashboard is shown in place of the charts.
+    home: bool,
     magnet: bool,
     picking: Option<Picking>,
     query: String,
@@ -94,6 +97,10 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "home.rs"]
+mod home;
+#[path = "settings.rs"]
+mod settings;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "trade.rs"]
@@ -211,6 +218,8 @@ impl App {
             marks: Default::default(),
             kind_tab: None,
             settings: None,
+            settings_page: 0,
+            home: std::env::var_os("OPENVIEW_HOME").is_some(),
             magnet: false,
             picking: None,
             query: String::new(),
@@ -331,14 +340,23 @@ impl App {
                 }
             }
         }
+        if self.home {
+            for s in self.home_symbols() {
+                let key = (s, home::SPARK_TF);
+                if !charts.contains(&key) {
+                    charts.push(key);
+                }
+            }
+        }
         // Recent series stay cached: a fast switch away and back may not reload them.
-        if self.bars.len() > 24 {
+        if self.bars.len() > 40 {
             self.bars.retain(|k, _| charts.contains(k));
         }
         self.feeds.want(Want { charts, watch });
     }
 
     fn set_symbol(&mut self, s: Symbol) {
+        self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
         self.views[self.active].reset();
@@ -356,6 +374,9 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
             let i = self.active;
+            if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
+                self.home = !self.home;
+            }
             let name = self.state.layout.panes[i].symbol.name.clone();
             if ui.add(egui::Button::new(RichText::new(format!("{}  {name}", icon::MAGNIFYING_GLASS)).font(bold(14.0))).fill(pal.panel2)).on_hover_text("Change symbol").clicked() {
                 self.picking = Some(Picking::Main);
@@ -363,7 +384,7 @@ impl App {
             }
             ui.separator();
             let tf = self.state.layout.panes[i].tf;
-            let wide = ui.available_width() > 1150.0;
+            let wide = ui.available_width() > 1210.0;
             // Narrow windows keep the icons and drop the words.
             let roomy = ui.available_width() > 1500.0;
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
@@ -430,6 +451,9 @@ impl App {
                 v.offset = 12.0;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
+                    self.settings = self.settings.is_none().then_some(self.settings_page);
+                }
                 if tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) {
                     self.state.show_watch = !self.state.show_watch;
                 }
@@ -1197,6 +1221,9 @@ impl App {
             }
         }
         // Digits then Enter pick a timeframe; a letter opens symbol search.
+        if self.home && hit(Modifiers::NONE, Key::Escape) {
+            self.home = false;
+        }
         let dialog_open = self.picking.is_some() || self.indicators_open || self.editing.is_some() || self.alert_open || self.settings.is_some();
         if dialog_open {
             return;
@@ -1423,6 +1450,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         openview::cloud::drawn();
+        chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
@@ -1447,7 +1475,18 @@ impl eframe::App for App {
             egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| self.charts(ui, pal));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| {
+            // The dashboard and the charts fade into each other.
+            let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
+            if self.home {
+                ui.set_opacity(t);
+                egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
+            } else {
+                ui.set_opacity(1.0 - t);
+                self.charts(ui, pal);
+            }
+        });
+        self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);
         self.settings_window(&ctx);
