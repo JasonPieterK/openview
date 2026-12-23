@@ -8,7 +8,7 @@ use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
-use openview::indicators::{by_id, Output, Style, Zone};
+use openview::indicators::{by_id, Art, Output, Style, Zone};
 use openview::overlays::{self, Range};
 use openview::signals;
 use openview::smc::Smc;
@@ -310,6 +310,113 @@ fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette) {
     painter.rect_filled(Rect::from_x_y_ranges(at.max(track.left())..=(at + 70.0).min(track.right()), track.y_range()), 2.0, pal.accent);
     painter.text(pos2(rect.center().x, track.top() - 14.0), Align2::CENTER_CENTER, "Loading candles", ui_font(12.0), pal.mute);
     ui.ctx().request_repaint();
+}
+
+fn rgba(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// What a pasted script draws besides its lines.
+/// `behind` paints what belongs under the candles and lines; otherwise what lies on top.
+fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f32, y: &dyn Fn(f64) -> f32, half: f32) {
+    let area = p.clip_rect();
+    let at = |q: (f64, f64)| pos2(x(q.0), y(q.1));
+    for a in art.iter().filter(|a| behind == matches!(a, Art::Back(_) | Art::Fill { .. } | Art::Box { .. })) {
+        match a {
+            Art::Back(colors) => {
+                for (i, c) in colors.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let mid = x(i as f64);
+                    if mid >= area.left() - half * 2.0 && mid <= area.right() + half * 2.0 {
+                        let step = (x(1.0) - x(0.0)) / 2.0;
+                        p.rect_filled(Rect::from_x_y_ranges(mid - step..=mid + step, area.y_range()), 0.0, rgba(*c));
+                    }
+                }
+            }
+            Art::Fill { a, b, colors } => {
+                for i in 1..a.len().min(b.len()).min(colors.len()) {
+                    let (Some(c), true) = (colors[i], [a[i - 1], a[i], b[i - 1], b[i]].iter().all(|v| v.is_finite())) else { continue };
+                    let (l, r) = (x(i as f64 - 1.0), x(i as f64));
+                    if r < area.left() || l > area.right() {
+                        continue;
+                    }
+                    let quad = vec![pos2(l, y(a[i - 1])), pos2(r, y(a[i])), pos2(r, y(b[i])), pos2(l, y(b[i - 1]))];
+                    p.add(Shape::convex_polygon(quad, rgba(c), Stroke::NONE));
+                }
+            }
+            Art::Box { a, b, fill, border, text, ink } => {
+                let r = Rect::from_two_pos(at(*a), at(*b));
+                if let Some(c) = fill {
+                    p.rect_filled(r, 0.0, rgba(*c));
+                }
+                if let Some(c) = border {
+                    p.rect_stroke(r, 0.0, Stroke::new(1.0, rgba(*c)), StrokeKind::Inside);
+                }
+                if !text.is_empty() {
+                    p.text(r.center(), Align2::CENTER_CENTER, text, mono(10.5), rgba(*ink));
+                }
+            }
+            Art::Line { a, b, color, width, left, right } => {
+                let (mut from, mut to) = (at(*a), at(*b));
+                if from.x > to.x {
+                    std::mem::swap(&mut from, &mut to);
+                }
+                let slope = if (to.x - from.x).abs() > 0.5 { (to.y - from.y) / (to.x - from.x) } else { 0.0 };
+                if *left {
+                    from = pos2(area.left(), from.y - (from.x - area.left()) * slope);
+                }
+                if *right {
+                    to = pos2(area.right(), to.y + (area.right() - to.x) * slope);
+                }
+                p.line_segment([from, to], Stroke::new(width.clamp(0.5, 6.0), rgba(*color)));
+            }
+            Art::Text { at: q, text, ink, back, side } => {
+                let point = at(*q);
+                if !area.expand(40.0).contains(point) {
+                    continue;
+                }
+                let g = p.layout_no_wrap(text.clone(), mono(10.5), rgba(*ink));
+                let box_ = Rect::from_center_size(point - vec2(0.0, f32::from(*side) * (g.size().y / 2.0 + 7.0)), g.size() + vec2(8.0, 4.0));
+                if let Some(c) = back {
+                    p.rect_filled(box_, 3.0, rgba(*c));
+                }
+                p.galley(box_.min + vec2(4.0, 2.0), g, rgba(*ink));
+            }
+            Art::Tint { .. } | Art::Candles(_) | Art::Note(_) => {}
+        }
+    }
+}
+
+/// A plot whose colour changes from bar to bar.
+#[allow(clippy::too_many_arguments)]
+fn tinted(p: &egui::Painter, values: &[f64], colors: &[Option<[u8; 4]>], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, style: Style, half: f32, width: f32) {
+    for i in from..to.min(values.len()).min(colors.len()) {
+        let Some(c) = colors[i].map(rgba) else { continue };
+        if !values[i].is_finite() {
+            continue;
+        }
+        match style {
+            Style::Histogram => {
+                let base = s.y(0.0f64.clamp(s.lo, s.hi));
+                let top = s.y(values[i]);
+                p.rect_filled(Rect::from_x_y_ranges(x(i) - half..=x(i) + half, top.min(base)..=top.max(base)), 0.0, c);
+            }
+            Style::Line if i > 0 && values[i - 1].is_finite() => {
+                p.line_segment([pos2(x(i - 1), s.y(values[i - 1])), pos2(x(i), s.y(values[i]))], Stroke::new(width, c));
+            }
+            Style::Line => {}
+            Style::Marks => {
+                p.circle_filled(pos2(x(i), s.y(values[i])), half.clamp(1.5, 3.5), c);
+            }
+        }
+    }
+}
+
+fn tint(o: &Output, plot: usize) -> Option<&[Option<[u8; 4]>]> {
+    o.art.iter().find_map(|a| match a {
+        Art::Tint { plot: k, colors } if *k == plot => Some(colors.as_slice()),
+        _ => None,
+    })
 }
 
 /// Value scale of one pane.
@@ -779,14 +886,21 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Price.
     let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(eased(i).c)));
+    for (s, o) in pane.studies.iter().zip(&view.studies) {
+        if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
+            paint_art(&clip, &o.art, true, &|i| x(i as f32), &|v| scale.y(v), half);
+        }
+    }
     match pane.kind {
         ChartType::Candles | ChartType::Hollow | ChartType::HeikinAshi | ChartType::Bars => {
+            // Scripts may recolour candles; the last one that does wins.
+            let recolor = view.studies.iter().flat_map(|o| &o.art).filter_map(|a| if let Art::Candles(c) = a { Some(c) } else { None }).last();
             // New history is drawn in from the left.
             let drawn = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.7);
             for i in from..from + ((to.saturating_sub(from)) as f32 * drawn).ceil() as usize {
                 let b = &eased(i);
                 let up = b.c >= b.o;
-                let [color, wick, border] = pal.candle[usize::from(!up)];
+                let [color, wick, border] = recolor.and_then(|c| c.get(i).copied().flatten()).map_or(pal.candle[usize::from(!up)], |c| [rgba(c); 3]);
                 let cx_ = x(i as f32).round() + 0.5;
                 if pane.kind == ChartType::Bars {
                     let s = Stroke::new(1.2, color);
@@ -856,9 +970,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
                 clip.add(Shape::line(run, Stroke::new(look.width.unwrap_or(2.4), look.color.map_or(pal.cross[j], extras::rgb))));
             } else {
-                series(&clip, &p.values, from, to, |i| x(i as f32), scale, look.color.map_or(pal.series[ci % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4));
+                match tint(o, j).filter(|_| look.color.is_none()) {
+                    Some(colors) => tinted(&clip, &p.values, colors, from, to, |i| x(i as f32), scale, p.style, half, look.width.unwrap_or(1.4)),
+                    None => series(&clip, &p.values, from, to, |i| x(i as f32), scale, look.color.map_or(pal.series[ci % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4)),
+                }
             }
             ci += 1;
+        }
+    }
+    for (s, o) in pane.studies.iter().zip(&view.studies) {
+        if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
+            paint_art(&clip, &o.art, false, &|i| x(i as f32), &|v| scale.y(v), half);
         }
     }
     for (o, note) in view.studies.iter().zip(&view.notes) {
@@ -1073,6 +1195,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             c.extend(Shape::dashed_line(&[pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line), 4.0, 4.0));
             painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
         }
+        paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
         let rsi = pane.studies[si].id == "rsi";
         if rsi {
             if let (Some(&top), Some(&bottom)) = (o.levels.iter().max_by(|a, b| a.total_cmp(b)), o.levels.iter().min_by(|a, b| a.total_cmp(b))) {
@@ -1091,10 +1214,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     let rr = Rect::from_x_y_ranges(x(i as f32) - half..=x(i as f32) + half, s.y(p.values[i])..=s.y(0.0));
                     c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
                 }
+            } else if let Some(colors) = tint(o, j).filter(|_| look.color.is_none()) {
+                tinted(&c, &p.values, colors, from, to, |i| x(i as f32), s, p.style, half, look.width.unwrap_or(1.4));
             } else {
                 series(&c, &p.values, from, to, |i| x(i as f32), s, look.color.map_or(pal.series[(j + si) % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4));
             }
         }
+        paint_art(&c, &o.art, false, &|i| x(i as f32), &|v| s.y(v), half);
         if let Some(note) = view.notes.get(si).filter(|_| rsi) {
             for &(a, z, bull) in note.divergences.iter().filter(|d| d.1 >= from && d.0 < to) {
                 let v = &o.plots[0].values;
@@ -1381,7 +1507,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
         let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
-        let text = format!("{} {}   {}", name, params.join(" "), values.join("  "));
+        let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
+        let text = format!("{} {}   {}{note}", name, params.join(" "), values.join("  "));
         let at = if overlay || s.hidden_on(pane.tf) {
             let at = pos;
             pos.y += 18.0;

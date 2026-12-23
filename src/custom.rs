@@ -198,11 +198,14 @@ pub fn eval(formula: &str, bars: &[Bar]) -> Result<S, String> {
 
 impl Custom {
     pub fn check(&self) -> Result<(), String> {
+        self.check_with(&Vec::new())
+    }
+    pub fn check_with(&self, libs: &crate::pine::Libraries) -> Result<(), String> {
         if self.name.trim().is_empty() || self.name.len() > 40 {
             return Err("name must be 1 to 40 characters".into());
         }
         if let Some(source) = &self.pine {
-            return crate::pine::check(source).map(|_| ());
+            return crate::pine::check(source, libs).map(|_| ());
         }
         if self.lines.is_empty() || self.lines.len() > 6 {
             return Err("give 1 to 6 lines".into());
@@ -213,9 +216,9 @@ impl Custom {
         }
         Ok(())
     }
-    pub fn run(&self, params: &[f64], bars: &[Bar]) -> Output {
+    pub fn run(&self, params: &[f64], bars: &[Bar], libs: &crate::pine::Libraries) -> Output {
         if let Some(source) = &self.pine {
-            return crate::pine::run(source, params, bars).map(|r| r.1).unwrap_or_default();
+            return crate::pine::run(source, params, bars, libs).map(|r| r.1).unwrap_or_default();
         }
         let plots = self
             .lines
@@ -229,6 +232,11 @@ impl Custom {
     }
 }
 
+/// The saved scripts that others can import.
+pub fn libraries(customs: &[Custom]) -> crate::pine::Libraries {
+    customs.iter().filter_map(|c| c.pine.as_ref().filter(|p| crate::pine::is_library(p)).map(|p| (c.name.clone(), p.clone()))).collect()
+}
+
 /// Name, "on the price chart" and result of any study, built in or custom.
 pub fn info<'a>(customs: &'a [Custom], id: &str) -> Option<(&'a str, bool)> {
     match id.strip_prefix("custom:") {
@@ -239,7 +247,7 @@ pub fn info<'a>(customs: &'a [Custom], id: &str) -> Option<(&'a str, bool)> {
 
 pub fn run(customs: &[Custom], id: &str, params: &[f64], bars: &[Bar]) -> Output {
     match id.strip_prefix("custom:") {
-        Some(name) => customs.iter().find(|c| c.name == name).map(|c| c.run(params, bars)).unwrap_or_default(),
+        Some(name) => customs.iter().find(|c| c.name == name).map(|c| c.run(params, bars, &libraries(customs))).unwrap_or_default(),
         None => crate::indicators::by_id(id).map(|i| i.run(bars, params)).unwrap_or_default(),
     }
 }

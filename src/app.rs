@@ -777,7 +777,9 @@ impl App {
                     (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
                     _ => text.chars().take(60).collect(),
                 };
-                ui.label(RichText::new(format!("{glyph} {name}: {short}")).size(11.5).color(if *ok { pal.up } else { pal.mute }))
+                // A phone has room for the source's name only; a hold shows the rest.
+                let line = if ui.ctx().content_rect().width() < 700.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
+                ui.label(RichText::new(line).size(11.5).color(if *ok { pal.up } else { pal.mute }))
                     .on_hover_text(text);
                 ui.add_space(8.0);
             }
@@ -868,7 +870,7 @@ impl App {
                     ui.spacing_mut().button_padding = vec2(10.0, 7.0);
                     for c in cats {
                         let glyph = if c == "Favorites" { format!("{}  ", icon::STAR) } else { String::new() };
-                        let chip = egui::Button::new(format!("{glyph}{c}")).selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text("");
+                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text("");
                         if ui.add(chip).clicked() {
                             self.category = c;
                         }
@@ -901,12 +903,21 @@ impl App {
                                     None => favorites.push(ind.id.to_string()),
                                 }
                             }
-                            let row = egui::Button::new(ind.name).frame_when_inactive(false).min_size(vec2(ui.available_width() - 90.0, 30.0)).right_text("");
-                            if ui.add(row).clicked() && studies.len() < 12 {
+                            // On a phone the category column has no room, and long names are cut.
+                            let tail = if width > 460.0 { 90.0 } else { 26.0 };
+                            let room = (ui.available_width() - tail).max(80.0);
+                            let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, 30.0)).right_text("");
+                            if ui.add_sized(vec2(room, 30.0), row).clicked() && studies.len() < 12 {
                                 studies.push(Study::new(ind.id, ind.defaults()));
                                 self.views[self.active].dirty = true;
                             }
-                            ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
+                            let note = match used {
+                                0 if width > 460.0 => ind.category.to_string(),
+                                0 => String::new(),
+                                _ if width > 460.0 => format!("{} added", icon::CHECK),
+                                _ => icon::CHECK.to_string(),
+                            };
+                            ui.label(RichText::new(note).size(11.0).color(pal.mute));
                         });
                     }
                     if list.is_empty() {
@@ -955,7 +966,7 @@ impl App {
         let inputs: Vec<(String, f64)> = script.map_or_else(Vec::new, |src| {
             let slot = egui::Id::unique(("pine-inputs", src));
             ctx.data(|d| d.get_temp(slot)).unwrap_or_else(|| {
-                let found = openview::pine::check(src).map(|m| m.inputs).unwrap_or_default();
+                let found = openview::pine::check(src, &openview::custom::libraries(custom)).map(|m| m.inputs).unwrap_or_default();
                 ctx.data_mut(|d| d.insert_temp(slot, found.clone()));
                 found
             })

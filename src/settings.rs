@@ -43,14 +43,22 @@ impl App {
             let screen = ui.ctx().content_rect().size();
             ui.set_width((screen.x - 48.0).min(760.0));
             let tall = (screen.y - 160.0).clamp(260.0, 520.0);
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(vec2(160.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
+            // A phone has no room for a side menu: the pages become a row above.
+            let narrow = screen.x < 700.0;
+            let outer = if narrow { egui::Layout::top_down(Align::LEFT) } else { egui::Layout::left_to_right(Align::TOP) };
+            ui.with_layout(outer, |ui| {
+                let menu = |ui: &mut egui::Ui| {
                     ui.spacing_mut().button_padding = vec2(12.0, 9.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for (k, (glyph, name)) in PAGES.iter().enumerate() {
                         ui.selectable_value(&mut page, k, format!("{glyph}   {name}"));
                     }
-                });
+                };
+                if narrow {
+                    ui.horizontal_wrapped(menu);
+                } else {
+                    ui.allocate_ui_with_layout(vec2(160.0, tall), Layout::top_down_justified(Align::LEFT), menu);
+                }
                 ui.separator();
                 ui.add_space(8.0);
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), tall), Layout::top_down(Align::LEFT), |ui| {

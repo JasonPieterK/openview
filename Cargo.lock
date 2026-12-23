@@ -2643,8 +2643,6 @@ dependencies = [
 [[package]]
 name = "pine-builtins"
 version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cef6ba3dbee4206db897aef851350ae1154c44b8f1c116ce577179071a0638f"
 dependencies = [
  "chrono",
  "chrono-tz",
