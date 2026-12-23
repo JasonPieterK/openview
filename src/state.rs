@@ -121,6 +121,10 @@ pub struct State {
     /// Colours that differ from the theme, and the looks saved by name.
     pub look: crate::look::Look,
     pub looks: BTreeMap<String, crate::look::Look>,
+    /// Indicators made from formulas.
+    pub custom: Vec<crate::custom::Custom>,
+    /// Whether a local agent may read and change the app. Off until switched on.
+    pub agent_control: bool,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
 }
@@ -149,6 +153,8 @@ impl Default for State {
             smc: Default::default(),
             look: Default::default(),
             looks: BTreeMap::new(),
+            custom: Vec::new(),
+            agent_control: false,
             levels: BTreeMap::new(),
         }
     }

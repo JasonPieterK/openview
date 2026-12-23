@@ -34,6 +34,10 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
 /// DirectX (through wgpu) draws faster and more reliably than OpenGL on Windows. If it
 /// cannot start, which would leave a blank window, the app restarts itself on OpenGL.
 fn main() {
+    if std::env::args().any(|a| a == "--mcp") {
+        openview::agent::stdio();
+        return;
+    }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         log(&info.to_string());
