@@ -1,0 +1,33 @@
+name: android
+on:
+  push:
+    branches: [main, feat/android]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi
+      - run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          else
+            KEYSTORE_PASSWORD=android
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass android -keypass android -alias openview -keyalg RSA -keysize 2048 -validity 10000 -dname CN=OpenView
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+      - run: cargo apk build --release --lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenView-apk
+          path: target/release/apk/OpenView.apk

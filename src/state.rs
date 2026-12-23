@@ -125,6 +125,9 @@ pub struct State {
     pub custom: Vec<crate::custom::Custom>,
     /// Whether a local agent may read and change the app. Off until switched on.
     pub agent_control: bool,
+    /// Pass gold and forex to paired phones, and the code they must show.
+    pub phone_relay: bool,
+    pub phone_token: String,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
 }
@@ -155,6 +158,8 @@ impl Default for State {
             looks: BTreeMap::new(),
             custom: Vec::new(),
             agent_control: false,
+            phone_relay: false,
+            phone_token: String::new(),
             levels: BTreeMap::new(),
         }
     }

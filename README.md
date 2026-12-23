@@ -28,6 +28,12 @@
 
 The installer is not code signed, so Windows SmartScreen can show a warning.
 
+## Android
+
+The phone app gets crypto straight from Binance. Gold and forex come from your PC: on the PC press **Phone**, switch it on, and point the phone's camera at the code. Both must be on the same Wi-Fi, with OpenView open on the PC.
+
+The APK is built by the `android` workflow (Actions tab).
+
 ## Control it with your agent
 
 A local agent such as Claude Code can read the chart as text and change anything in the app: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each change live, with a log and undo. It cannot trade.

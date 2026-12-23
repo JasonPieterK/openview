@@ -11,12 +11,13 @@ use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
 pub type Key = (Symbol, usize);
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Want {
     pub charts: Vec<Key>,
     pub watch: Vec<Symbol>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     History(Key, Vec<Bar>),
     Bar(Key, Bar),
@@ -62,7 +63,11 @@ impl Feeds {
             spawn(demo_loop);
         } else {
             spawn(binance_loop);
+            // A phone has no MetaTrader: those prices come from the paired PC.
+            #[cfg(not(target_os = "android"))]
             spawn(mt5_loop);
+            #[cfg(target_os = "android")]
+            spawn(|rx, out: Out| crate::relay::client(crate::relay::link_path(), rx, move |e| out.send(e)));
         }
         Feeds { wants, events, last: Want::default() }
     }
@@ -165,9 +170,18 @@ fn get_json(agent: &ureq::Agent, path: &str) -> Result<Value, String> {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(tls())
         .build()
         .into()
+}
+
+/// Desktop uses the operating system's certificates; Android the bundled Mozilla list.
+fn tls() -> ureq::tls::TlsConfig {
+    #[cfg(not(target_os = "android"))]
+    let c = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier);
+    #[cfg(target_os = "android")]
+    let c = ureq::tls::TlsConfig::builder();
+    c.build()
 }
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -177,7 +191,10 @@ fn connect() -> Option<Ws> {
         if let Ok((ws, _)) = tungstenite::connect(url) {
             let tcp = match ws.get_ref() {
                 MaybeTlsStream::Plain(s) => Some(s),
+                #[cfg(not(target_os = "android"))]
                 MaybeTlsStream::NativeTls(s) => Some(s.get_ref()),
+                #[cfg(target_os = "android")]
+                MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
                 _ => None,
             };
             if let Some(t) = tcp {
