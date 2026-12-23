@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ pub struct Account {
     /// The broker's day number and what was closed during it.
     pub day: i64,
     pub day_closed: f64,
+    /// Last ping to the broker's server, in milliseconds.
+    pub ping: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -152,6 +154,7 @@ pub fn parse(line: &str) -> Vec<Event> {
         }
         "bars" => one(symbol().zip(frame(&v)).map(|(s, tf)| Event::History((s, tf), v["bars"].as_array().into_iter().flatten().filter_map(bar).collect()))),
         "bar" => one(symbol().zip(frame(&v)).zip(bar(&v["bar"])).map(|((s, tf), b)| Event::Bar((s, tf), b))),
+        "nodata" => one(symbol().zip(frame(&v)).map(|(s, tf)| Event::NoData((s, tf), v["text"].as_str().unwrap_or("").to_string()))),
         "quote" => {
             let Some((s, last)) = symbol().zip(v["last"].as_f64()) else { return Vec::new() };
             let mut out = vec![Event::Quote(s.clone(), last, v["chg"].as_f64().unwrap_or(0.0))];
@@ -185,6 +188,9 @@ pub fn helper() -> Option<(PathBuf, PathBuf)> {
 
 type Waiting = Arc<Mutex<HashSet<u64>>>;
 
+/// Extra helpers that only send orders.
+const SENDERS: usize = 4;
+
 struct Running {
     child: Child,
     stdin: ChildStdin,
@@ -196,14 +202,14 @@ impl Running {
     }
 }
 
-fn start(out: &Out, waiting: &Waiting) -> Option<Running> {
+fn start(out: &Out, waiting: &Waiting, orders: bool, fresh: &Sender<()>) -> Option<Running> {
     let (python, script) = helper()?;
     let mut c = Command::new(python);
     // The packaged Python reads nothing from the person's own Python setup.
     if cfg!(windows) {
         c.arg("-I");
     }
-    c.arg("-u").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.arg("-u").arg(script).args(orders.then_some("--orders")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -212,7 +218,7 @@ fn start(out: &Out, waiting: &Waiting) -> Option<Running> {
     let mut child = c.spawn().ok()?;
     let stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
-    let (out, waiting) = (out.clone(), waiting.clone());
+    let (out, waiting, fresh) = (out.clone(), waiting.clone(), fresh.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -220,6 +226,9 @@ fn start(out: &Out, waiting: &Waiting) -> Option<Running> {
                 if let Event::Traded(id, ..) = &e {
                     if let Ok(mut w) = waiting.lock() {
                         w.remove(id);
+                    }
+                    if orders {
+                        let _ = fresh.send(());
                     }
                 }
                 out.send(e);
@@ -239,10 +248,13 @@ fn give_up(out: &Out, waiting: &Waiting, why: &str) {
 
 pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
     let waiting: Waiting = Arc::default();
+    let (fresh, answered) = std::sync::mpsc::channel();
     let mut running: Option<Running> = None;
     let mut want = Want::default();
     let mut days = 30u32;
     let mut retry_at = Instant::now();
+    let mut senders: Vec<Running> = Vec::new();
+    let mut turn = 0usize;
     let mut asked: HashMap<u64, Instant> = HashMap::new();
     loop {
         if running.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None))) {
@@ -252,11 +264,12 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
             retry_at = Instant::now() + Duration::from_secs(5);
         }
         if running.is_none() && Instant::now() >= retry_at {
-            running = start(&out, &waiting);
+            running = start(&out, &waiting, false, &fresh);
             match &mut running {
                 Some(r) => {
                     r.send(&want_line(&want));
                     r.send(&json!({"cmd": "history", "days": days}));
+                    senders = (0..SENDERS).filter_map(|_| start(&out, &waiting, true, &fresh)).collect();
                 }
                 None => {
                     out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the MetaTrader files are missing; install OpenView again")));
@@ -272,7 +285,12 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
                 out.send(Event::Traded(id, false, "No answer from MetaTrader. Check MetaTrader 5 before trying again.".into()));
             }
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        if answered.try_iter().count() > 0 {
+            if let Some(r) = &mut running {
+                r.send(&json!({"cmd": "refresh"}));
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(Msg::Want(w)) => {
                 want = w;
                 if let Some(r) = &mut running {
@@ -290,7 +308,13 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
                     w.insert(id);
                 }
                 asked.insert(id, Instant::now());
-                if !running.as_mut().is_some_and(|r| r.send(&order_line(id, &o))) {
+                // Each sender takes the next order; the reading helper is the fallback.
+                senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
+                let line = order_line(id, &o);
+                turn = turn.wrapping_add(1);
+                let n = senders.len();
+                let sent = running.is_some() && (n > 0 && senders[turn % n].send(&line) || running.as_mut().is_some_and(|r| r.send(&line)));
+                if !sent {
                     give_up(&out, &waiting, "MetaTrader 5 is not connected.");
                 }
             }
@@ -298,8 +322,8 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    // Closing stdin ends the helper.
-    if let Some(Running { mut child, stdin }) = running {
+    // Closing stdin ends the helpers.
+    for Running { mut child, stdin } in running.into_iter().chain(senders) {
         drop(stdin);
         let _ = child.wait();
     }

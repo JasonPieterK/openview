@@ -40,14 +40,24 @@ impl App {
         let mut page = self.settings_page;
         let mut open = true;
         dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(520.0));
-            ui.horizontal_wrapped(|ui| {
-                for (k, (glyph, name)) in PAGES.iter().enumerate() {
-                    ui.selectable_value(&mut page, k, format!("{glyph}  {name}"));
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(400.0).min_scrolled_height(320.0).auto_shrink([false, false]).show(ui, |ui| match page {
+            let screen = ui.ctx().content_rect().size();
+            ui.set_width((screen.x - 48.0).min(760.0));
+            let tall = (screen.y - 160.0).clamp(260.0, 520.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(160.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
+                    ui.spacing_mut().button_padding = vec2(12.0, 9.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for (k, (glyph, name)) in PAGES.iter().enumerate() {
+                        ui.selectable_value(&mut page, k, format!("{glyph}   {name}"));
+                    }
+                });
+                ui.separator();
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), tall), Layout::top_down(Align::LEFT), |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.label(RichText::new(PAGES[page].1).font(bold(20.0)));
+                    ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match page {
                 0 => self.chart_page(ui),
                 1 => self.trading_page(ui, pal),
                 2 => {
@@ -75,45 +85,54 @@ impl App {
                     }
                 }
             });
+                });
+            });
         });
         self.settings_page = page;
         self.settings = (open && self.settings.is_some() && !self.account_open).then_some(page);
     }
 
     fn chart_page(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            ui.selectable_value(&mut self.state.dark, true, format!("{}  Dark", icon::MOON));
-            ui.selectable_value(&mut self.state.dark, false, format!("{}  Light", icon::SUN));
+        section(ui, "Appearance", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                ui.selectable_value(&mut self.state.dark, true, format!("{}  Dark", icon::MOON));
+                ui.selectable_value(&mut self.state.dark, false, format!("{}  Light", icon::SUN));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Time zone on the chart");
+                ui.selectable_value(&mut self.state.utc, false, "This computer");
+                ui.selectable_value(&mut self.state.utc, true, "UTC");
+            });
+            ui.checkbox(&mut self.state.motion, "Smooth animations");
+            ui.checkbox(&mut self.state.show_watch, "Watchlist on the right");
         });
-        ui.horizontal(|ui| {
-            ui.label("Time zone on the chart");
-            ui.selectable_value(&mut self.state.utc, false, "This computer");
-            ui.selectable_value(&mut self.state.utc, true, "UTC");
+        section(ui, "Sound", |ui| {
+            ui.checkbox(&mut self.state.sound, "Sounds: orders, stops, targets and alerts");
+            if cfg!(target_os = "android") {
+                ui.checkbox(&mut self.state.vibrate, "Vibrate on taps and alerts");
+            }
         });
-        ui.checkbox(&mut self.state.motion, "Smooth animations");
-        ui.checkbox(&mut self.state.show_watch, "Watchlist on the right");
-        ui.checkbox(&mut self.state.sound, "Sounds: orders, stops, targets and alerts");
-        if cfg!(target_os = "android") {
-            ui.checkbox(&mut self.state.vibrate, "Vibrate on taps and alerts");
-        }
-        let p = &mut self.state.layout.panes[self.active];
-        ui.checkbox(&mut p.log, "Logarithmic scale");
-        ui.checkbox(&mut p.percent, "Percent scale");
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(format!("{}  Colours", icon::PALETTE)).clicked() {
-                self.colours_open = true;
-                self.settings = None;
-            }
-            if ui.button(format!("{}  Structure, zones, Fibonacci", icon::STACK)).clicked() {
-                self.smc_open = true;
-                self.settings = None;
-            }
-            if ui.button(format!("{}  Buy and sell signals", icon::SIGNPOST)).clicked() {
-                self.signals_open = true;
-                self.settings = None;
-            }
+        section(ui, "Price scale", |ui| {
+            let p = &mut self.state.layout.panes[self.active];
+            ui.checkbox(&mut p.log, "Logarithmic scale");
+            ui.checkbox(&mut p.percent, "Percent scale");
+        });
+        section(ui, "On the chart", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(format!("{}  Colours", icon::PALETTE)).clicked() {
+                    self.colours_open = true;
+                    self.settings = None;
+                }
+                if ui.button(format!("{}  Structure, zones, Fibonacci", icon::STACK)).clicked() {
+                    self.smc_open = true;
+                    self.settings = None;
+                }
+                if ui.button(format!("{}  Buy and sell signals", icon::SIGNPOST)).clicked() {
+                    self.signals_open = true;
+                    self.settings = None;
+                }
+            });
         });
     }
 
@@ -122,18 +141,35 @@ impl App {
             ui.label("Trading is on the Windows app only.");
             return;
         }
-        ui.checkbox(&mut self.trade.prefs.panel, "Positions and history panel");
-        ui.horizontal(|ui| {
-            ui.label("Default volume (lots)");
-            ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
+        section(ui, "Orders", |ui| {
+            ui.checkbox(&mut self.trade.prefs.panel, "Positions and history panel");
+            ui.horizontal(|ui| {
+                ui.label("Default volume (lots)");
+                ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
+            });
+            let mut one = self.trade.one_click();
+            if ui.add_enabled(self.trade.account.is_some(), egui::Checkbox::new(&mut one, "One-click trading (no confirmation box)")).changed() {
+                self.trade.set_one_click(one);
+            }
         });
-        let mut one = self.trade.one_click();
-        if ui.add_enabled(self.trade.account.is_some(), egui::Checkbox::new(&mut one, "One-click trading (no confirmation box)")).changed() {
-            self.trade.set_one_click(one);
-        }
-        ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Let my local agent trade"))
-            .on_disabled_hover_text("Switch agent control on under Agent first.");
-        ui.separator();
+        section(ui, "Local agent", |ui| {
+            ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Let my local agent trade"))
+                .on_disabled_hover_text("Switch agent control on under Agent first.");
+            ui.horizontal(|ui| {
+                ui.label("Largest order it may send (lots)");
+                ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
+            });
+        });
         ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(11.5));
     }
+}
+
+/// A titled block with room around it.
+fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.label(RichText::new(title.to_uppercase()).font(bold(11.0)).color(ui.visuals().weak_text_color()));
+    egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(10).inner_margin(14).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        body(ui);
+    });
+    ui.add_space(6.0);
 }

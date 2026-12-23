@@ -20,6 +20,8 @@ pub struct Want {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     History(Key, Vec<Bar>),
+    /// The source has no candles for this chart, and why.
+    NoData(Key, String),
     Bar(Key, Bar),
     /// Last price and change since the day (or 24 h) open, in percent.
     Quote(Symbol, f64, f64),

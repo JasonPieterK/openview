@@ -2,7 +2,7 @@
 
 use crate::extras::{self, Tag};
 use crate::motion;
-use crate::theme::{bold, mono, ui_font, Palette};
+use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
@@ -37,6 +37,9 @@ pub struct View {
     pub manual: Option<(f64, f64)>,
     /// Bars shown in replay mode.
     pub replay: Option<usize>,
+    /// Each drawing as last painted: its handles and strokes, for grabbing.
+    hits: Vec<(Vec<(f32, f32)>, Vec<Prim>)>,
+    grab: Option<Grab>,
     /// Waiting for a click on the bar replay starts from.
     pub pick: bool,
     pub playing: bool,
@@ -65,7 +68,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None, hits: Vec::new(), grab: None }
     }
 }
 
@@ -123,6 +126,13 @@ impl View {
     }
 }
 
+/// A drawing being dragged: one point of it, or all of it.
+struct Grab {
+    drawing: usize,
+    point: Option<usize>,
+    from: Vec<Anchor>,
+}
+
 /// What a study shows besides its series.
 #[derive(Default)]
 pub struct Note {
@@ -154,6 +164,10 @@ pub enum Action {
     AddAlert(f64),
     OpenSettings,
     Trade(crate::app::trade::Ask),
+    ToggleStudy(usize),
+    HideFib(bool),
+    OpenStructure,
+    DeleteDrawing,
 }
 
 /// What a MetaTrader chart can trade.
@@ -186,6 +200,8 @@ pub struct Ctx<'a> {
     /// Change since the day (or 24 h) open, in percent.
     pub change: Option<f64>,
     pub trade: Option<Trade>,
+    /// Why there will be no candles, when the source has said.
+    pub nodata: Option<&'a str>,
 }
 
 pub fn decimals(p: f64) -> usize {
@@ -273,6 +289,27 @@ fn heikin(bars: &[Bar]) -> Vec<Bar> {
         out.push(Bar { o, c, h: b.h.max(o).max(c), l: b.l.min(o).min(c), ..*b });
     }
     out
+}
+
+/// Grey candles that pulse, and a moving bar, while history loads.
+fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette) {
+    let t = ui.input(|i| i.time) as f32;
+    let count = ((rect.width() - 40.0) / 14.0).max(1.0) as usize;
+    for i in 0..count {
+        let k = i as f32;
+        let mid = rect.center().y + (k * 0.21).sin() * rect.height() * 0.16 + (k * 0.57).sin() * rect.height() * 0.05;
+        let tall = 14.0 + (k * 1.7).sin().abs() * 34.0;
+        let glow = 0.35 + 0.25 * (t * 3.0 - k * 0.12).sin();
+        let body = Rect::from_center_size(pos2(rect.left() + 24.0 + k * 14.0, mid), vec2(8.0, tall));
+        painter.rect_filled(body, 2.0, pal.line.gamma_multiply(glow + 0.3));
+        painter.vline(body.center().x, body.top() - 8.0..=body.bottom() + 8.0, Stroke::new(1.0, pal.line.gamma_multiply(glow + 0.3)));
+    }
+    let track = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 34.0), vec2(220.0, 4.0));
+    painter.rect_filled(track, 2.0, pal.panel2);
+    let at = track.left() + (t * 0.8).fract() * (track.width() + 70.0) - 70.0;
+    painter.rect_filled(Rect::from_x_y_ranges(at.max(track.left())..=(at + 70.0).min(track.right()), track.y_range()), 2.0, pal.accent);
+    painter.text(pos2(rect.center().x, track.top() - 14.0), Align2::CENTER_CENTER, "Loading candles", ui_font(12.0), pal.mute);
+    ui.ctx().request_repaint();
 }
 
 /// Value scale of one pane.
@@ -401,7 +438,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let raw = &cx.bars[..total];
     if raw.is_empty() {
         view.born = std::time::Instant::now();
-        painter.text(rect.center(), Align2::CENTER_CENTER, "Waiting for data", ui_font(14.0), pal.mute);
+        match cx.nodata {
+            Some(why) => {
+                painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "MetaTrader has no candles for this timeframe", bold(14.0), pal.ink);
+                painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("{why}. Try a smaller timeframe."), ui_font(12.0), pal.mute);
+            }
+            None => skeleton(ui, &painter, rect, pal),
+        }
         painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
         if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
             actions.push(Action::Focus);
@@ -517,7 +560,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .studies
         .iter()
         .zip(&view.studies)
-        .filter(|(s, _)| custom::info(cx.custom, &s.id).is_some_and(|d| d.1))
+        .filter(|(s, _)| !s.hidden_on(pane.tf) && custom::info(cx.custom, &s.id).is_some_and(|d| d.1))
         .flat_map(|(_, o)| o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()));
     let visible = bars[from.min(n)..to].iter().flat_map(|b| [b.h, b.l]);
     let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
@@ -535,13 +578,31 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Drag: pan in time and price. A clear vertical move frees the price scale.
     let drawing_tool = cx.tool.is_some();
+    let press = ui.input(|i| i.pointer.press_origin());
+    let under = |p: Pos2| {
+        let at = (p.x, p.y);
+        let handle = |h: &(f32, f32)| (h.0 - at.0).hypot(h.1 - at.1) <= 10.0;
+        let selected = cx.selected.filter(|&i| view.hits.get(i).is_some_and(|d| d.0.iter().any(handle)));
+        selected
+            .or_else(|| view.hits.iter().rposition(|d| d.0.iter().any(handle) || draw::hit(&d.1, at)))
+            .map(|i| (i, view.hits[i].0.iter().position(handle)))
+    };
+    if resp.drag_started_by(egui::PointerButton::Primary) && !drawing_tool {
+        if let Some((i, point)) = press.and_then(under).filter(|g| g.0 < cx.drawings.len()) {
+            view.grab = Some(Grab { drawing: i, point, from: cx.drawings[i].at.clone() });
+            *cx.selected = Some(i);
+        }
+    } else if !drawing_tool && view.grab.is_none() && hover.and_then(under).is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let grabbing = view.grab.is_some();
     if resp.is_pointer_button_down_on() {
         view.fling = 0.0;
     }
     if resp.drag_started() {
         view.lifted = 0.0;
     }
-    if resp.dragged_by(egui::PointerButton::Primary) && !drawing_tool {
+    if resp.dragged_by(egui::PointerButton::Primary) && !drawing_tool && !grabbing {
         let d = resp.drag_delta();
         view.offset -= d.x / bw;
         view.lifted += d.y;
@@ -556,7 +617,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
-    if resp.drag_stopped() && !drawing_tool && ctx.global_style().animation_time > 0.0 {
+    if resp.drag_stopped() && !drawing_tool && !grabbing && ctx.global_style().animation_time > 0.0 {
         // A flick keeps sliding; a slow release stays where it is.
         let speed = ui.input(|i| i.pointer.velocity().x);
         if speed.abs() > 250.0 {
@@ -595,10 +656,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         };
         if cx.trade.is_some() {
             if item(ui, icon::ARROW_UP, "Buy at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
             }
             if item(ui, icon::ARROW_DOWN, "Sell at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
             }
             ui.separator();
         }
@@ -720,7 +781,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(eased(i).c)));
     match pane.kind {
         ChartType::Candles | ChartType::Hollow | ChartType::HeikinAshi | ChartType::Bars => {
-            for i in from..to {
+            // New history is drawn in from the left.
+            let drawn = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.7);
+            for i in from..from + ((to.saturating_sub(from)) as f32 * drawn).ceil() as usize {
                 let b = &eased(i);
                 let up = b.c >= b.o;
                 let [color, wick, border] = pal.candle[usize::from(!up)];
@@ -905,7 +968,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let left = last.t + tf - chrono::Utc::now().timestamp();
         if view.replay.is_none() && left > 0 && left <= tf {
             let (h, m, s) = (left / 3600, left / 60 % 60, left % 60);
-            text += &if h > 0 { format!("\n{h}:{m:02}:{s:02}") } else { format!("\n{m:02}:{s:02}") };
+            text += &if h >= 48 { format!("\n{}d {}h", h / 24, h % 24) } else if h > 0 { format!("\n{h}:{m:02}:{s:02}") } else { format!("\n{m:02}:{s:02}") };
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         list.push(Tag { y, text, fill: color, ink: pal.panel });
@@ -971,7 +1034,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     _ => {
                         let at = scale.value(y);
                         let money = (at - p.open) * if p.buy { 1.0 } else { -1.0 } * p.volume * t.per_unit;
-                        if t.per_unit > 0.0 { format!("{name} {}   {money:+.2}", price(at)) } else { format!("{name} {}", price(at)) }
+                        if t.per_unit > 0.0 { format!("{name} {}   {}{}", price(at), if money >= 0.005 { "+" } else { "" }, openview::core::money(money)) } else { format!("{name} {}", price(at)) }
                     }
                 };
                 let g = painter.layout_no_wrap(text, mono(11.0), pal.panel);
@@ -1067,6 +1130,26 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         a
     };
+    if let Some(g) = &view.grab {
+        let now = ui.input(|i| i.pointer.interact_pos());
+        if let (Some(now), Some(start), Some(d)) = (now, press, cx.drawings.get_mut(g.drawing)) {
+            match g.point {
+                Some(k) if k < d.at.len() => d.at[k] = snap(now),
+                _ => {
+                    let by = now - start;
+                    for (a, from) in d.at.iter_mut().zip(&g.from) {
+                        let p = pos2(x(index_of(bars, tf, from.t)), scale.y(from.p)) + by;
+                        *a = Anchor { t: time_of(bars, tf, index_at(p.x)), p: scale.value(p.y) };
+                    }
+                }
+            }
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if !resp.dragged() {
+            view.grab = None;
+        }
+    }
+    view.hits.clear();
     let mut shapes: Vec<(Drawing, bool)> = cx.drawings.iter().enumerate().map(|(i, d)| (d.clone(), *cx.selected == Some(i))).collect();
     if let Some(tool) = cx.tool {
         if let Some(p) = pointer {
@@ -1083,13 +1166,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     actions.push(Action::ToolDone);
                 }
             } else {
-                if resp.clicked() || resp.drag_stopped() {
-                    // A press-drag-release places both ends of a two-point tool.
-                    if resp.drag_stopped() && cx.pending.is_empty() {
-                        if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-                            cx.pending.push(snap(o));
-                        }
+                // A press-drag-release places both ends of a two-point tool. The press
+                // point is only known while the button is down.
+                if resp.drag_started() && cx.pending.is_empty() {
+                    if let Some(o) = press {
+                        cx.pending.push(snap(o));
                     }
+                }
+                if resp.clicked() || resp.drag_stopped() {
                     cx.pending.push(at);
                     if cx.pending.len() >= tool.points() {
                         let text = if tool == Tool::Text { "Text".to_string() } else { String::new() };
@@ -1126,10 +1210,18 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], st);
                 }
                 Prim::Level(a, b, k) => {
-                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], Stroke::new(width, extras::rgb(cx.smc.fib_colors[*k % 8])));
+                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], Stroke::new(width, extras::rgb(draw::FIB[*k].1)));
                 }
                 Prim::Fill(q) => {
                     clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), pal.accent.gamma_multiply(0.10), Stroke::NONE));
+                }
+                Prim::Band(q, k) => {
+                    clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), extras::rgb(draw::FIB[*k].1).gamma_multiply(0.14), Stroke::NONE));
+                }
+                Prim::Tag(a, t, k) => {
+                    let room = a.0 - main.left() > 90.0;
+                    let at = pos2(if room { a.0 } else { main.left() + 4.0 }, a.1);
+                    clip.text(at, if room { Align2::RIGHT_CENTER } else { Align2::LEFT_BOTTOM }, t, mono(10.5), extras::rgb(draw::FIB[*k].1));
                 }
                 Prim::Path(v) => {
                     clip.add(Shape::line(v.iter().map(|p| pos2(p.0, p.1)).collect(), st));
@@ -1146,6 +1238,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 clip.rect_filled(h, 1.0, pal.panel);
                 clip.rect_stroke(h, 1.0, Stroke::new(1.2, pal.accent), StrokeKind::Inside);
             }
+            if i < cx.drawings.len() && cx.tool.is_none() && view.grab.is_none() {
+                if let Some(p) = pts.first() {
+                    let at = Rect::from_center_size(pos2(p.0.clamp(main.left() + 20.0, main.right() - 20.0), (p.1 - 24.0).max(main.top() + 14.0)), vec2(26.0, 22.0));
+                    if ui.put(at, egui::Button::new(icon::TRASH).fill(pal.panel2)).on_hover_text("Delete this drawing (Del)").clicked() {
+                        actions.push(Action::DeleteDrawing);
+                    }
+                }
+            }
+        }
+        if i < cx.drawings.len() {
+            view.hits.push((pts, prims));
         }
     }
     if cx.tool.is_none() && resp.clicked() {
@@ -1197,38 +1300,51 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if let (Some(t), Some((bid, ask))) = (&cx.trade, cx.bid_ask) {
         if view.replay.is_none() && rect.width() > 320.0 {
             let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
-                let text = egui::RichText::new(format!("{label}  {}", price(value))).font(mono(12.0)).color(Color32::WHITE);
-                ui.put(at, egui::Button::new(text).fill(fill)).clicked()
+                let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let down = res.is_pointer_button_down_on();
+                let fill = if down { fill.lerp_to_gamma(Color32::BLACK, 0.35) } else if res.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
+                let body = if down { at.shrink(2.0) } else { at };
+                let p = ui.painter();
+                p.rect_filled(body, 6.0, fill);
+                p.text(body.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, label, bold(15.0), Color32::WHITE);
+                p.text(body.center() + vec2(0.0, 10.0), Align2::CENTER_CENTER, price(value), mono(13.0), Color32::WHITE);
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                res.clicked()
             };
-            let size = vec2(118.0, 26.0);
-            if button(ui, Rect::from_min_size(pos, size), "SELL", bid, pal.down) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false }));
+            let wide = ((plot_right - pos.x - 100.0) / 2.0).clamp(90.0, 150.0);
+            let size = vec2(wide, 48.0);
+            if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
             }
             let mut v = t.volume;
             let step = if t.step > 0.0 { t.step } else { 0.01 };
-            let at = Rect::from_min_size(pos + vec2(size.x + 4.0, 0.0), vec2(56.0, 26.0));
+            let at = Rect::from_min_size(pos + vec2(size.x + 6.0, 10.0), vec2(64.0, 28.0));
             if ui.put(at, egui::DragValue::new(&mut v).speed(step).range(step..=10_000.0).max_decimals(3)).on_hover_text("Volume in lots").changed() {
                 actions.push(Action::Volume(v));
             }
-            if button(ui, Rect::from_min_size(pos + vec2(size.x + 64.0, 0.0), size), "BUY", ask, pal.up) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true }));
+            if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
             }
-            pos.y += 32.0;
+            pos.y += 54.0;
         }
     }
 
-    let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool| -> (bool, bool) {
+    // Returns (eye, settings, remove); `on` is None for rows without an eye.
+    let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool, on: Option<bool>| -> (bool, bool, bool) {
+        let color = if on == Some(false) { pal.mute.gamma_multiply(0.6) } else { color };
         let g = painter.layout_no_wrap(text, mono(11.0), color);
-        let row = Rect::from_min_size(pos, vec2(g.size().x + 44.0, 17.0));
+        let row = Rect::from_min_size(pos, vec2(g.size().x + 62.0, 17.0));
         let over = ui.rect_contains_pointer(row);
         if over {
             painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
         }
         painter.galley(pos + vec2(2.0, 1.0), g.clone(), color);
-        let (mut e, mut r) = (false, false);
-        if over {
+        let (mut eye, mut e, mut r) = (false, false, false);
+        // A switched-off row keeps its eye in view so it can be turned back on.
+        if over || on == Some(false) {
             let mut bx = pos.x + g.size().x + 8.0;
-            for (glyph, show, out) in [(icon::GEAR_SIX, edit, &mut e), (icon::X, true, &mut r)] {
+            let eye_glyph = if on == Some(false) { icon::EYE_SLASH } else { icon::EYE };
+            for (glyph, show, out) in [(eye_glyph, on.is_some(), &mut eye), (icon::GEAR_SIX, edit, &mut e), (icon::X, true, &mut r)] {
                 if !show {
                     continue;
                 }
@@ -1239,14 +1355,26 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 bx += 18.0;
             }
         }
-        (e, r)
+        (eye, e, r)
     };
     if let Some(other) = &pane.compare {
-        let (_, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false);
+        let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None);
         if remove {
             actions.push(Action::RemoveCompare);
         }
         pos.y += 18.0;
+    }
+    for (ext, on, name) in [(false, smc.fib.on, "Fib Retracement (auto)"), (true, smc.fib_ext.on, "Fib Extension (auto)")] {
+        if on {
+            let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
+            if edit {
+                actions.push(Action::OpenStructure);
+            }
+            if remove {
+                actions.push(Action::HideFib(ext));
+            }
+            pos.y += 18.0;
+        }
     }
     let (mut ci, mut k) = (0, 0);
     for (i, (s, o)) in pane.studies.iter().zip(&view.studies).enumerate() {
@@ -1254,7 +1382,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
         let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
         let text = format!("{} {}   {}", name, params.join(" "), values.join("  "));
-        let at = if overlay {
+        let at = if overlay || s.hidden_on(pane.tf) {
             let at = pos;
             pos.y += 18.0;
             at
@@ -1267,7 +1395,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if overlay {
             ci += o.plots.len().max(1);
         }
-        let (edit, remove) = legend(ui, at, text, color, true);
+        let (eye, edit, remove) = legend(ui, at, text, color, true, Some(!s.off));
+        if eye {
+            actions.push(Action::ToggleStudy(i));
+        }
         if edit {
             actions.push(Action::EditStudy(i));
         }

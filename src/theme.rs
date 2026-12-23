@@ -64,6 +64,10 @@ const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
+/// Buy is blue and sell is red, whatever the candle colours are.
+pub const BUY: Color32 = rgb(0x2962FF);
+pub const SELL: Color32 = rgb(0xF23645);
+
 pub const DARK: Palette = Palette {
     bg: rgb(0x111418),
     panel: rgb(0x171B21),

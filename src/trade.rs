@@ -1,6 +1,7 @@
 //! Trading through MetaTrader 5: the order box, positions, history and the safety switches.
 
 use super::*;
+use crate::theme::{BUY, SELL};
 use std::collections::HashSet;
 use openview::mt5::{Account, Deal, Order, Position, Spec};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ pub(super) struct Prefs {
     risk: f64,
     /// Stops are typed as profit or loss in account money, not as prices.
     in_money: bool,
+    /// The largest volume the local agent may ask for in one order.
+    pub agent_max_lots: f64,
     /// In a bulk box, the amount is for each position and not for all together.
     per_position: bool,
 }
@@ -40,13 +43,13 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, per_position: false }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false }
     }
 }
 
 /// What a chart or a row asks for.
 pub(crate) enum Ask {
-    Open { symbol: String, buy: bool },
+    Open { symbol: String, buy: bool, volume: Option<f64> },
     Close(u64),
     Modify { ticket: u64, sl: f64, tp: f64 },
 }
@@ -162,7 +165,7 @@ fn stop_price(text: &str, in_money: bool, stop: bool, entry: f64, buy: bool, vol
     if t.is_empty() || !in_money {
         return level(t);
     }
-    let amount = level(t.trim_start_matches(['+', '-']).trim())?;
+    let amount = openview::core::parse_money(t.trim_start_matches(['+', '-']))?;
     let loss = if stop { !t.starts_with('+') } else { t.starts_with('-') };
     price_for(entry, buy, volume, per_unit, if loss { -amount } else { amount }, digits)
 }
@@ -170,9 +173,9 @@ fn stop_price(text: &str, in_money: bool, stop: bool, entry: f64, buy: bool, vol
 /// The other way round: how a stop's money is written in its box.
 fn money_text(gain: f64, stop: bool) -> String {
     match (stop, gain > 0.005, gain < -0.005) {
-        (true, true, _) => format!("+{gain:.2}"),
-        (false, _, true) => format!("{gain:.2}"),
-        _ => format!("{:.2}", gain.abs()),
+        (true, true, _) => format!("+{}", openview::core::money(gain)),
+        (false, _, true) => openview::core::money(gain),
+        _ => openview::core::money(gain.abs()),
     }
 }
 
@@ -196,6 +199,7 @@ struct Batch {
     total: usize,
     failed: usize,
     why: String,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -216,6 +220,8 @@ pub(super) struct Trading {
     ticked: HashSet<u64>,
     /// The order to send once a reverse's close has succeeded.
     after: HashMap<u64, Order>,
+    /// Requests not yet answered: when each left and which position it touches.
+    sent: HashMap<u64, (Instant, u64)>,
     pub values: HashMap<String, f64>,
     pub guards: bool,
     /// Loss limit and profit target as typed.
@@ -225,6 +231,15 @@ pub(super) struct Trading {
     days: u32,
 }
 
+/// A typed amount of money; empty means none.
+fn amount(text: &str) -> Option<f64> {
+    if text.trim().is_empty() {
+        return Some(0.0);
+    }
+    openview::core::parse_money(text)
+}
+
+/// A typed price; empty means none.
 fn level(text: &str) -> Option<f64> {
     let t = text.trim().replace(',', "");
     if t.is_empty() {
@@ -273,8 +288,16 @@ fn when(t: i64) -> String {
     chrono::DateTime::from_timestamp(t, 0).map(|t| t.format("%d %b %H:%M").to_string()).unwrap_or_default()
 }
 
+/// A result, always with its sign.
 fn money(v: f64) -> String {
-    format!("{v:+.2}")
+    let text = openview::core::money(v);
+    if v >= 0.005 { format!("+{text}") } else { text }
+}
+
+fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new().fill(color.gamma_multiply(0.16)).corner_radius(4).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
+        ui.label(RichText::new(text).font(bold(10.5)).color(color));
+    });
 }
 
 impl Trading {
@@ -282,6 +305,7 @@ impl Trading {
     /// and the order that waited for it.
     pub fn answered(&mut self, id: u64, ok: bool, why: &str) -> (Option<String>, Option<Order>) {
         let next = self.after.remove(&id).filter(|_| ok);
+        let took = self.sent.remove(&id).map_or(0, |s| s.0.elapsed().as_millis());
         if let Some(b) = self.batch.as_mut().filter(|b| b.left.contains(&id)) {
             b.left.remove(&id);
             if !ok {
@@ -291,12 +315,12 @@ impl Trading {
             if !b.left.is_empty() || next.is_some() {
                 return (None, next);
             }
-            let done = format!("{} of {} done", b.total - b.failed, b.total);
+            let done = format!("{} of {} done in {} ms", b.total - b.failed, b.total, b.since.elapsed().as_millis());
             let text = if b.failed == 0 { done } else { openview::errors::ORDER.report(&format!("{done}; {}", b.why)) };
             self.batch = None;
             return (Some(text), next);
         }
-        (Some(if ok { "Order done".to_string() } else { openview::errors::ORDER.report(why) }), next)
+        (Some(if ok { format!("Order done in {took} ms") } else { openview::errors::ORDER.report(why) }), next)
     }
 
     pub fn has_ticket(&self) -> bool {
@@ -371,6 +395,17 @@ impl App {
         self.toast = Some((text, Instant::now()));
     }
 
+    /// Send one request and remember it until it is answered.
+    fn post(&mut self, order: Order) -> Option<u64> {
+        let ticket = match &order {
+            Order::Close { ticket, .. } | Order::Modify { ticket, .. } => *ticket,
+            Order::Market { .. } => 0,
+        };
+        let id = self.feeds.order(order)?;
+        self.trade.sent.insert(id, (Instant::now(), ticket));
+        Some(id)
+    }
+
     pub(super) fn traded(&mut self, id: u64, ok: bool, why: &str) {
         let (text, next) = self.trade.answered(id, ok, why);
         if let Some(text) = text {
@@ -383,7 +418,7 @@ impl App {
                 self.say(openview::errors::ORDER.report("closed, but not reopened: the daily loss limit is reached"));
                 return;
             }
-            if let Some(id) = self.feeds.order(order) {
+            if let Some(id) = self.post(order) {
                 if let Some(b) = &mut self.trade.batch {
                     b.left.insert(id);
                 }
@@ -434,9 +469,9 @@ impl App {
     }
 
     fn close_many(&mut self, tickets: &[u64]) {
-        let ids: HashSet<u64> = tickets.iter().filter_map(|&ticket| self.feeds.order(Order::Close { ticket, volume: 0.0 })).collect();
+        let ids: HashSet<u64> = tickets.iter().filter_map(|&ticket| self.post(Order::Close { ticket, volume: 0.0 })).collect();
         if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new() });
+            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new(), since: Instant::now() });
         }
     }
 
@@ -449,7 +484,7 @@ impl App {
         // The terminal may have dropped since the box was opened.
         let text = match self.trade.blocked() {
             Some(why) => openview::errors::ORDER.report(why),
-            None => match self.feeds.order(order) {
+            None => match self.post(order) {
                 Some(_) => "Order sent to MetaTrader".to_string(),
                 None => openview::errors::ORDER.report("MetaTrader 5 is not available here"),
             },
@@ -472,8 +507,8 @@ impl App {
             return Err(text);
         }
         let (order, title, volume, sl, tp) = match ask {
-            Ask::Open { symbol, buy } => {
-                let v = self.trade.volume_for(&symbol);
+            Ask::Open { symbol, buy, volume } => {
+                let v = volume.unwrap_or_else(|| self.trade.volume_for(&symbol));
                 let title = format!("{} {symbol} at market", if buy { "Buy" } else { "Sell" });
                 (Order::Market { symbol, buy, volume: v, sl: 0.0, tp: 0.0 }, title, v, 0.0, 0.0)
             }
@@ -670,10 +705,10 @@ impl App {
             self.say(openview::errors::ORDER.report(why));
             return;
         }
-        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.feeds.order(Order::Modify { ticket, sl, tp })).collect();
+        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp })).collect();
         self.say(format!("{} request(s) sent to MetaTrader", ids.len()));
         if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new() });
+            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new(), since: Instant::now() });
         }
     }
 
@@ -701,7 +736,7 @@ impl App {
                 }
                 _ => Order::Close { ticket: p.ticket, volume: 0.0 },
             };
-            if let Some(id) = self.feeds.order(order) {
+            if let Some(id) = self.post(order) {
                 ids.insert(id);
                 if kind == Bulk::Reverse {
                     self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0 });
@@ -713,7 +748,7 @@ impl App {
         // A reverse counts its close and its new order.
         let total = if kind == Bulk::Reverse { ids.len() * 2 } else { ids.len() };
         if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total, left: ids, failed: 0, why: String::new() });
+            self.trade.batch = Some(Batch { total, left: ids, failed: 0, why: String::new(), since: Instant::now() });
         }
     }
 
@@ -743,9 +778,9 @@ impl App {
                     help(ui, explain);
                 });
             }
-            let now = |v: f64| if on && v > 0.0 { format!("{v:.2}") } else { "off".into() };
+            let now = |v: f64| if on && v > 0.0 { openview::core::money(v) } else { "off".into() };
             ui.label(RichText::new(format!("Now: loss limit {}, profit target {}{}", now(loss), now(target), if locked { ". Locked for today." } else { "" })).size(11.5));
-            let ok = level(&typed[0]).is_some() && level(&typed[1]).is_some() && account.login != 0 && !locked;
+            let ok = amount(&typed[0]).is_some() && amount(&typed[1]).is_some() && account.login != 0 && !locked;
             ui.horizontal(|ui| {
                 set = ui.add_enabled(ok, egui::Button::new(RichText::new("Turn on").color(pal.on)).fill(pal.accent)).clicked();
                 off = ui.add_enabled(!locked && on, egui::Button::new("Turn off")).clicked();
@@ -753,8 +788,8 @@ impl App {
         });
         if set {
             self.trade.prefs.rules_login = account.login;
-            self.trade.prefs.loss_limit = level(&self.trade.typed[0]).unwrap_or(0.0);
-            self.trade.prefs.profit_target = level(&self.trade.typed[1]).unwrap_or(0.0);
+            self.trade.prefs.loss_limit = amount(&self.trade.typed[0]).unwrap_or(0.0);
+            self.trade.prefs.profit_target = amount(&self.trade.typed[1]).unwrap_or(0.0);
         }
         if off {
             self.trade.prefs.loss_limit = 0.0;
@@ -1023,7 +1058,7 @@ impl App {
             let label = if self.trade.locked() { "Locked today" } else if armed { "Auto close on" } else { "Auto close" };
             if ui.add_enabled(self.trade.account.is_some(), egui::Button::new(format!("{}  {label}", icon::SHIELD_CHECK)).selected(armed)).on_hover_text("Daily loss limit and profit target").clicked() {
                 self.trade.guards = true;
-                let text = |v: f64| if v > 0.0 && self.trade.rules_on() { v.to_string() } else { String::new() };
+                let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
                 self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
             }
             let ticked = self.trade.ticked.len();
@@ -1064,10 +1099,13 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new("Profit").size(11.0).color(pal.mute));
             ui.label(RichText::new(format!("{} {}", money(a.profit), a.currency)).font(mono(17.0)).color(if a.profit >= 0.0 { pal.up } else { pal.down }));
-            small(ui, "Equity", format!("{:.2}", a.equity));
+            small(ui, "Equity", openview::core::money(a.equity));
             if ui.available_width() > 420.0 {
-                small(ui, "Balance", format!("{:.2}", a.balance));
-                small(ui, "Free", format!("{:.2}", a.free));
+                small(ui, "Balance", openview::core::money(a.balance));
+                small(ui, "Free", openview::core::money(a.free));
+                if a.ping > 0.0 {
+                    small(ui, "Ping", format!("{:.0} ms", a.ping));
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut on = self.trade.one_click();
@@ -1102,35 +1140,54 @@ impl App {
         let mut splitting = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.trade.history {
-                let cols = [1.4, 1.2, 1.2, 1.0, 0.8, 1.0, 1.0];
+                let cols = [1.3, 1.1, 1.1, 0.7, 0.8, 0.7, 1.0, 1.0, 1.1];
                 let w = widths(ui.available_width(), &cols);
                 line(ui, &w, |ui, k| {
-                    head(ui, pal, ["Time", "Symbol", "Ticket", "Type", "Volume", "Price", "Profit"][k]);
+                    head(ui, pal, ["TIME", "SYMBOL", "TICKET", "SIDE", "DEAL", "VOLUME", "PRICE", "RESULT", "PROFIT"][k]);
                 });
-                let mut sum = 0.0;
+                ui.separator();
+                let (mut sum, mut wins, mut losses, mut lots) = (0.0, 0, 0, 0.0);
                 for d in self.trade.deals.iter().rev() {
                     let total = d.profit + d.commission + d.swap;
                     sum += total;
+                    lots += d.volume;
+                    if !d.entry {
+                        wins += u32::from(total > 0.0);
+                        losses += u32::from(total < 0.0);
+                    }
                     line(ui, &w, |ui, k| {
-                        let text = match k {
-                            0 => when(d.time),
-                            1 => d.symbol.clone(),
-                            2 => d.ticket.to_string(),
-                            3 => format!("{} {}", if d.buy { "buy" } else { "sell" }, if d.entry { "in" } else { "out" }),
-                            4 => d.volume.to_string(),
-                            5 => price(d.price),
-                            _ => money(total),
-                        };
-                        let color = match k {
-                            6 if total < 0.0 => pal.down,
-                            6 => pal.up,
-                            _ => pal.ink,
-                        };
-                        ui.label(RichText::new(text).font(mono(11.5)).color(color));
+                        let number = |ui: &mut egui::Ui, text: String| _ = ui.label(RichText::new(text).font(mono(11.5)));
+                        match k {
+                            0 => number(ui, when(d.time)),
+                            1 => _ = ui.label(RichText::new(&d.symbol).font(bold(12.0))),
+                            2 => _ = ui.label(RichText::new(d.ticket.to_string()).font(mono(11.0)).color(pal.mute)),
+                            3 => badge(ui, if d.buy { "BUY" } else { "SELL" }, if d.buy { BUY } else { SELL }),
+                            4 => badge(ui, if d.entry { "OPENED" } else { "CLOSED" }, if d.entry { pal.mute } else { pal.ink }),
+                            5 => number(ui, d.volume.to_string()),
+                            6 => number(ui, price(d.price)),
+                            7 => {
+                                if !d.entry && total != 0.0 {
+                                    badge(ui, if total > 0.0 { "WIN" } else { "LOSS" }, if total > 0.0 { pal.up } else { pal.down });
+                                }
+                            }
+                            _ => {
+                                let color = if total.abs() < 0.005 { pal.mute } else if total < 0.0 { pal.down } else { pal.up };
+                                ui.label(RichText::new(money(total)).font(mono(12.0)).color(color));
+                            }
+                        }
                     });
                 }
                 ui.separator();
-                ui.label(RichText::new(format!("Total {}", money(sum))).font(bold(12.5)).color(if sum < 0.0 { pal.down } else { pal.up }));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} deals · {:.2} lots · {wins} won · {losses} lost", self.trade.deals.len(), lots)).color(pal.mute).size(12.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let color = if sum < 0.0 { pal.down } else { pal.up };
+                        ui.label(RichText::new(money(sum)).font(bold(15.0)).color(color));
+                        ui.label(RichText::new("Total for this period").color(pal.mute).size(12.0));
+                    });
+                });
+                // Room so the last line is never half hidden under the window edge.
+                ui.add_space(8.0);
             } else if self.trade.positions.is_empty() {
                 ui.label(RichText::new("No open positions. Pick a MetaTrader symbol and press Buy or Sell on the chart.").color(pal.mute));
             } else {
@@ -1145,8 +1202,12 @@ impl App {
                     let total = p.profit + p.swap;
                     let per_unit = self.trade.values.get(&p.symbol).copied().unwrap_or(0.0);
                     let spec = self.trade.specs.get(&p.symbol).cloned().unwrap_or_default();
+                    let waiting = self.trade.sent.values().any(|s| s.1 == p.ticket);
                     line(ui, &w, |ui, k| {
                         let number = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).font(mono(11.5)));
+                        if waiting {
+                            ui.disable();
+                        }
                         match k {
                             0 => {
                                 let mut on = self.trade.ticked.contains(&p.ticket);
@@ -1165,7 +1226,7 @@ impl App {
                             }
                             2 => _ = number(ui, p.ticket.to_string()),
                             3 => _ = number(ui, when(p.time)),
-                            4 => _ = ui.label(RichText::new(if p.buy { "buy" } else { "sell" }).color(if p.buy { pal.up } else { pal.down })),
+                            4 => badge(ui, if p.buy { "BUY" } else { "SELL" }, if p.buy { BUY } else { SELL }),
                             5 => _ = number(ui, p.volume.to_string()),
                             6 => _ = number(ui, price(p.open)),
                             7 | 8 => {
@@ -1176,25 +1237,27 @@ impl App {
                                 }
                             }
                             9 => _ = number(ui, price(p.now)),
+                            10 if waiting => badge(ui, "SENDING", pal.accent),
                             10 => _ = ui.label(RichText::new(money(total)).font(mono(12.5)).color(if total >= 0.0 { pal.up } else { pal.down })),
-                            _ => {
-                                if ui.small_button(icon::PENCIL_SIMPLE).on_hover_text("Stop loss and take profit").clicked() {
-                                    ask = Some(Ask::Modify { ticket: p.ticket, sl: p.sl, tp: p.tp });
-                                }
-                                if ui.add_enabled(half(p.volume, &spec).is_some(), egui::Button::new(icon::DIVIDE).small()).on_hover_text("Close half").clicked() {
-                                    one = Some((Bulk::Half, p.ticket));
-                                }
-                                if ui.small_button(icon::ARROWS_LEFT_RIGHT).on_hover_text("Reverse").clicked() {
-                                    one = Some((Bulk::Reverse, p.ticket));
+                            // Laid out from the right edge, so the last button sits flush against it.
+                            _ => _ = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button(icon::X).on_hover_text("Close position").clicked() {
+                                    ask = Some(Ask::Close(p.ticket));
                                 }
                                 let armed = self.trade.prefs.splits.contains_key(&p.ticket);
                                 if ui.add(egui::Button::new(icon::STAIRS).small().selected(armed)).on_hover_text("Split take profit").clicked() {
                                     splitting = Some(p.ticket);
                                 }
-                                if ui.small_button(icon::X).on_hover_text("Close position").clicked() {
-                                    ask = Some(Ask::Close(p.ticket));
+                                if ui.small_button(icon::ARROWS_LEFT_RIGHT).on_hover_text("Reverse").clicked() {
+                                    one = Some((Bulk::Reverse, p.ticket));
                                 }
-                            }
+                                if ui.add_enabled(half(p.volume, &spec).is_some(), egui::Button::new(icon::DIVIDE).small()).on_hover_text("Close half").clicked() {
+                                    one = Some((Bulk::Half, p.ticket));
+                                }
+                                if ui.small_button(icon::PENCIL_SIMPLE).on_hover_text("Stop loss and take profit").clicked() {
+                                    ask = Some(Ask::Modify { ticket: p.ticket, sl: p.sl, tp: p.tp });
+                                }
+                            }),
                         }
                     });
                 }

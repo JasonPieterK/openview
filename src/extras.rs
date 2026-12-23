@@ -94,7 +94,12 @@ pub fn fib(a: &Area, from_x: f32, mark: f64, price_at: impl Fn(f64) -> f64, rati
         }
         p.hline(x..=right, at, Stroke::new(1.2, color));
         if labels {
-            p.text(pos2(right - 4.0, at - 6.0), Align2::RIGHT_CENTER, format!("{ratio} ({})", price(v)), mono(10.0), color);
+            let text = format!("{ratio}({})", price(v));
+            if x - a.main.left() > 100.0 {
+                p.text(pos2(x - 4.0, at), Align2::RIGHT_CENTER, text, mono(10.5), color);
+            } else {
+                p.text(pos2(right - 4.0, at - 6.0), Align2::RIGHT_CENTER, text, mono(10.5), color);
+            }
         }
         prev = Some(at);
     }

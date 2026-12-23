@@ -42,6 +42,8 @@ pub struct App {
     agent_open: bool,
     account: Option<account::Account>,
     account_open: bool,
+    /// Charts the source has nothing for.
+    nodata: HashMap<openview::feed::Key, String>,
     /// Account reset was pressed once.
     wipe_armed: bool,
     /// Email and password as typed.
@@ -142,6 +144,32 @@ fn src_name(s: Source) -> &'static str {
     }
 }
 
+fn tool_glyph(t: Tool) -> &'static str {
+    match t {
+        Tool::Trend => icon::LINE_SEGMENT,
+        Tool::Ray => icon::ARROW_UP_RIGHT,
+        Tool::Extended => icon::ARROWS_OUT_SIMPLE,
+        Tool::Arrow => icon::ARROW_FAT_UP,
+        Tool::HLine => icon::MINUS,
+        Tool::HRay => icon::ARROW_LINE_RIGHT,
+        Tool::VLine => icon::LINE_VERTICAL,
+        Tool::Cross => icon::PLUS,
+        Tool::Channel => icon::EQUALS,
+        Tool::Pitchfork => icon::GIT_FORK,
+        Tool::FibRetracement => icon::ROWS,
+        Tool::FibExtension => icon::STAIRS,
+        Tool::FibFan => icon::ANGLE,
+        Tool::FibTimeZones => icon::COLUMNS,
+        Tool::Rect => icon::RECTANGLE,
+        Tool::Ellipse => icon::CIRCLE,
+        Tool::Triangle => icon::TRIANGLE,
+        Tool::Brush => icon::PAINT_BRUSH,
+        Tool::Text => icon::TEXT_T,
+        Tool::PriceLabel => icon::TAG,
+        Tool::Measure => icon::RULER,
+    }
+}
+
 /// Square icon button with a tooltip; lit when `on`.
 fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
     let text = RichText::new(glyph).size(18.0).color(if on { pal.on } else { pal.mute });
@@ -193,7 +221,7 @@ impl App {
         let light = if state.dark { 0.0 } else { 1.0 };
         theme::apply(&cc.egui_ctx, light, state.motion, &state.look);
         let ctx = cc.egui_ctx.clone();
-        let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(100)));
+        let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(8)));
         let saved = serde_json::to_string(&state).unwrap_or_default();
         App {
             views: (0..4).map(|_| View::default()).collect(),
@@ -219,6 +247,7 @@ impl App {
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
+            nodata: HashMap::new(),
             wipe_armed: false,
             login: Default::default(),
             log: Vec::new(),
@@ -280,6 +309,9 @@ impl App {
     fn pump(&mut self, ctx: &egui::Context) {
         while let Ok(e) = self.feeds.events.try_recv() {
             match e {
+                Event::NoData(key, why) => {
+                    self.nodata.insert(key, why);
+                }
                 Event::History(key, bars) => {
                     self.bars.insert(key.clone(), bars);
                     self.touch(&key);
@@ -578,23 +610,37 @@ impl App {
                     (icon::TEXT_T, "Labels", &[Tool::Text, Tool::PriceLabel]),
                     (icon::RULER, "Measure", &[Tool::Measure]),
                 ];
-                for (glyph, title, tools) in groups {
+                for (g, (glyph, title, tools)) in groups.into_iter().enumerate() {
+                    // The group's button is the tool last used from it: one press picks it.
+                    let slot = egui::Id::unique(("tool-group", g));
+                    let last: Tool = ui.ctx().data(|d| d.get_temp(slot)).unwrap_or(tools[0]);
                     let on = self.tool.is_some_and(|t| tools.contains(&t));
-                    let text = RichText::new(glyph).size(18.0).color(if on { pal.on } else { pal.mute });
-                    let mut b = egui::Button::new(text).min_size(vec2(30.0, 28.0));
+                    let shown = if on { self.tool.unwrap_or(last) } else { last };
+                    let face = if tools.len() == 1 { glyph } else { tool_glyph(shown) };
+                    let text = RichText::new(face).size(18.0).color(if on { pal.on } else { pal.mute });
+                    let mut b = egui::Button::new(text).min_size(vec2(32.0, 28.0));
                     if on {
                         b = b.fill(pal.accent);
                     }
-                    let res = ui.add(b).on_hover_text(title);
-                    egui::Popup::menu(&res).align(egui::RectAlign::RIGHT_START).show(|ui| {
-                        for &t in tools {
-                            if ui.selectable_label(self.tool == Some(t), t.name()).clicked() {
-                                self.tool = Some(t);
-                                self.pending.clear();
-                                self.selected = None;
+                    let res = ui.add(b).on_hover_text(format!("{title}: {}", shown.name()));
+                    let mut picked = res.clicked().then_some(shown);
+                    if tools.len() > 1 {
+                        let more = egui::Button::new(RichText::new(icon::CARET_RIGHT).size(9.0).color(pal.mute)).min_size(vec2(32.0, 10.0)).small();
+                        let more = ui.add(more).on_hover_text(format!("All {}", title.to_lowercase()));
+                        egui::Popup::menu(&more).align(egui::RectAlign::RIGHT_START).show(|ui| {
+                            for &t in tools {
+                                if ui.selectable_label(self.tool == Some(t), format!("{}   {}", tool_glyph(t), t.name())).clicked() {
+                                    picked = Some(t);
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
+                    if let Some(t) = picked {
+                        ui.ctx().data_mut(|d| d.insert_temp(slot, t));
+                        self.tool = Some(t);
+                        self.pending.clear();
+                        self.selected = None;
+                    }
                 }
                 ui.separator();
                 if tool_button(ui, pal, icon::MAGNET, "Snap to candle prices", self.magnet) {
@@ -633,6 +679,7 @@ impl App {
         });
         let mut pick = None;
         let mut remove = None;
+        let mut moved: Option<(Symbol, usize)> = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let shown: Vec<bool> = self.state.watch.iter().map(|s| self.available(s)).collect();
@@ -645,7 +692,18 @@ impl App {
                 if closing >= 1.0 {
                     remove = Some(i);
                 }
-                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click());
+                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click_and_drag());
+                if res.drag_started() {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
+                }
+                let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
+                if let Some(held) = &held {
+                    // The row under the pointer is where the held one goes.
+                    if held != s && ui.rect_contains_pointer(rect) {
+                        moved = Some((held.clone(), i));
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
                 let mut p = ui.painter_at(rect);
                 p.multiply_opacity(1.0 - closing);
                 if *s == current {
@@ -671,6 +729,11 @@ impl App {
                         p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "no data", theme::ui_font(11.0), pal.mute);
                     }
                 }
+                if held.as_ref() == Some(s) {
+                    p.rect_stroke(rect, 4.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                } else if res.hovered() {
+                    p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
+                }
                 if res.clicked() {
                     pick = Some(s.clone());
                 }
@@ -683,6 +746,15 @@ impl App {
         });
         if let Some(s) = pick {
             self.set_symbol(s);
+        }
+        if let Some((held, to)) = moved {
+            if let Some(from) = self.state.watch.iter().position(|s| *s == held) {
+                let row = self.state.watch.remove(from);
+                self.state.watch.insert(to.min(self.state.watch.len()), row);
+            }
+        }
+        if ui.input(|i| !i.pointer.any_down()) {
+            ui.ctx().data_mut(|d| d.remove::<Symbol>(egui::Id::unique("watch-drag")));
         }
         if let Some(i) = remove {
             self.state.watch.remove(i);
@@ -716,8 +788,9 @@ impl App {
                 if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(11.5)).on_hover_text("Positions and history").clicked() {
                     self.trade.prefs.panel = !self.trade.prefs.panel;
                 }
-                let label = if self.state.agent_control { "Agent on" } else { "Agent" };
-                let color = if self.state.agent_control { pal.accent } else { pal.mute };
+                let trading = self.state.agent_control && self.trade.prefs.agent_trade;
+                let label = if trading { "Agent can trade" } else if self.state.agent_control { "Agent on" } else { "Agent" };
+                let color = if trading { theme::SELL } else if self.state.agent_control { pal.accent } else { pal.mute };
                 if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(11.5).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
                     self.agent_open = !self.agent_open;
                 }
@@ -1368,6 +1441,7 @@ impl App {
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
+                nodata: self.nodata.get(&key).map(String::as_str),
                 trade: (key.0.src == Source::Mt5 && self.trade.account.is_some()).then(|| chart::Trade {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
@@ -1408,6 +1482,7 @@ impl App {
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
+            let mut delete = false;
             for a in actions {
                 match a {
                     Action::Focus => {
@@ -1428,6 +1503,21 @@ impl App {
                     }
                     Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
+                    Action::ToggleStudy(k) => {
+                        if let Some(s) = pane.studies.get_mut(k) {
+                            s.off = !s.off;
+                            self.views[i].dirty = true;
+                        }
+                    }
+                    Action::HideFib(ext) => {
+                        if ext {
+                            self.state.smc.fib_ext.on = false;
+                        } else {
+                            self.state.smc.fib.on = false;
+                        }
+                    }
+                    Action::OpenStructure => self.smc_open = true,
+                    Action::DeleteDrawing => delete = true,
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -1443,6 +1533,10 @@ impl App {
                 }
             }
             self.state.layout.panes[i] = pane;
+            if delete {
+                self.active = i;
+                self.delete_selected();
+            }
         }
         self.ghosts.keep_cells(count);
         self.ghosts.paint_cells(ui.painter());
