@@ -56,6 +56,9 @@ pub struct App {
     toast_text: String,
     picking_last: &'static str,
     editing_last: usize,
+    ghosts: motion::Ghosts,
+    /// A watchlist row that is closing before it is removed.
+    leaving: Option<(Symbol, Instant)>,
 }
 
 fn src_id(s: Source) -> u8 {
@@ -140,6 +143,8 @@ impl App {
             toast_text: String::new(),
             picking_last: "",
             editing_last: 0,
+            ghosts: Default::default(),
+            leaving: None,
         }
     }
 
@@ -429,8 +434,13 @@ impl App {
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, s) in self.state.watch.iter().enumerate() {
-                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
-                let p = ui.painter();
+                let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::TIME));
+                if closing >= 1.0 {
+                    remove = Some(i);
+                }
+                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click());
+                let mut p = ui.painter_at(rect);
+                p.multiply_opacity(1.0 - closing);
                 if *s == current {
                     p.rect_filled(rect, 4.0, pal.panel2);
                 } else if res.hovered() {
@@ -458,7 +468,7 @@ impl App {
                 }
                 res.context_menu(|ui| {
                     if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
-                        remove = Some(i);
+                        self.leaving = Some((s.clone(), Instant::now()));
                     }
                 });
             }
@@ -468,6 +478,7 @@ impl App {
         }
         if let Some(i) = remove {
             self.state.watch.remove(i);
+            self.leaving = None;
         }
     }
 
@@ -481,7 +492,10 @@ impl App {
                     .on_hover_text(text);
                 ui.add_space(8.0);
             }
-            if self.views[self.active].replay.is_some() {
+            let replaying = self.views[self.active].replay.is_some();
+            let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), replaying);
+            if t > 0.0 {
+                ui.set_opacity(t);
                 ui.separator();
                 let v = &mut self.views[self.active];
                 if ui.button(if v.playing { icon::PAUSE } else { icon::PLAY }).clicked() {
@@ -500,6 +514,7 @@ impl App {
                     v.playing = false;
                     v.dirty = true;
                 }
+                ui.set_opacity(1.0);
             }
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -806,7 +821,21 @@ impl App {
                 index: i,
                 signals: &self.state.signals,
             };
+            // Anything that changes what the cell shows (not the live data) crossfades.
+            let print = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                let studies: Vec<_> = pane.studies.iter().map(|s| (&s.id, s.params.iter().map(|p| p.to_bits()).collect::<Vec<_>>())).collect();
+                (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
+                (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on).hash(&mut h);
+                h.finish()
+            };
+            let layer = ui.layer_id();
+            let painted = |ui: &egui::Ui| ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
+            let start = painted(ui);
             let actions = chart::show(ui, rect, &mut pane, &mut self.views[i], cx);
+            let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
+            self.ghosts.cell(i, print, shapes);
             let view = &mut self.views[i];
             if let (true, Some(s)) = (self.state.signals.on, view.signals.signals.last()) {
                 let new = view.announced.is_some_and(|t| s.t > t);
@@ -846,10 +875,12 @@ impl App {
             }
             self.state.layout.panes[i] = pane;
         }
+        self.ghosts.keep_cells(count);
+        self.ghosts.paint_cells(ui.painter());
         // Text of the selected label drawing.
         let key = drawing_key(&self.state.layout.panes[self.active].symbol);
         if let Some(d) = self.selected.and_then(|i| self.state.drawings.get_mut(&key)?.get_mut(i)).filter(|d| d.tool == Tool::Text) {
-            egui::Area::new(egui::Id::unique("label-text")).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
+            egui::Area::new(egui::Id::unique("label-text")).order(egui::Order::Foreground).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.add(egui::TextEdit::singleline(&mut d.text).desired_width(220.0).hint_text("Label text"));
                 });
@@ -932,6 +963,7 @@ impl eframe::App for App {
                 });
             });
         }
+        self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
