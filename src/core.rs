@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// One candle. `t` is the open time in Unix seconds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
     pub t: i64,
     pub o: f64,
