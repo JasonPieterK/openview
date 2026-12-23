@@ -12,59 +12,63 @@ impl App {
         let i = self.active;
         ui.horizontal(|ui| {
             let name = self.state.layout.panes[i].symbol.name.clone();
-            if ui.add(egui::Button::new(RichText::new(name).font(bold(15.0))).fill(pal.panel2).min_size(vec2(0.0, 40.0))).clicked() {
+            if self.home {
+                ui.label(RichText::new(format!("{}  Home", icon::HOUSE)).font(bold(16.0)));
+            } else if ui.add(egui::Button::new(RichText::new(name).font(bold(15.0))).fill(pal.panel2).min_size(vec2(0.0, 40.0))).clicked() {
                 self.picking = Some(Picking::Main);
                 self.query.clear();
             }
             let tf = self.state.layout.panes[i].tf;
-            egui::ComboBox::from_id_salt("tf-phone").width(48.0).selected_text(TIMEFRAMES[tf].0).show_ui(ui, |ui| {
-                for (k, t) in TIMEFRAMES.iter().enumerate() {
-                    if ui.selectable_label(tf == k, t.0).clicked() {
-                        self.state.layout.panes[i].tf = k;
-                        self.views[i].reset();
+            if !self.home {
+                egui::ComboBox::from_id_salt("tf-phone").width(48.0).selected_text(TIMEFRAMES[tf].0).show_ui(ui, |ui| {
+                    for (k, t) in TIMEFRAMES.iter().enumerate() {
+                        if ui.selectable_label(tf == k, format!("{}  {}", icon::CLOCK, t.0)).clicked() {
+                            self.state.layout.panes[i].tf = k;
+                            self.views[i].reset();
+                        }
                     }
-                }
-            });
+                });
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let big = |glyph: &str| egui::Button::new(RichText::new(glyph).size(20.0)).min_size(vec2(40.0, 40.0));
                 ui.menu_button(RichText::new(icon::LIST).size(20.0), |ui| {
                     ui.set_min_width(220.0);
                     let item = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(210.0, 40.0))).clicked();
-                    if item(ui, "Home dashboard") {
-                        self.home = true;
+                    if item(ui, &format!("{}  {}", icon::HOUSE, if self.home { "Back to chart" } else { "Home dashboard" })) {
+                        self.home = !self.home;
                         ui.close();
                     }
-                    if item(ui, "Settings") {
+                    if item(ui, &format!("{}  {}", icon::GEAR_SIX, "Settings")) {
                         self.settings = Some(0);
                         ui.close();
                     }
-                    if item(ui, "Apply my daily setup") {
+                    if item(ui, &format!("{}  {}", icon::MAGIC_WAND, "Apply my daily setup")) {
                         self.state.apply_setup(i);
                         self.views[i].dirty = true;
                         ui.close();
                     }
-                    if item(ui, "Structure and zones") {
+                    if item(ui, &format!("{}  {}", icon::STACK, "Structure and zones")) {
                         self.smc_open = true;
                         ui.close();
                     }
-                    if item(ui, "Buy and sell signals") {
+                    if item(ui, &format!("{}  {}", icon::SIGNPOST, "Buy and sell signals")) {
                         self.signals_open = true;
                         ui.close();
                     }
-                    if item(ui, "Colours") {
+                    if item(ui, &format!("{}  {}", icon::PALETTE, "Colours")) {
                         self.colours_open = true;
                         ui.close();
                     }
-                    if item(ui, if self.state.dark { "Light mode" } else { "Dark mode" }) {
+                    if item(ui, &if self.state.dark { format!("{}  Light mode", icon::SUN) } else { format!("{}  Dark mode", icon::MOON) }) {
                         self.state.dark = !self.state.dark;
                         ui.close();
                     }
-                    if item(ui, "Account") {
+                    if item(ui, &format!("{}  {}", icon::USER_CIRCLE, "Account")) {
                         self.account_open = true;
                         ui.close();
                     }
                 });
-                if ui.add(big(icon::FUNCTION)).on_hover_text("Indicators").clicked() {
+                if !self.home && ui.add(big(icon::FUNCTION)).on_hover_text("Indicators").clicked() {
                     self.indicators_open = true;
                 }
             });

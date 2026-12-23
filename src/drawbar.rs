@@ -67,11 +67,11 @@ impl App {
         let level = d.at.last().map(|a| a.p);
         strip(ctx, "selected-drawing", pos2(chart.center().x, chart.top() + 30.0), chart, pal, |ui| {
             ui.menu_button(RichText::new(icon::SQUARES_FOUR).size(18.0), |ui| {
-                if ui.button("Save as template").clicked() && templates.len() < 20 {
+                if ui.button(format!("{}  Save as template", icon::FLOPPY_DISK)).clicked() && templates.len() < 20 {
                     let name = format!("{} {}", d.tool.name(), templates.len() + 1);
                     templates.push((name, d.look));
                 }
-                if ui.button("Reset to default").clicked() {
+                if ui.button(format!("{}  Reset to default", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                     d.look = Look::default();
                 }
                 if !templates.is_empty() {
@@ -96,11 +96,11 @@ impl App {
             swatch(ui, icon::TEXT_T, "Text colour and opacity", &mut d.look.text, pal.ink);
             ui.menu_button(format!("{}  {}px", icon::MINUS, d.look.width), |ui| {
                 for w in [1.0, 1.5, 2.0, 3.0, 4.0] {
-                    ui.selectable_value(&mut d.look.width, w, format!("{w} px"));
+                    ui.selectable_value(&mut d.look.width, w, format!("{}  {w} px", icon::LINE_SEGMENT));
                 }
             }).response.on_hover_text("Line width");
             ui.menu_button(["Solid", "Dashed", "Dotted"][usize::from(d.look.dash.min(2))], |ui| {
-                for (k, name) in ["Solid", "Dashed", "Dotted"].into_iter().enumerate() {
+                for (k, name) in [format!("{}  Solid", icon::MINUS), format!("{}  Dashed", icon::DOTS_THREE), format!("{}  Dotted", icon::DOTS_NINE)].into_iter().enumerate() {
                     ui.selectable_value(&mut d.look.dash, k as u8, name);
                 }
             }).response.on_hover_text("Line style");
@@ -126,8 +126,8 @@ impl App {
             }
             delete = ui.button(RichText::new(icon::TRASH).size(18.0)).on_hover_text("Delete (Del)").clicked();
             ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
-                clone = ui.button("Clone").clicked();
-                front = ui.button("Bring to front").clicked();
+                clone = ui.button(format!("{}  Clone", icon::COPY)).clicked();
+                front = ui.button(format!("{}  Bring to front", icon::STACK_PLUS)).clicked();
             }).response.on_hover_text("More");
         });
         if clone {

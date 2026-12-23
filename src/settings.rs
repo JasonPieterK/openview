@@ -109,22 +109,22 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("Time zone on the chart");
-                ui.selectable_value(&mut self.state.utc, false, "This computer");
-                ui.selectable_value(&mut self.state.utc, true, "UTC");
+                ui.selectable_value(&mut self.state.utc, false, format!("{}  This computer", icon::DESKTOP));
+                ui.selectable_value(&mut self.state.utc, true, format!("{}  UTC", icon::GLOBE));
             });
-            ui.checkbox(&mut self.state.motion, "Smooth animations");
-            ui.checkbox(&mut self.state.show_watch, "Watchlist on the right");
+            ui.checkbox(&mut self.state.motion, format!("{}  Smooth animations", icon::SPARKLE));
+            ui.checkbox(&mut self.state.show_watch, format!("{}  Watchlist on the right", icon::SIDEBAR_SIMPLE));
         });
         section(ui, "Sound", |ui| {
-            ui.checkbox(&mut self.state.sound, "Sounds: orders, stops, targets and alerts");
+            ui.checkbox(&mut self.state.sound, format!("{}  Sounds: orders, stops, targets and alerts", icon::SPEAKER_HIGH));
             if cfg!(target_os = "android") {
-                ui.checkbox(&mut self.state.vibrate, "Vibrate on taps and alerts");
+                ui.checkbox(&mut self.state.vibrate, format!("{}  Vibrate on taps and alerts", icon::VIBRATE));
             }
         });
         section(ui, "Price scale", |ui| {
             let p = &mut self.state.layout.panes[self.active];
-            ui.checkbox(&mut p.log, "Logarithmic scale");
-            ui.checkbox(&mut p.percent, "Percent scale");
+            ui.checkbox(&mut p.log, format!("{}  Logarithmic scale", icon::CHART_LINE_UP));
+            ui.checkbox(&mut p.percent, format!("{}  Percent scale", icon::PERCENT));
         });
         section(ui, "On the chart", |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -150,7 +150,7 @@ impl App {
             return;
         }
         section(ui, "Orders", |ui| {
-            ui.checkbox(&mut self.trade.prefs.panel, "Positions and history panel");
+            ui.checkbox(&mut self.trade.prefs.panel, format!("{}  Positions and history panel", icon::BRIEFCASE));
             ui.horizontal(|ui| {
                 ui.label("Default volume (lots)");
                 ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
