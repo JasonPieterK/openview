@@ -77,7 +77,7 @@ On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (n
 
 ## 🎯 Accuracy
 
-Checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 102 indicators match a public library (TA-Lib, pandas-ta, ta, finta, tulipy, scipy), 31 match a published formula only, 8 have no public reference.
+Checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 103 indicators match a public library (TA-Lib, pandas-ta, ta, finta, tulipy, scipy), 31 match a published formula only, 8 have no public reference.
 
 ## 📁 Project layout
 
