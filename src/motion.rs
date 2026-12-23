@@ -1,6 +1,8 @@
 //! All movement eases out and can be interrupted: each frame heads for the newest target.
 
-use eframe::egui::{self, emath::easing, Id};
+use eframe::egui::{self, emath::easing, epaint::ClippedShape, Id, LayerId, Order};
+use std::collections::HashMap;
+use std::time::Instant;
 
 /// Seconds for dialogs and fades.
 pub const TIME: f32 = 0.24;
@@ -38,4 +40,105 @@ pub fn entered(ctx: &egui::Context, age: f32, seconds: f32) -> f32 {
     }
     ctx.request_repaint();
     easing::cubic_out(age / seconds)
+}
+
+/// egui removes menus and replaced content at once. This keeps the last picture of
+/// each and fades it away.
+#[derive(Default)]
+pub struct Ghosts {
+    popups: HashMap<Id, Vec<ClippedShape>>,
+    /// Per chart cell: what it showed, and a fingerprint of it.
+    cells: HashMap<usize, (u64, Vec<ClippedShape>)>,
+    fading: Vec<(Vec<ClippedShape>, Instant, bool)>,
+}
+
+impl Ghosts {
+    fn leave(&mut self, shapes: Vec<ClippedShape>, sinks: bool) {
+        if !shapes.is_empty() {
+            self.fading.push((shapes, Instant::now(), sinks));
+        }
+    }
+
+    /// Remember a cell's picture; a new fingerprint sends the old picture away.
+    pub fn cell(&mut self, index: usize, print: u64, shapes: Vec<ClippedShape>) {
+        if let Some((old, before)) = self.cells.insert(index, (print, shapes)) {
+            if old != print {
+                self.leave(before, false);
+            }
+        }
+    }
+
+    /// Cells from `count` on are no longer on screen.
+    pub fn keep_cells(&mut self, count: usize) {
+        let gone: Vec<usize> = self.cells.keys().copied().filter(|&i| i >= count).collect();
+        for i in gone {
+            if let Some((_, shapes)) = self.cells.remove(&i) {
+                self.leave(shapes, false);
+            }
+        }
+    }
+
+    /// Draw fading chart pictures; call after the cells are painted.
+    pub fn paint_cells(&self, painter: &egui::Painter) {
+        self.paint(painter, false);
+    }
+
+    fn paint(&self, painter: &egui::Painter, popups: bool) {
+        for (shapes, since, _) in self.fading.iter().filter(|f| f.2 == popups) {
+            let gone = entered(painter.ctx(), since.elapsed().as_secs_f32(), TIME);
+            for s in shapes {
+                let mut p = painter.with_clip_rect(s.clip_rect);
+                p.set_opacity(1.0 - gone);
+                let mut shape = s.shape.clone();
+                if popups {
+                    shape.translate(egui::vec2(0.0, -8.0 * gone));
+                }
+                p.add(shape);
+            }
+        }
+    }
+
+    /// Call once at the end of the frame: menus, lists and tooltips that just closed fade out.
+    pub fn popups(&mut self, ctx: &egui::Context) {
+        let top = LayerId::new(Order::Tooltip, Id::unique("ghosts"));
+        let layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| matches!(l.order, Order::Foreground | Order::Tooltip) && *l != top).collect());
+        let mut now = HashMap::new();
+        for layer in layers {
+            let shapes: Vec<ClippedShape> = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+            if !shapes.is_empty() {
+                now.insert(layer.id, shapes);
+            }
+        }
+        for (id, shapes) in std::mem::replace(&mut self.popups, now) {
+            if !self.popups.contains_key(&id) {
+                self.leave(shapes, true);
+            }
+        }
+        if ctx.global_style().animation_time <= 0.0 {
+            self.fading.clear();
+        }
+        self.fading.retain(|f| f.1.elapsed().as_secs_f32() < TIME);
+        self.paint(&ctx.layer_painter(top), true);
+        if !self.fading.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_or_removed_cells_fade() {
+        let picture = || vec![ClippedShape { clip_rect: egui::Rect::EVERYTHING, shape: egui::Shape::Noop, transform_after_tessellation: egui::emath::TSTransform::IDENTITY }];
+        let mut g = Ghosts::default();
+        g.cell(0, 1, picture());
+        g.cell(0, 1, picture());
+        assert_eq!(g.fading.len(), 0);
+        g.cell(0, 2, picture());
+        g.cell(1, 7, picture());
+        g.keep_cells(1);
+        assert_eq!(g.fading.len(), 2);
+    }
 }
