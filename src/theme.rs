@@ -1,0 +1,132 @@
+//! The Ledger design system: quiet graphite, hairlines, numbers first.
+
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: Color32,
+    pub panel: Color32,
+    pub panel2: Color32,
+    pub line: Color32,
+    pub ink: Color32,
+    pub mute: Color32,
+    pub accent: Color32,
+    pub on: Color32,
+    pub up: Color32,
+    pub down: Color32,
+    pub series: [Color32; 6],
+}
+
+const fn rgb(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+pub const DARK: Palette = Palette {
+    bg: rgb(0x111418),
+    panel: rgb(0x171B21),
+    panel2: rgb(0x1F242C),
+    line: rgb(0x2A313B),
+    ink: rgb(0xE3E7EC),
+    mute: rgb(0x8C96A3),
+    accent: rgb(0x5B8DEF),
+    on: rgb(0x0B1220),
+    up: rgb(0x3FA97C),
+    down: rgb(0xD8655C),
+    series: [rgb(0xD9A441), rgb(0x9B8CF0), rgb(0x45B5C4), rgb(0xD97FB0), rgb(0x8FB35A), rgb(0x5B8DEF)],
+};
+
+pub const LIGHT: Palette = Palette {
+    bg: rgb(0xD5DAE2),
+    panel: rgb(0xFFFFFF),
+    panel2: rgb(0xEDF1F7),
+    line: rgb(0xD5DAE2),
+    ink: rgb(0x17202E),
+    mute: rgb(0x5C6779),
+    accent: rgb(0x2457C5),
+    on: rgb(0xFFFFFF),
+    up: rgb(0x0F7A55),
+    down: rgb(0xC0362C),
+    series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
+};
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        DARK
+    } else {
+        LIGHT
+    }
+}
+
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+pub fn ui_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+pub fn fonts(ctx: &egui::Context) {
+    let mut f = FontDefinitions::default();
+    for (name, bytes) in [
+        ("plex", &include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")[..]),
+        ("plex-semi", &include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf")[..]),
+        ("plex-mono", &include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf")[..]),
+    ] {
+        f.font_data.insert(name.into(), FontData::from_static(bytes).into());
+    }
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, "plex".into());
+    f.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".into());
+    egui_phosphor::add_to_fonts(&mut f, egui_phosphor::Variant::Regular);
+    let mut semi = vec!["plex-semi".to_string()];
+    semi.extend(f.families[&FontFamily::Proportional].clone());
+    f.families.insert(FontFamily::Name("semibold".into()), semi);
+    ctx.set_fonts(f);
+}
+
+pub fn apply(ctx: &egui::Context, dark: bool) {
+    let p = palette(dark);
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let radius = CornerRadius::same(4);
+    v.panel_fill = p.panel;
+    v.window_fill = p.panel2;
+    v.extreme_bg_color = p.bg;
+    v.faint_bg_color = p.panel2;
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_corner_radius = CornerRadius::same(6);
+    v.menu_corner_radius = CornerRadius::same(6);
+    v.selection.bg_fill = p.accent.gamma_multiply(0.22);
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.hyperlink_color = p.accent;
+    for (w, fill) in [
+        (&mut v.widgets.noninteractive, p.panel),
+        (&mut v.widgets.inactive, p.panel2),
+        (&mut v.widgets.hovered, p.line),
+        (&mut v.widgets.active, p.line),
+        (&mut v.widgets.open, p.panel2),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.corner_radius = radius;
+        w.fg_stroke = Stroke::new(1.0, p.ink);
+        w.bg_stroke = Stroke::NONE;
+        w.expansion = 0.0;
+    }
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.ink);
+    ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| {
+        s.animation_time = 0.22;
+        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.button_padding = egui::vec2(8.0, 5.0);
+        s.spacing.interact_size.y = 28.0;
+        s.text_styles.insert(egui::TextStyle::Body, ui_font(13.5));
+        s.text_styles.insert(egui::TextStyle::Button, ui_font(13.5));
+        s.text_styles.insert(egui::TextStyle::Small, ui_font(11.5));
+        s.text_styles.insert(egui::TextStyle::Heading, bold(16.0));
+        s.text_styles.insert(egui::TextStyle::Monospace, mono(12.5));
+    });
+}
