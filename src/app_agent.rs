@@ -121,7 +121,7 @@ impl App {
                     if studies.len() >= 12 {
                         return Err("saved, but the chart already has 12 indicators".into());
                     }
-                    studies.push(Study { id, params: Vec::new() });
+                    studies.push(Study::new(&id, Vec::new()));
                 }
                 self.refresh();
                 Ok(format!("{name} is on the chart"))
@@ -306,7 +306,7 @@ impl App {
                     return Err("the chart already has 12 indicators".into());
                 }
                 let defaults = openview::indicators::by_id(id).map(|d| d.defaults()).unwrap_or_default();
-                studies.push(Study { id: id.into(), params: params.unwrap_or(defaults) });
+                studies.push(Study::new(id, params.unwrap_or(defaults)));
             }
             "set" => {
                 let s = index.and_then(|k| studies.get_mut(k)).ok_or("no such index")?;
@@ -429,7 +429,7 @@ impl App {
         out += "\nindicators (value now, previous):";
         for (k, s) in p.studies.iter().enumerate() {
             let name = custom::info(&self.state.custom, &s.id).map_or("?", |x| x.0);
-            let out_ = custom::run(&self.state.custom, &s.id, &s.params, bars);
+            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf);
             let lines = self.state.custom.iter().find(|c| s.id.strip_prefix("custom:") == Some(c.name.as_str()));
             let values: Vec<String> = out_
                 .plots
@@ -477,8 +477,12 @@ impl App {
             );
         }
         if let Some((_, a, b)) = v.fib.filter(|_| smc.fib.on) {
-            let levels: Vec<String> = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
+            let levels: Vec<String> = openview::smc::RETRACEMENT.iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
             out += &format!("\nfibonacci: {}", levels.join(" "));
+        }
+        if let Some((_, a, b, c)) = v.ext.filter(|_| smc.fib_ext.on) {
+            let levels: Vec<String> = openview::smc::EXTENSION.iter().map(|r| format!("{r}={}", price(c + (b - a) * r))).collect();
+            out += &format!("\nfibonacci extension: {}", levels.join(" "));
         }
         let set = self.state.levels.get(&drawing_key(&p.symbol)).copied().unwrap_or_default();
         let shown: Vec<String> = LEVEL_NAMES

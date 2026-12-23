@@ -1,5 +1,6 @@
 """A pretend MetaTrader 5 for tests. It never talks to a broker."""
 
+import math
 import os
 import time
 from types import SimpleNamespace as NS
@@ -57,8 +58,9 @@ def symbol_info_tick(name):
 
 def copy_rates_from_pos(symbol, frame, start, count):
     now = int(time.time()) // 60 * 60
-    return [dict(time=now - 60 * (count - i), open=1990.0, high=2001.0, low=1989.0, close=2000.0, tick_volume=5)
-            for i in range(count)]
+    wave = lambda i: 1995.0 + 8.0 * math.sin(i / 23.0) + 3.0 * math.sin(i / 7.0)
+    return [dict(time=now - 60 * (count - 1 - i), open=wave(i - 1), high=max(wave(i - 1), wave(i)) + 0.6 + (i * 37 % 11) * 0.03,
+                 low=min(wave(i - 1), wave(i)) - 0.6 - (i * 53 % 13) * 0.03, close=wave(i), tick_volume=5 + i % 9) for i in range(count)]
 
 
 def order_calc_profit(kind, symbol, volume, open_price, close_price):

@@ -91,6 +91,8 @@ type P = (f32, f32);
 #[derive(Debug, PartialEq)]
 pub enum Prim {
     Line(P, P),
+    /// A Fibonacci line, coloured by its place in the list.
+    Level(P, P, usize),
     /// Translucent band between two edges, as a quad.
     Fill([P; 4]),
     Path(Vec<P>),
@@ -125,7 +127,7 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
 pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) -> Vec<Prim> {
-    use Prim::{Label, Line, Path};
+    use Prim::{Label, Level, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();
     let Some(&a) = pts.first() else { return o };
@@ -180,11 +182,11 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         Tool::FibRetracement => {
             o.push(Line(a, z));
             let (hi_x, lo_x) = (a.0.max(z.0), a.0.min(z.0));
-            for k in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618] {
+            for (i, k) in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].into_iter().enumerate() {
                 // 0 sits at the second anchor, 1 at the first, as on TradingView.
                 let p = price(1) + (price(0) - price(1)) * k;
                 let yy = y(p);
-                o.push(Line((lo_x, yy), (hi_x, yy)));
+                o.push(Level((lo_x, yy), (hi_x, yy), i));
                 o.push(Label((lo_x, yy), format!("{k}  {}", num(p))));
             }
         }
@@ -192,10 +194,10 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
             o.push(Line(a, z));
             if pts.len() > 2 {
                 o.push(Line(z, w));
-                for k in [0.0, 0.618, 1.0, 1.272, 1.618, 2.618] {
+                for (i, k) in [0.0, 0.618, 1.0, 1.272, 1.618, 2.618].into_iter().enumerate() {
                     let p = price(2) + (price(1) - price(0)) * k;
                     let yy = y(p);
-                    o.push(Line((w.0, yy), (w.0 + (z.0 - a.0).abs().max(80.0), yy)));
+                    o.push(Level((w.0, yy), (w.0 + (z.0 - a.0).abs().max(80.0), yy), i));
                     o.push(Label((w.0, yy), format!("{k}  {}", num(p))));
                 }
             }
@@ -287,7 +289,7 @@ fn seg_dist(p: P, a: P, b: P) -> f32 {
 /// Is the pointer on any stroke or label of the drawing?
 pub fn hit(prims: &[Prim], p: P) -> bool {
     prims.iter().any(|s| match s {
-        Prim::Line(a, b) => seg_dist(p, *a, *b) <= 6.0,
+        Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
         Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
         Prim::Fill(_) => false,
@@ -308,7 +310,7 @@ mod tests {
             let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), |p| (500.0 - p * 3.0) as f32);
             assert!(!prims.is_empty(), "{tool:?}");
             let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_))).unwrap() {
-                Prim::Line(a, b) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
+                Prim::Line(a, b) | Prim::Level(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
                 Prim::Path(v) => v[0],
                 Prim::Label(a, _) => *a,
                 Prim::Fill(_) => unreachable!(),

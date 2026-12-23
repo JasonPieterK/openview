@@ -43,6 +43,7 @@ pub struct View {
     /// Swing zones, swing Fibonacci and automatic key levels.
     pub range: Option<Range>,
     pub fib: Option<(usize, f64, f64)>,
+    pub ext: Option<(usize, f64, f64, f64)>,
     pub levels: [Option<f64>; 6],
     /// Breaks of structure, order blocks and gaps, and named swing points.
     pub breaks: Vec<Zone>,
@@ -59,7 +60,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
     }
 }
 
@@ -84,10 +85,11 @@ impl View {
         self.studies = pane
             .studies
             .iter()
-            .map(|s| custom::run(customs, &s.id, &s.params, shown))
+            .map(|s| openview::study::run(customs, s, shown, pane.tf))
             .collect();
         self.range = overlays::swing_range(shown, smc.range_len);
         self.fib = overlays::swing_fib(shown, smc.fib_deviation, smc.fib_depth);
+        self.ext = overlays::swing_ext(shown, smc.fib_deviation, smc.fib_depth);
         let zones = |id: &str, params: &[usize]| {
             let p: Vec<f64> = params.iter().map(|&v| v as f64).collect();
             by_id(id).map(|i| i.run(shown, &p).zones).unwrap_or_default()
@@ -121,7 +123,6 @@ impl View {
 pub struct Note {
     crosses: Vec<(usize, bool)>,
     divergences: Vec<(usize, usize, bool)>,
-    signal: Vec<f64>,
 }
 impl Note {
     fn of(id: &str, o: &Output, bars: &[Bar]) -> Note {
@@ -130,10 +131,6 @@ impl Note {
             ("ema_cross" | "sma_cross", [fast, slow, ..]) => n.crosses = overlays::crosses(&fast.values, &slow.values),
             ("rsi", [rsi, ..]) => {
                 n.divergences = overlays::divergences(bars, &rsi.values);
-                // Average only the values that exist, then put the warm-up back.
-                let first = rsi.values.iter().position(|v| v.is_finite()).unwrap_or(rsi.values.len());
-                n.signal = vec![f64::NAN; first];
-                n.signal.extend(openview::indicators::math::sma(&rsi.values[first..], 14));
             }
             _ => {}
         }
@@ -338,7 +335,8 @@ fn tag(painter: &egui::Painter, at: Pos2, text: &str, fill: Color32, ink: Color3
     painter.galley(pos2(r.left() + 5.0, r.center().y - galley.size().y / 2.0), galley, ink);
 }
 
-fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, color: Color32, style: Style, half: f32) {
+#[allow(clippy::too_many_arguments)]
+fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, color: Color32, style: Style, half: f32, width: f32) {
     match style {
         Style::Line => {
             let mut run: Vec<Pos2> = Vec::new();
@@ -346,13 +344,13 @@ fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: im
                 if values[i].is_finite() {
                     run.push(pos2(x(i), s.y(values[i])));
                 } else if run.len() > 1 {
-                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(1.4, color)));
+                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(width, color)));
                 } else {
                     run.clear();
                 }
             }
             if run.len() > 1 {
-                painter.add(Shape::line(run, Stroke::new(1.4, color)));
+                painter.add(Shape::line(run, Stroke::new(width, color)));
             }
         }
         Style::Histogram => {
@@ -420,7 +418,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .studies
         .iter()
         .enumerate()
-        .filter(|(i, s)| *i < view.studies.len() && custom::info(cx.custom, &s.id).is_some_and(|d| !d.1))
+        .filter(|(i, s)| *i < view.studies.len() && !s.hidden_on(pane.tf) && custom::info(cx.custom, &s.id).is_some_and(|d| !d.1))
         .map(|(i, _)| i)
         .collect();
     let avail = rect.height() - TIME_H;
@@ -652,7 +650,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     let (fib, fib_in) = show_of("fib", smc.fib);
     if let Some((start, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
-        extras::fib(&area, x(start as f32), a, b, |v| scale.y(v), fib, fib_in);
+        extras::fib(&area, x(start as f32), a, |r| b + (a - b) * r, &openview::smc::RETRACEMENT, &smc.fib_colors, |v| scale.y(v), fib.label, fib_in);
+    }
+    let (ext, ext_in) = show_of("fib-ext", smc.fib_ext);
+    if let Some((start, a, b, c)) = view.ext.filter(|_| ext_in > 0.0) {
+        extras::fib(&area, x(start as f32), c, |r| c + (b - a) * r, &openview::smc::EXTENSION, &smc.fib_colors, |v| scale.y(v), ext.label, ext_in);
     }
     // Structure: order blocks, gaps, breaks and swing names.
     let end_x = |z: &Zone| if z.end + 1 >= n { plot_right } else { x(z.end as f32) };
@@ -773,12 +775,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         let cross = s.id.ends_with("_cross");
         for (j, p) in o.plots.iter().enumerate() {
+            let look = s.style(j);
+            if look.hidden {
+                ci += 1;
+                continue;
+            }
             // The crossover pair reads as on TradingView: thick red (fast) and yellow (slow).
             if cross && j < 2 {
                 let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
-                clip.add(Shape::line(run, Stroke::new(2.4, pal.cross[j])));
+                clip.add(Shape::line(run, Stroke::new(look.width.unwrap_or(2.4), look.color.map_or(pal.cross[j], extras::rgb))));
             } else {
-                series(&clip, &p.values, from, to, |i| x(i as f32), scale, pal.series[ci % 6], p.style, half);
+                series(&clip, &p.values, from, to, |i| x(i as f32), scale, look.color.map_or(pal.series[ci % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4));
             }
             ci += 1;
         }
@@ -792,7 +799,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
     if !compare.is_empty() {
-        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half);
+        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4);
     }
 
     // Signals: trailing stop, arrows and the newest trade's levels.
@@ -975,10 +982,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         let rsi = pane.studies[si].id == "rsi";
         if rsi {
-            let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(70.0)..=s.y(30.0));
-            c.rect_filled(band, 0.0, Color32::from_rgb(126, 87, 194).gamma_multiply(0.14));
+            if let (Some(&top), Some(&bottom)) = (o.levels.iter().max_by(|a, b| a.total_cmp(b)), o.levels.iter().min_by(|a, b| a.total_cmp(b))) {
+                let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(top)..=s.y(bottom));
+                c.rect_filled(band, 0.0, Color32::from_rgb(126, 87, 194).gamma_multiply(0.14));
+            }
         }
         for (j, p) in o.plots.iter().enumerate() {
+            let look = pane.studies[si].style(j);
+            if look.hidden {
+                continue;
+            }
             if pane.studies[si].id == "volume" && p.style == Style::Histogram {
                 for i in from..to.min(p.values.len()) {
                     let col = if bars[i].c >= bars[i].o { pal.up } else { pal.down };
@@ -986,13 +999,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
                 }
             } else {
-                series(&c, &p.values, from, to, |i| x(i as f32), s, pal.series[(j + si) % 6], p.style, half);
+                series(&c, &p.values, from, to, |i| x(i as f32), s, look.color.map_or(pal.series[(j + si) % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4));
             }
         }
         if let Some(note) = view.notes.get(si).filter(|_| rsi) {
-            let pink = Color32::from_rgb(233, 30, 99);
-            let line: Vec<Pos2> = (from..to.min(note.signal.len())).filter(|&i| note.signal[i].is_finite()).map(|i| pos2(x(i as f32), s.y(note.signal[i]))).collect();
-            c.extend(Shape::dashed_line(&line, Stroke::new(1.4, pink), 3.0, 4.0));
             for &(a, z, bull) in note.divergences.iter().filter(|d| d.1 >= from && d.0 < to) {
                 let v = &o.plots[0].values;
                 let color = if bull { pal.up } else { pal.down };
@@ -1084,6 +1094,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             match s {
                 Prim::Line(a, b) => {
                     clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], st);
+                }
+                Prim::Level(a, b, k) => {
+                    clip.line_segment([pos2(a.0, a.1), pos2(b.0, b.1)], Stroke::new(width, extras::rgb(cx.smc.fib_colors[*k % 8])));
                 }
                 Prim::Fill(q) => {
                     clip.add(Shape::convex_polygon(q.iter().map(|p| pos2(p.0, p.1)).collect(), pal.accent.gamma_multiply(0.10), Stroke::NONE));
@@ -1224,7 +1237,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if overlay {
             ci += o.plots.len().max(1);
         }
-        let (edit, remove) = legend(ui, at, text, color, !s.params.is_empty());
+        let (edit, remove) = legend(ui, at, text, color, true);
         if edit {
             actions.push(Action::EditStudy(i));
         }

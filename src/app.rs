@@ -70,6 +70,7 @@ pub struct App {
     indicators_open: bool,
     category: &'static str,
     editing: Option<usize>,
+    editing_tab: usize,
     alert_open: bool,
     alert_price: String,
     layout_name: String,
@@ -216,6 +217,7 @@ impl App {
             indicators_open: false,
             category: "All",
             editing: None,
+            editing_tab: 0,
             alert_open: false,
             alert_price: String::new(),
             layout_name: String::new(),
@@ -730,7 +732,7 @@ impl App {
                     let used = studies.iter().filter(|s| s.id == ind.id).count();
                     ui.horizontal(|ui| {
                         if ui.add(egui::Button::new(ind.name).min_size(vec2(360.0, 26.0))).clicked() && studies.len() < 12 {
-                            studies.push(Study { id: ind.id.to_string(), params: ind.defaults() });
+                            studies.push(Study::new(ind.id, ind.defaults()));
                             self.views[self.active].dirty = true;
                         }
                         ui.label(RichText::new(if used > 0 { format!("{} added", icon::CHECK) } else { ind.category.to_string() }).size(11.0).color(pal.mute));
@@ -741,6 +743,7 @@ impl App {
         self.indicators_open &= open;
     }
 
+    /// An indicator's Inputs, Style and Visibility, as on TradingView.
     fn settings_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("settings-t"), self.editing.is_some());
         self.editing_last = self.editing.unwrap_or(self.editing_last);
@@ -749,35 +752,147 @@ impl App {
         }
         let i = self.editing_last;
         let mut open = true;
+        let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 });
+        let custom = &self.state.custom;
+        let plots: Vec<&str> = self.views[self.active].studies.get(i).map(|o| o.plots.iter().map(|p| p.name).collect()).unwrap_or_default();
+        let guides: Vec<f64> = self.views[self.active].studies.get(i).map(|o| o.levels.clone()).unwrap_or_default();
         let studies = &mut self.state.layout.panes[self.active].studies;
         let Some(study) = studies.get_mut(i) else {
             self.editing = None;
             return;
         };
-        let Some(def) = by_id(&study.id) else {
-            // A formula indicator has nothing to tune here.
-            self.editing = None;
-            return;
+        let def = by_id(&study.id);
+        let title = match def {
+            Some(d) => d.name.to_string(),
+            None => match openview::custom::info(custom, &study.id) {
+                Some((name, _)) => name.to_string(),
+                None => {
+                    self.editing = None;
+                    return;
+                }
+            },
         };
-        let mut changed = false;
-        dialog(ctx, def.name, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            study.params.resize(def.params.len(), 0.0);
-            for (k, (name, default)) in def.params.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized([120.0, 22.0], egui::Label::new(*name));
-                    if study.params[k] <= 0.0 {
-                        study.params[k] = *default;
+        let before = study.clone();
+        let tab = &mut self.editing_tab;
+        dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            ui.set_width(340.0);
+            ui.horizontal(|ui| {
+                for (k, (glyph, name)) in [(icon::SLIDERS_HORIZONTAL, "Inputs"), (icon::PAINT_BRUSH, "Style"), (icon::EYE, "Visibility")].into_iter().enumerate() {
+                    ui.selectable_value(tab, k, format!("{glyph}  {name}"));
+                }
+            });
+            ui.separator();
+            let label = |ui: &mut egui::Ui, name: &str| {
+                ui.add_sized([150.0, 22.0], egui::Label::new(name));
+            };
+            egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(220.0).show(ui, |ui| match *tab {
+                0 => {
+                    if let Some(def) = def {
+                        study.params.resize(def.params.len(), 0.0);
+                        for (k, (name, default)) in def.params.iter().enumerate() {
+                            if study.params[k] <= 0.0 {
+                                study.params[k] = *default;
+                            }
+                            ui.horizontal(|ui| {
+                                label(ui, name);
+                                if name.ends_with("MA type") {
+                                    const TYPES: [&str; 4] = ["SMA", "EMA", "SMMA (RMA)", "WMA"];
+                                    let at = (study.params[k] as usize).clamp(1, 4);
+                                    egui::ComboBox::from_id_salt(("ma", k)).selected_text(TYPES[at - 1]).show_ui(ui, |ui| {
+                                        for (n, t) in TYPES.iter().enumerate() {
+                                            ui.selectable_value(&mut study.params[k], (n + 1) as f64, *t);
+                                        }
+                                    });
+                                } else {
+                                    let speed = if default.fract() != 0.0 { 0.01 } else { 0.2 };
+                                    ui.add(egui::DragValue::new(&mut study.params[k]).range(0.001..=5000.0).speed(speed));
+                                }
+                            });
+                        }
+                        if openview::study::takes_source(def) {
+                            ui.horizontal(|ui| {
+                                label(ui, "Source");
+                                let at = usize::from(study.source).min(6);
+                                egui::ComboBox::from_id_salt("source").selected_text(openview::study::SOURCES[at]).show_ui(ui, |ui| {
+                                    for (n, t) in openview::study::SOURCES.iter().enumerate() {
+                                        ui.selectable_value(&mut study.source, n as u8, *t);
+                                    }
+                                });
+                            });
+                        }
                     }
-                    let speed = if default.fract() != 0.0 { 0.01 } else { 0.2 };
-                    changed |= ui.add(egui::DragValue::new(&mut study.params[k]).range(0.001..=5000.0).speed(speed)).changed();
-                });
-            }
-            if ui.button("Reset to defaults").clicked() {
-                study.params = def.defaults();
-                changed = true;
+                    ui.horizontal(|ui| {
+                        label(ui, "Offset (bars)");
+                        ui.add(egui::DragValue::new(&mut study.offset).range(-500..=500).speed(0.2));
+                    });
+                }
+                1 => {
+                    for (j, name) in plots.iter().enumerate() {
+                        if study.styles.len() <= j {
+                            study.styles.resize(j + 1, Default::default());
+                        }
+                        let style = &mut study.styles[j];
+                        ui.horizontal(|ui| {
+                            let mut shown = !style.hidden;
+                            if ui.add_sized([150.0, 22.0], egui::Checkbox::new(&mut shown, *name)).changed() {
+                                style.hidden = !shown;
+                            }
+                            let now = pal.series[j % 6];
+                            let mut c = style.color.unwrap_or([now.r(), now.g(), now.b()]);
+                            if ui.color_edit_button_srgb(&mut c).changed() {
+                                style.color = Some(c);
+                            }
+                            let mut w = style.width.unwrap_or(1.4);
+                            if ui.add(egui::DragValue::new(&mut w).range(0.5..=6.0).speed(0.05).suffix(" px")).on_hover_text("Line width").changed() {
+                                style.width = Some(w);
+                            }
+                        });
+                    }
+                    if !guides.is_empty() || study.levels.is_some() {
+                        ui.separator();
+                        ui.label("Levels");
+                        let mut levels = study.levels.clone().unwrap_or_else(|| guides.clone());
+                        let (mut changed, mut gone) = (false, None);
+                        for (k, v) in levels.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                label(ui, &format!("Level {}", k + 1));
+                                changed |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                                if ui.small_button(icon::X).on_hover_text("Remove level").clicked() {
+                                    gone = Some(k);
+                                }
+                            });
+                        }
+                        if let Some(k) = gone {
+                            levels.remove(k);
+                            changed = true;
+                        }
+                        if levels.len() < 8 && ui.button(format!("{}  Add level", icon::PLUS)).clicked() {
+                            levels.push(0.0);
+                            changed = true;
+                        }
+                        if changed {
+                            study.levels = Some(levels);
+                        }
+                    }
+                }
+                _ => {
+                    ui.label(RichText::new("Show on these timeframes").size(11.5));
+                    ui.horizontal_wrapped(|ui| {
+                        for (k, t) in TIMEFRAMES.iter().enumerate() {
+                            let mut on = !study.hidden_on(k);
+                            if ui.checkbox(&mut on, t.0).changed() {
+                                study.hidden_tfs ^= 1 << k;
+                            }
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                *study = Study::new(&study.id, def.map(|d| d.defaults()).unwrap_or_default());
             }
         });
-        if changed {
+        if *study != before {
             self.views[self.active].dirty = true;
         }
         if !open {
@@ -900,6 +1015,12 @@ impl App {
                 row(ui, "Zone range swing size", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
                 row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                 row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
+                ui.horizontal(|ui| {
+                    ui.add_sized([190.0, 22.0], egui::Label::new("Fibonacci level colours"));
+                    for (k, c) in smc.fib_colors.iter_mut().enumerate() {
+                        ui.color_edit_button_srgb(c).on_hover_text(format!("Level {}: retracement {}, extension {}", k + 1, openview::smc::RETRACEMENT[k], openview::smc::EXTENSION[k]));
+                    }
+                });
                 if ui.button("Reset colours and sizes").clicked() {
                     let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
                     *smc = Default::default();
@@ -1178,7 +1299,7 @@ impl App {
             let print = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                let studies: Vec<_> = pane.studies.iter().map(|s| (&s.id, s.params.iter().map(|p| p.to_bits()).collect::<Vec<_>>())).collect();
+                let studies = format!("{:?}", pane.studies);
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);

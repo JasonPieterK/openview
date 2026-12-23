@@ -255,6 +255,19 @@ fn bands(mid: S, dev: S, k: f64) -> Output {
     let lo = zip(&mid, &dev, |m, d| m - k * d);
     out(vec![line("Upper", up), line("Basis", mid), line("Lower", lo)])
 }
+/// Moving average by type: 1 SMA, 2 EMA, 3 SMMA (RMA), 4 WMA. Leading gaps stay gaps.
+fn ma(x: &[f64], len: usize, kind: usize) -> S {
+    let first = x.iter().position(|v| v.is_finite()).unwrap_or(x.len());
+    let rest = &x[first..];
+    let mut o = nans(first);
+    o.extend(match kind {
+        2 => ema(rest, len),
+        3 => rma(rest, len),
+        4 => wma(rest, len),
+        _ => sma(rest, len),
+    });
+    o
+}
 fn macd_of(x: &[f64], f: usize, s: usize, sig: usize) -> Output {
     let m = sub(&ema(x, f), &ema(x, s));
     let sg = ema(&m, sig);
@@ -603,7 +616,11 @@ pub static ALL: &[Indicator] = &[
         one("VHF", div(&r, &sum(&map(&change(&c, 1), f64::abs), l)))
     }),
     // ---- momentum ----
-    ind!("rsi", "Relative Strength Index", MO, false, [("Length", 14.0)], |b, p| lv(vec![line("RSI", rsi(&px(b).c, n(p[0])))], &[30.0, 50.0, 70.0])),
+    ind!("rsi", "Relative Strength Index", MO, false, [("Length", 14.0), ("MA length", 14.0), ("MA type", 1.0)], |b, p| {
+        let r = rsi(&px(b).c, n(p[0]));
+        let m = ma(&r, n(p[1]), n(p[2]));
+        lv(vec![line("RSI", r), line("RSI-based MA", m)], &[70.0, 50.0, 30.0])
+    }),
     ind!("stoch", "Stochastic", MO, false, [("%K", 14.0), ("Smooth", 3.0), ("%D", 3.0)], |b, p| {
         let x = px(b);
         let k = sma(&stoch(&x.c, &x.h, &x.l, n(p[0])), n(p[1]));
@@ -622,7 +639,12 @@ pub static ALL: &[Indicator] = &[
         let d = sma(&k, n(p[3]));
         lv(vec![line("K", k), line("D", d)], &[20.0, 80.0])
     }),
-    ind!("macd", "MACD", MO, false, [("Fast", 12.0), ("Slow", 26.0), ("Signal", 9.0)], |b, p| macd_of(&px(b).c, n(p[0]), n(p[1]), n(p[2]))),
+    ind!("macd", "MACD", MO, false, [("Fast", 12.0), ("Slow", 26.0), ("Signal", 9.0), ("Oscillator MA type", 2.0), ("Signal MA type", 2.0)], |b, p| {
+        let c = px(b).c;
+        let m = sub(&ma(&c, n(p[0]), n(p[3])), &ma(&c, n(p[1]), n(p[3])));
+        let sg = ma(&m, n(p[2]), n(p[4]));
+        out(vec![hist("Histogram", sub(&m, &sg)), line("MACD", m), line("Signal", sg)])
+    }),
     ind!("apo", "Absolute Price Oscillator", MO, false, [("Fast", 12.0), ("Slow", 26.0)], |b, p| {
         let c = px(b).c;
         lv(vec![line("APO", sub(&ema(&c, n(p[0])), &ema(&c, n(p[1]))))], &[0.0])

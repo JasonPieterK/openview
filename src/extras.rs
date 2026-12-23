@@ -73,24 +73,27 @@ pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(I
     }
 }
 
-/// Retracement lines with coloured bands between them, labelled at the right.
-pub fn fib(a: &Area, from_x: f32, from: f64, to: f64, y: impl Fn(f64) -> f32, item: Item, fade: f32) {
+/// Fibonacci lines in a colour per level, with tinted bands between them,
+/// labelled at the right. `mark` is where the line's swing ended.
+#[allow(clippy::too_many_arguments)]
+pub fn fib(a: &Area, from_x: f32, mark: f64, price_at: impl Fn(f64) -> f64, ratios: &[f64; 8], colors: &[[u8; 3]; 8], y: impl Fn(f64) -> f32, labels: bool, fade: f32) {
     let mut p = a.painter.clone();
     p.multiply_opacity(fade);
     let x = from_x.max(a.main.left());
     let right = a.main.right();
-    let color = rgb(item.color);
     let mut prev = None;
-    // 0 is where the swing ended, 1 where it began.
-    for (k, ratio) in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].into_iter().enumerate() {
-        let v = to + (from - to) * ratio;
+    if !mark.is_finite() {
+        return;
+    }
+    for (ratio, color) in ratios.iter().zip(colors) {
+        let v = price_at(*ratio);
         let at = y(v);
+        let color = rgb(*color);
         if let Some(before) = prev {
-            let tint = if k % 2 == 0 { 0.07 } else { 0.03 };
-            p.rect_filled(Rect::from_x_y_ranges(x..=right, f32::min(before, at)..=f32::max(before, at)), 0.0, color.gamma_multiply(tint));
+            p.rect_filled(Rect::from_x_y_ranges(x..=right, f32::min(before, at)..=f32::max(before, at)), 0.0, color.gamma_multiply(0.08));
         }
-        p.hline(x..=right, at, Stroke::new(1.0, color));
-        if item.label {
+        p.hline(x..=right, at, Stroke::new(1.2, color));
+        if labels {
             p.text(pos2(right - 4.0, at - 6.0), Align2::RIGHT_CENTER, format!("{ratio} ({})", price(v)), mono(10.0), color);
         }
         prev = Some(at);
