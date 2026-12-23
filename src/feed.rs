@@ -188,6 +188,12 @@ pub fn parse_stream(text: &str) -> Option<Tick> {
     }
 }
 
+/// Only pairs that trade now: delisted and paused ones have no live data.
+pub fn trading_pairs(info: &Value) -> Vec<String> {
+    let live = |x: &&Value| x["status"] == "TRADING";
+    info["symbols"].as_array().into_iter().flatten().filter(live).filter_map(|x| x["symbol"].as_str().map(String::from)).collect()
+}
+
 fn get_json(agent: &ureq::Agent, path: &str) -> Result<Value, String> {
     let mut err = String::new();
     for base in REST {
@@ -275,9 +281,9 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
         }
         let need = streams(&want);
         if !listed && Instant::now() >= retry_at {
-            match get_json(&agent, "/api/v3/ticker/price") {
+            match get_json(&agent, "/api/v3/exchangeInfo?permissions=SPOT") {
                 Ok(v) => {
-                    let names = v.as_array().into_iter().flatten().filter_map(|x| x.get("symbol")?.as_str().map(String::from)).collect();
+                    let names = trading_pairs(&v);
                     listed = true;
                     out.send(Event::Symbols(Source::Binance, names));
                 }
@@ -427,6 +433,12 @@ fn demo_loop(rx: Receiver<Want>, out: Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_only_pairs_that_trade() {
+        let v = serde_json::json!({"symbols": [{"symbol": "BTCUSDT", "status": "TRADING"}, {"symbol": "EOSETH", "status": "BREAK"}]});
+        assert_eq!(trading_pairs(&v), ["BTCUSDT"]);
+    }
 
     #[test]
     fn parses_binance_messages() {

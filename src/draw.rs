@@ -78,7 +78,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Drawing {
     pub tool: Tool,
     pub at: Vec<Anchor>,

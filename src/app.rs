@@ -55,6 +55,15 @@ pub struct App {
     tool: Option<Tool>,
     pending: Vec<Anchor>,
     selected: Option<usize>,
+    /// Earlier drawings, for Ctrl+Z, and how they look now.
+    past: Vec<BTreeMap<String, Vec<openview::draw::Drawing>>>,
+    present: BTreeMap<String, Vec<openview::draw::Drawing>>,
+    /// Digits typed to change the timeframe.
+    typed_tf: String,
+    marks: symbols::Marks,
+    kind_tab: Option<symbols::Kind>,
+    /// The settings window, and the page it is on.
+    settings: Option<usize>,
     magnet: bool,
     picking: Option<Picking>,
     query: String,
@@ -84,10 +93,27 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "symbols.rs"]
+mod symbols;
 #[path = "trade.rs"]
 pub(crate) mod trade;
 #[path = "phone.rs"]
 mod phone;
+
+/// "15" is minutes, as on TradingView; "1h", "4H", "1d", "1w" and "1M" also work.
+fn timeframe(typed: &str) -> Option<usize> {
+    let digits: String = typed.chars().take_while(char::is_ascii_digit).collect();
+    let n: i64 = digits.parse().ok()?;
+    let seconds = match &typed[digits.len()..] {
+        "" | "m" => n * 60,
+        "h" | "H" => n * 3600,
+        "d" | "D" => n * 86400,
+        "w" | "W" => n * 604800,
+        "M" => n * 2592000,
+        _ => return None,
+    };
+    TIMEFRAMES.iter().position(|t| t.2 == seconds)
+}
 
 fn src_id(s: Source) -> u8 {
     s as u8
@@ -146,6 +172,7 @@ impl App {
         let saved = serde_json::to_string(&state).unwrap_or_default();
         App {
             views: (0..4).map(|_| View::default()).collect(),
+            present: state.drawings.clone(),
             state,
             trade: trade::Trading::load(&path),
             path,
@@ -178,6 +205,11 @@ impl App {
             tool: None,
             pending: Vec::new(),
             selected: None,
+            past: Vec::new(),
+            typed_tf: String::new(),
+            marks: Default::default(),
+            kind_tab: None,
+            settings: None,
             magnet: false,
             picking: None,
             query: String::new(),
@@ -538,7 +570,12 @@ impl App {
         let mut remove = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let shown: Vec<bool> = self.state.watch.iter().map(|s| self.available(s)).collect();
+            let paths: Vec<String> = self.state.watch.iter().map(|s| self.path_of(s).to_string()).collect();
             for (i, s) in self.state.watch.iter().enumerate() {
+                if !shown[i] {
+                    continue;
+                }
                 let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::TIME));
                 if closing >= 1.0 {
                     remove = Some(i);
@@ -556,8 +593,9 @@ impl App {
                     let color = if up { pal.up } else { pal.down };
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
-                p.text(rect.left_top() + vec2(8.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0), pal.ink);
-                p.text(rect.left_bottom() + vec2(8.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5), pal.mute);
+                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
+                p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0), pal.ink);
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5), pal.mute);
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
@@ -662,78 +700,6 @@ impl App {
                 });
             });
         });
-    }
-
-    fn symbol_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("symbols-t"), self.picking.is_some());
-        if let Some(mode) = &self.picking {
-            self.picking_last = match mode {
-                Picking::Main => "Choose symbol",
-                Picking::Watch => "Add to market watch",
-                Picking::Compare => "Compare with",
-            };
-        }
-        if t <= 0.0 {
-            return;
-        }
-        let title = self.picking_last;
-        let mut open = true;
-        let mut chosen = None;
-        dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 90.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(380.0));
-            let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search, e.g. BTC or XAUUSD").desired_width(f32::INFINITY));
-            if self.picking.is_some() {
-                res.request_focus();
-            }
-            let q = self.query.to_uppercase();
-            let mut found: Vec<Symbol> = Vec::new();
-            for src in [Source::Binance, Source::Mt5] {
-                let listed = self.symbols.get(&src_id(src));
-                let names: Vec<&String> = match listed {
-                    Some(v) => v.iter().filter(|n| n.to_uppercase().contains(&q)).take(if q.is_empty() { 6 } else { 40 }).collect(),
-                    None => Vec::new(),
-                };
-                found.extend(names.iter().map(|n| Symbol::new(src, n)));
-                // Before a source has sent its list, still offer the watchlist and the typed name.
-                if listed.is_none() {
-                    found.extend(self.state.watch.iter().filter(|s| s.src == src && s.name.contains(&q)).cloned());
-                    if !q.is_empty() && !found.iter().any(|s| s.src == src && s.name == q) {
-                        found.push(Symbol::new(src, &q));
-                    }
-                }
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                chosen = found.iter().find(|s| s.name.eq_ignore_ascii_case(&q)).or(found.first()).cloned();
-            }
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for s in &found {
-                    ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(&s.name).min_size(vec2(250.0, 26.0))).clicked() {
-                            chosen = Some(s.clone());
-                        }
-                        ui.label(RichText::new(src_name(s.src)).size(11.0).color(pal.mute));
-                    });
-                }
-                if found.is_empty() {
-                    ui.label("No match. MetaTrader symbols appear while the bridge is running.");
-                }
-            });
-        });
-        if let Some(s) = chosen {
-            match self.picking {
-                Some(Picking::Watch) => {
-                    if !self.state.watch.contains(&s) {
-                        self.state.watch.push(s);
-                    }
-                }
-                Some(Picking::Compare) => self.state.layout.panes[self.active].compare = Some(s),
-                _ => self.set_symbol(s),
-            }
-            open = false;
-        }
-        if !open {
-            self.picking = None;
-        }
     }
 
     fn indicator_window(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -1046,17 +1012,114 @@ impl App {
         self.levels_open &= open;
     }
 
+    /// TradingView's keys.
     fn keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let i = self.active;
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|x| x.consume_key(m, k));
+        if hit(Modifiers::NONE, Key::Escape) {
             self.tool = None;
             self.pending.clear();
             self.selected = None;
+            self.typed_tf.clear();
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+        if hit(Modifiers::NONE, Key::Delete) || (self.typed_tf.is_empty() && hit(Modifiers::NONE, Key::Backspace)) {
             self.delete_selected();
+        }
+        for (k, tool) in [(Key::T, Tool::Trend), (Key::H, Tool::HLine), (Key::V, Tool::VLine), (Key::C, Tool::Cross), (Key::F, Tool::FibRetracement)] {
+            if hit(Modifiers::ALT, k) {
+                self.tool = Some(tool);
+                self.pending.clear();
+            }
+        }
+        if hit(Modifiers::ALT | Modifiers::SHIFT, Key::R) {
+            self.tool = Some(Tool::Rect);
+            self.pending.clear();
+        }
+        if hit(Modifiers::ALT, Key::R) {
+            self.views[i].home();
+        }
+        let p = &mut self.state.layout.panes[i];
+        if hit(Modifiers::ALT, Key::L) {
+            p.log = !p.log;
+        }
+        if hit(Modifiers::ALT, Key::P) {
+            p.percent = !p.percent;
+        }
+        if hit(Modifiers::COMMAND, Key::Z) {
+            if let Some(back) = self.past.pop() {
+                self.state.drawings = back.clone();
+                self.present = back;
+                self.selected = None;
+            }
+        }
+        if hit(Modifiers::COMMAND, Key::K) {
+            self.picking = Some(Picking::Main);
+            self.query.clear();
+        }
+        let v = &mut self.views[i];
+        if hit(Modifiers::COMMAND, Key::ArrowUp) {
+            v.zoom(1.25, 0.0);
+        }
+        if hit(Modifiers::COMMAND, Key::ArrowDown) {
+            v.zoom(0.8, 0.0);
+        }
+        for (k, step) in [(Key::ArrowLeft, 1.0), (Key::ArrowRight, -1.0)] {
+            if hit(Modifiers::COMMAND, k) {
+                v.offset += step * 20.0;
+            }
+            if hit(Modifiers::NONE, k) {
+                v.offset += step;
+            }
+        }
+        // Digits then Enter pick a timeframe; a letter opens symbol search.
+        let dialog_open = self.picking.is_some() || self.indicators_open || self.editing.is_some() || self.alert_open || self.settings.is_some();
+        if dialog_open {
+            return;
+        }
+        let text: String = ctx.input(|x| {
+            x.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect()
+        });
+        if ctx.input(|x| x.modifiers.alt || x.modifiers.command) {
+            return;
+        }
+        for c in text.chars() {
+            if c.is_ascii_digit() || (!self.typed_tf.is_empty() && "mhHdDwWM".contains(c)) {
+                self.typed_tf.push(c);
+            } else if self.typed_tf.is_empty() && c.is_ascii_alphabetic() {
+                self.picking = Some(Picking::Main);
+                self.query = c.to_ascii_uppercase().to_string();
+                break;
+            }
+        }
+        if !self.typed_tf.is_empty() {
+            if hit(Modifiers::NONE, Key::Backspace) {
+                self.typed_tf.pop();
+            }
+            if hit(Modifiers::NONE, Key::Enter) {
+                match timeframe(&self.typed_tf) {
+                    Some(k) => {
+                        self.state.layout.panes[i].tf = k;
+                        self.views[i].reset();
+                    }
+                    None => self.toast = Some((format!("No timeframe \"{}\"", self.typed_tf), Instant::now())),
+                }
+                self.typed_tf.clear();
+            }
+        }
+    }
+
+    /// Remember drawings as they were before each finished change.
+    fn remember(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_down()) || self.state.drawings == self.present {
+            return;
+        }
+        self.past.push(std::mem::replace(&mut self.present, self.state.drawings.clone()));
+        if self.past.len() > 100 {
+            self.past.remove(0);
         }
     }
 
@@ -1163,6 +1226,14 @@ impl App {
                     }
                     Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
+                    Action::AddAlert(level) => {
+                        let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
+                        if let Some(last) = last {
+                            self.state.alerts.push(Alert::new(pane.symbol.clone(), level, last));
+                            self.toast = Some((format!("Alert on {} at {}", pane.symbol.name, price(level)), Instant::now()));
+                        }
+                    }
+                    Action::OpenSettings => self.settings = Some(0),
                     Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {
                         let _ = self.request(ask);
@@ -1284,10 +1355,32 @@ impl eframe::App for App {
                 });
             });
         }
+        if !self.typed_tf.is_empty() {
+            egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+            });
+        }
+        self.remember(&ctx);
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timeframe;
+
+    #[test]
+    fn typed_timeframes() {
+        assert_eq!(timeframe("1"), Some(0));
+        assert_eq!(timeframe("15"), Some(3));
+        assert_eq!(timeframe("60"), Some(5));
+        assert_eq!(timeframe("4h"), Some(7));
+        assert_eq!(timeframe("1d"), Some(10));
+        assert_eq!(timeframe("1M"), Some(12));
+        assert_eq!(timeframe("7"), None);
     }
 }

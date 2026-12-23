@@ -24,6 +24,12 @@ pub struct View {
     pub bar_w_to: f32,
     /// Empty bars to the right of the newest one (negative: scrolled back).
     pub offset: f32,
+    /// Pixels left of the price axis that a zoom keeps still.
+    anchor: f32,
+    /// Bars per second the chart keeps sliding after a flick.
+    fling: f32,
+    /// Vertical pixels of the drag in progress.
+    lifted: f32,
     /// Manual price range; None follows the visible bars.
     pub manual: Option<(f64, f64)>,
     /// Bars shown in replay mode.
@@ -53,13 +59,25 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None }
     }
 }
 
 impl View {
     pub fn reset(&mut self) {
         *self = View::default();
+    }
+    /// Back to the newest candle, default zoom and automatic price scale.
+    pub fn home(&mut self) {
+        self.bar_w_to = 8.0;
+        self.anchor = 0.0;
+        self.offset = 6.0;
+        self.fling = 0.0;
+        self.manual = None;
+    }
+    pub fn zoom(&mut self, factor: f32, anchor: f32) {
+        self.anchor = anchor;
+        self.bar_w_to = (self.bar_w_to * factor).clamp(1.0, 60.0);
     }
     pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc, customs: &[Custom]) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
@@ -131,6 +149,8 @@ pub enum Action {
     RemoveCompare,
     ToolDone,
     Volume(f64),
+    AddAlert(f64),
+    OpenSettings,
     Trade(crate::app::trade::Ask),
 }
 
@@ -412,23 +432,47 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let axis = Rect::from_min_max(pos2(plot_right, rect.top()), pos2(rect.right(), price_bottom));
     let axis_resp = ui.interact(axis, ui.scope_id().with(("axis", cx.index)), Sense::click_and_drag());
 
-    // Zoom eases toward its target; the bar under the pointer stays put.
+    // As on TradingView: the wheel zooms about the right edge, Ctrl+wheel about the
+    // pointer, Shift+wheel slides.
+    let time_axis = Rect::from_min_max(pos2(rect.left(), rect.bottom() - TIME_H), pos2(plot_right, rect.bottom()));
+    let time_resp = ui.interact(time_axis, ui.scope_id().with(("time", cx.index)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| plot.contains(*p) && resp.contains_pointer());
+    let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
     if let Some(p) = hover {
-        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
-        let factor = (scroll.y * 0.0025).exp() * zoom;
-        if factor != 1.0 {
-            let before = (plot_right - p.x) / view.bar_w;
-            view.bar_w_to = (view.bar_w_to * factor).clamp(1.0, 60.0);
-            let k = view.bar_w_to / view.bar_w;
-            view.offset -= before - before / k;
-            view.bar_w = view.bar_w_to;
+        if pinch != 1.0 {
+            view.zoom(pinch, plot_right - p.x);
+        }
+        if scroll.y != 0.0 {
+            view.zoom((scroll.y * 0.0025).exp(), 0.0);
         }
         view.offset += scroll.x / view.bar_w;
     }
-    if (view.bar_w - view.bar_w_to).abs() > 0.01 {
+    if time_resp.contains_pointer() && scroll.y != 0.0 {
+        view.zoom((scroll.y * 0.0025).exp(), 0.0);
+    }
+    if time_resp.dragged() {
+        view.zoom((time_resp.drag_delta().x * 0.006).exp(), 0.0);
+    }
+    if time_resp.double_clicked() {
+        view.home();
+    }
+    if (view.bar_w - view.bar_w_to).abs() > 0.001 {
         let dt = ui.input(|i| i.stable_dt).min(0.05);
-        view.bar_w += (view.bar_w_to - view.bar_w) * (1.0 - (-18.0 * dt).exp());
+        let still = ctx.global_style().animation_time <= 0.0;
+        let next = if still { view.bar_w_to } else { view.bar_w + (view.bar_w_to - view.bar_w) * (1.0 - (-22.0 * dt).exp()) };
+        view.offset += view.anchor / next - view.anchor / view.bar_w;
+        view.bar_w = next;
+        ui.ctx().request_repaint();
+    } else {
+        view.bar_w = view.bar_w_to;
+    }
+    if view.fling != 0.0 {
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        view.offset += view.fling * dt;
+        view.fling *= (-6.0 * dt).exp();
+        if view.fling.abs() * view.bar_w < 12.0 {
+            view.fling = 0.0;
+        }
         ui.ctx().request_repaint();
     }
     let n = bars.len();
@@ -483,27 +527,95 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let (lo, hi) = view.manual.unwrap_or_else(|| (glide("lo", auto.0), glide("hi", auto.1)));
     let scale = Scale { lo, hi, top: main.top(), bottom: main.bottom(), log: pane.log && lo > 0.0 };
 
-    // Drag: pan in time, and in price once the scale is manual.
+    // Drag: pan in time and price. A clear vertical move frees the price scale.
     let drawing_tool = cx.tool.is_some();
-    if resp.dragged() && !drawing_tool {
+    if resp.is_pointer_button_down_on() {
+        view.fling = 0.0;
+    }
+    if resp.drag_started() {
+        view.lifted = 0.0;
+    }
+    if resp.dragged_by(egui::PointerButton::Primary) && !drawing_tool {
         let d = resp.drag_delta();
         view.offset += d.x / bw;
+        view.lifted += d.y;
+        let mut moved = d.y;
+        if view.manual.is_none() && view.lifted.abs() > 10.0 {
+            view.manual = Some((lo, hi));
+            moved = view.lifted;
+        }
         if let Some((a, b)) = view.manual {
-            let k = d.y as f64 / main.height() as f64 * (b - a);
+            let k = moved as f64 / main.height() as f64 * (b - a);
             view.manual = Some((a + k, b + k));
         }
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
-    if axis_resp.dragged() {
-        let k = (axis_resp.drag_delta().y as f64 * 0.005).exp();
+    if resp.drag_stopped() && !drawing_tool && ctx.global_style().animation_time > 0.0 {
+        // A flick keeps sliding; a slow release stays where it is.
+        let speed = ui.input(|i| i.pointer.velocity().x);
+        if speed.abs() > 250.0 {
+            view.fling = speed / bw;
+        }
+    }
+    let axis_wheel = if axis_resp.contains_pointer() { scroll.y } else { 0.0 };
+    if axis_resp.dragged() || axis_wheel != 0.0 {
+        let k = (axis_resp.drag_delta().y as f64 * 0.005 - axis_wheel as f64 * 0.002).exp();
         let mid = (lo + hi) / 2.0;
         view.manual = Some((mid - (mid - lo) * k, mid + (hi - mid) * k));
     }
+    let axis_resp = axis_resp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
     if axis_resp.double_clicked() {
         view.manual = None;
     }
-    if resp.clicked() || resp.drag_started() || axis_resp.clicked() {
+    if resp.clicked() || resp.drag_started() || resp.secondary_clicked() || axis_resp.clicked() {
         actions.push(Action::Focus);
     }
+
+    // Right click: the things to do at this price.
+    let held = id.with("menu-price");
+    if resp.secondary_clicked() {
+        if let Some(p) = resp.interact_pointer_pos().filter(|p| main.contains(*p)) {
+            ctx.data_mut(|d| d.insert_temp(held, scale.value(p.y)));
+        }
+    }
+    resp.context_menu(|ui| {
+        let at: f64 = ctx.data(|d| d.get_temp(held)).unwrap_or_default();
+        let item = |ui: &mut egui::Ui, glyph: &str, text: String| {
+            let hit = ui.button(format!("{glyph}  {text}")).clicked();
+            if hit {
+                ui.close();
+            }
+            hit
+        };
+        if cx.trade.is_some() {
+            if item(ui, icon::ARROW_UP, "Buy at market".into()) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true }));
+            }
+            if item(ui, icon::ARROW_DOWN, "Sell at market".into()) {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false }));
+            }
+            ui.separator();
+        }
+        if at > 0.0 && item(ui, icon::BELL, format!("Alert at {}", price(at))) {
+            actions.push(Action::AddAlert(at));
+        }
+        if at > 0.0 && item(ui, icon::COPY, format!("Copy price {}", price(at))) {
+            ui.ctx().copy_text(price(at));
+        }
+        if item(ui, icon::ARROW_COUNTER_CLOCKWISE, "Reset chart   Alt+R".into()) {
+            view.home();
+        }
+        if item(ui, if pane.log { icon::CHECK } else { icon::CHART_LINE_UP }, "Log scale   Alt+L".into()) {
+            pane.log = !pane.log;
+        }
+        if item(ui, if pane.percent { icon::CHECK } else { icon::PERCENT }, "Percent scale   Alt+P".into()) {
+            pane.percent = !pane.percent;
+        }
+        ui.separator();
+        if item(ui, icon::GEAR_SIX, "Settings".into()) {
+            actions.push(Action::OpenSettings);
+        }
+    });
 
     // Grid and price axis.
     let grid = Stroke::new(1.0, pal.line.gamma_multiply(0.55));
