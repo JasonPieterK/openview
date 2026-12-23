@@ -4,4 +4,5 @@
 ### New
 - First version: live charts, 142 indicators, 21 drawing tools, replay, price alerts, multi-chart, dark and light mode.
 - Binance crypto data and a MetaTrader 5 bridge for gold, forex and stocks.
-- Windows installer.
+- Windows setup with its own artwork, component choice (Full, Minimal or custom) and uninstaller.
+- Indicator accuracy checked on real market data, see docs/accuracy.md.
