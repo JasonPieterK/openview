@@ -35,8 +35,11 @@ impl App {
 
     /// Check, save and show the script; the reason when it cannot run.
     fn save_script(&mut self, editor: &Editor) -> Result<(), String> {
-        let meta = openview::pine::check(&editor.code)?;
-        let typed = if editor.name.trim().is_empty() { meta.title.as_str() } else { editor.name.trim() };
+        let meta = openview::pine::check(&editor.code, &openview::custom::libraries(&self.state.custom))?;
+        let library = openview::pine::is_library(&editor.code);
+        // A library is found by its name, so take the one it declares.
+        let declared = editor.code.split("library(").nth(1).and_then(|r| r.split(['"', '\'']).nth(1)).filter(|_| library).unwrap_or(&meta.title);
+        let typed = if editor.name.trim().is_empty() { declared } else { editor.name.trim() };
         let name: String = if typed.is_empty() { "My script".into() } else { typed.chars().take(40).collect() };
         let script = openview::custom::Custom { name: name.clone(), overlay: meta.overlay, lines: Vec::new(), pine: Some(editor.code.clone()) };
         // Renaming carries the study on the chart along.
@@ -51,7 +54,9 @@ impl App {
         self.state.custom.push(script);
         let id = format!("custom:{name}");
         let studies = &mut self.state.layout.panes[self.active].studies;
-        if let Some(s) = studies.iter_mut().find(|s| s.id == id) {
+        if library {
+            self.toast = Some((format!("Library {name} saved"), Instant::now()));
+        } else if let Some(s) = studies.iter_mut().find(|s| s.id == id) {
             s.params.clear();
         } else {
             self.add_script(&name);
@@ -67,7 +72,7 @@ impl App {
         dialog(ctx, "Pine Script", "pine", 1.0, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let screen = ui.ctx().content_rect().size();
             ui.set_width((screen.x - 48.0).min(720.0));
-            ui.label("Paste a TradingView indicator script (version 4 or 5), then add it to the chart.");
+            ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));
             egui::ScrollArea::vertical().max_height((screen.y - 280.0).clamp(160.0, 440.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut editor.code).code_editor().desired_rows(20).desired_width(f32::INFINITY).hint_text("//@version=5\nindicator(\"My EMA\", overlay=true)\nplot(ta.ema(close, 20))"));

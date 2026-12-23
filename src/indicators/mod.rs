@@ -22,6 +22,25 @@ pub struct Plot {
     pub style: Style,
 }
 
+pub type Rgba = [u8; 4];
+
+/// Extra things a pasted script draws. Positions are (bar number, price).
+#[derive(Debug, Clone)]
+pub enum Art {
+    /// Per-bar colours of the plot with this number.
+    Tint { plot: usize, colors: Vec<Option<Rgba>> },
+    Line { a: (f64, f64), b: (f64, f64), color: Rgba, width: f32, left: bool, right: bool },
+    Box { a: (f64, f64), b: (f64, f64), fill: Option<Rgba>, border: Option<Rgba>, text: String, ink: Rgba },
+    /// `side` is -1 below the point, 1 above it, 0 on it.
+    Text { at: (f64, f64), text: String, ink: Rgba, back: Option<Rgba>, side: i8 },
+    /// Space between two series, coloured per bar.
+    Fill { a: Vec<f64>, b: Vec<f64>, colors: Vec<Option<Rgba>> },
+    Back(Vec<Option<Rgba>>),
+    Candles(Vec<Option<Rgba>>),
+    /// A line of text about the whole run, such as a backtest result.
+    Note(String),
+}
+
 /// A price box from bar `start` to bar `end` (order blocks, fair value gaps).
 #[derive(Debug, Clone)]
 pub struct Zone {
@@ -39,6 +58,7 @@ pub struct Output {
     pub zones: Vec<Zone>,
     /// Horizontal guide levels for oscillator panes.
     pub levels: Vec<f64>,
+    pub art: Vec<Art>,
 }
 
 pub struct Indicator {

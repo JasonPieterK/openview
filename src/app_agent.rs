@@ -113,7 +113,7 @@ impl App {
                 }
                 let c = match a["pine"].as_str() {
                     Some(source) => {
-                        let meta = openview::pine::check(source)?;
+                        let meta = openview::pine::check(source, &openview::custom::libraries(&self.state.custom))?;
                         Custom { name: name.clone(), overlay: meta.overlay, lines: Vec::new(), pine: Some(source.to_string()) }
                     }
                     None => {
@@ -121,9 +121,13 @@ impl App {
                         Custom { name: name.clone(), overlay: a["overlay"] == true, lines, pine: None }
                     }
                 };
-                c.check()?;
+                c.check_with(&openview::custom::libraries(&self.state.custom))?;
                 self.state.custom.retain(|x| x.name != name);
                 self.state.custom.push(c);
+                let library = self.state.custom.iter().any(|c| c.name == name && c.pine.as_deref().is_some_and(openview::pine::is_library));
+                if library {
+                    return Ok(format!("library {name} is saved"));
+                }
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 if !studies.iter().any(|s| s.id == id) {
                     if studies.len() >= 12 {
