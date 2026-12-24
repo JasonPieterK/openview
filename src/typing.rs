@@ -119,10 +119,11 @@ mod tests {
                 _ => {}
             }
             typing.input(&mut raw);
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut out = ctx.run_ui(raw, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut text));
                 typing.frame(ui.ctx(), answer);
             });
+            out.textures_delta.clear();
         }
         assert_eq!(text, "old edited\nline two");
     }
