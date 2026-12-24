@@ -1,4 +1,4 @@
-//! Android start-up: where to keep files.
+//! Android start-up: where to keep files, and where the screen is covered.
 
 use eframe::egui;
 use winit::platform::android::activity::AndroidApp;
@@ -19,4 +19,45 @@ fn android_main(app: AndroidApp) {
             Ok(Box::new(crate::app::App::new(cc)))
         }),
     );
+}
+
+/// Pixels covered on each side (left, top, right, bottom) by the status bar, the camera
+/// cutout, the navigation buttons or gesture bar, and the keyboard. Asked from this
+/// device, so it follows its shape, rotation and navigation mode.
+pub fn insets() -> [i32; 4] {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    // SAFETY: both pointers come from the running activity and live as long as it does.
+    let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }) else { return [0; 4] };
+    let Ok(mut env) = vm.attach_current_thread() else { return [0; 4] };
+    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let got = env.with_local_frame(16, |env| -> jni::errors::Result<[i32; 4]> {
+        let window = env.call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let view = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let all = env.call_method(&view, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+        if all.is_null() {
+            return Ok([0; 4]);
+        }
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+        if sdk >= 30 {
+            // System bars, keyboard and display cutout.
+            let kinds = 7 | 8 | 128;
+            let sides = env.call_method(&all, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(kinds)])?.l()?;
+            let mut out = [0; 4];
+            for (slot, name) in out.iter_mut().zip(["left", "top", "right", "bottom"]) {
+                *slot = env.get_field(&sides, name, "I")?.i()?;
+            }
+            Ok(out)
+        } else {
+            let mut out = [0; 4];
+            for (slot, name) in out.iter_mut().zip(["getSystemWindowInsetLeft", "getSystemWindowInsetTop", "getSystemWindowInsetRight", "getSystemWindowInsetBottom"]) {
+                *slot = env.call_method(&all, name, "()I", &[])?.i()?;
+            }
+            Ok(out)
+        }
+    });
+    got.unwrap_or_else(|_| {
+        let _ = env.exception_clear();
+        [0; 4]
+    })
 }

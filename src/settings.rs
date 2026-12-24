@@ -102,12 +102,12 @@ impl App {
 
     fn chart_page(&mut self, ui: &mut egui::Ui) {
         section(ui, "Appearance", |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Theme");
                 ui.selectable_value(&mut self.state.dark, true, format!("{}  Dark", icon::MOON));
                 ui.selectable_value(&mut self.state.dark, false, format!("{}  Light", icon::SUN));
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Time zone on the chart");
                 ui.selectable_value(&mut self.state.utc, false, format!("{}  This computer", icon::DESKTOP));
                 ui.selectable_value(&mut self.state.utc, true, format!("{}  UTC", icon::GLOBE));
@@ -151,7 +151,7 @@ impl App {
         }
         section(ui, "Orders", |ui| {
             ui.checkbox(&mut self.trade.prefs.panel, format!("{}  Positions and history panel", icon::BRIEFCASE));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Default volume (lots)");
                 ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
             });
@@ -163,7 +163,7 @@ impl App {
         section(ui, "Local agent", |ui| {
             ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Let my local agent trade"))
                 .on_disabled_hover_text("Switch agent control on under Agent first.");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Largest order it may send (lots)");
                 ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
             });

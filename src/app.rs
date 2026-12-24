@@ -37,6 +37,8 @@ pub struct App {
     trade: trade::Trading,
     levels_open: bool,
     smc_open: bool,
+    /// When the covered edges were last read, at what screen size, and what they were.
+    insets: (Instant, Option<Rect>, [i32; 4]),
     colours_open: bool,
     agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
     agent_open: bool,
@@ -256,6 +258,7 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             smc_open: false,
+            insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
             agent: {
                 // The demo never listens unless a test asks for it.
@@ -830,7 +833,7 @@ impl App {
                     _ => text.chars().take(60).collect(),
                 };
                 // A phone has room for the source's name only; a hold shows the rest.
-                let line = if ui.ctx().content_rect().width() < 700.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
+                let line = if ui.ctx().content_rect().width() < 900.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
                 let color = if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
                 let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
                 home::pill(ui, glyph, rest, color, false).on_hover_text(text);
@@ -1848,7 +1851,39 @@ impl App {
     }
 }
 
+/// Screen pixels covered by the system (left, top, right, bottom).
+fn covered() -> [i32; 4] {
+    #[cfg(target_os = "android")]
+    return crate::android::insets();
+    // For trying a phone's cutout and buttons on a computer, as "left,top,right,bottom".
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut out = [0; 4];
+        if let Ok(text) = std::env::var("OPENVIEW_INSETS") {
+            out.iter_mut().zip(text.split(',')).for_each(|(o, v)| *o = v.trim().parse().unwrap_or(0));
+        }
+        out
+    }
+}
+
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !cfg!(target_os = "android") && std::env::var_os("OPENVIEW_INSETS").is_none() {
+            return;
+        }
+        // Asked twice a second, and again at once when the screen changes shape.
+        if self.insets.0.elapsed() > Duration::from_millis(500) || self.insets.1 != raw.screen_rect {
+            self.insets = (Instant::now(), raw.screen_rect, covered());
+        }
+        let [l, t, r, b] = self.insets.2.map(|v| v as f32 / ctx.pixels_per_point());
+        raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: l, right: r, top: t, bottom: b }));
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // What shows behind the system's bars.
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
         self.guard();
@@ -1859,6 +1894,11 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Everything is laid out inside what the camera, status bar and buttons leave free.
+        let free = ctx.content_rect();
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(free));
+        inside.set_clip_rect(free);
+        let ui = &mut inside;
         openview::cloud::drawn();
         chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
