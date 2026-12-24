@@ -99,6 +99,25 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
             std::thread::sleep(Duration::from_millis(250));
             STOP_WAITING.store(false, Ordering::Relaxed);
         }
+        // A phone first asks Android itself, so that Google's own sheet appears. Where that
+        // cannot work (older Android, no Google client for this app yet, or it was closed),
+        // the browser sign-in below runs as before.
+        #[cfg(target_os = "android")]
+        if matches!(job, Ask::Browser("google")) {
+            let native = oauth::pkce().zip(c.google_client_id()).and_then(|((nonce, _), client)| {
+                let token = crate::android::google_id_token(&client, &oauth::fingerprint(&nonce)).ok()?;
+                c.id_token(&token, &nonce).ok()
+            });
+            if let Some(done) = native {
+                agreed = None;
+                stamp.clear();
+                tell(Told::Message(done));
+                if !tell(Told::Who(c.session.as_ref().map(|s| s.email.clone()))) {
+                    return;
+                }
+                continue;
+            }
+        }
         let result: Result<(), String> = match job {
             Ask::SignIn(e, p) => c.sign_in(&e, &p).map(|m| {
                 agreed = None;
