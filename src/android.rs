@@ -76,7 +76,7 @@ pub fn insets() -> [i32; 4] {
 /// Google's own account sheet: an ID token for `client_id` (the web client), carrying
 /// `nonce`. Android 14 and up. Any failure is a reason to sign in through the browser.
 pub fn google_id_token(client_id: &str, nonce: &str) -> Result<String, String> {
-    use jni::objects::{JClass, JObject, JString, JValue};
+    use jni::objects::{JObject, JString, JValue};
     let app = running().ok_or("not running")?;
     // SAFETY: both pointers belong to `app`, which is held until this returns.
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
@@ -87,12 +87,7 @@ pub fn google_id_token(client_id: &str, nonce: &str) -> Result<String, String> {
         if sdk < 34 {
             return Ok(Err("needs Android 14".into()));
         }
-        let dex = env.byte_array_from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/classes.dex")))?;
-        let buffer = env.call_static_method("java/nio/ByteBuffer", "wrap", "([B)Ljava/nio/ByteBuffer;", &[JValue::Object(&dex)])?.l()?;
-        let parent = env.call_method(&activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let loader = env.new_object("dalvik/system/InMemoryDexClassLoader", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V", &[JValue::Object(&buffer), JValue::Object(&parent)])?;
-        let name = env.new_string("com.jasonpieterk.openview.GoogleSignIn")?;
-        let class = JClass::from(env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?);
+        let class = class(env, &activity, "GoogleSignIn")?;
         let (client_id, nonce) = (env.new_string(client_id)?, env.new_string(nonce)?);
         let waiting = env
             .call_static_method(&class, "start", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)Lcom/jasonpieterk/openview/GoogleSignIn;", &[JValue::Object(&activity), JValue::Object(&client_id), JValue::Object(&nonce)])?
@@ -114,5 +109,53 @@ pub fn google_id_token(client_id: &str, nonce: &str) -> Result<String, String> {
     done.unwrap_or_else(|e| {
         let _ = env.exception_clear();
         Err(e.to_string())
+    })
+}
+
+/// One of our own Java classes, from the dex built into the app.
+fn class<'a>(env: &mut jni::JNIEnv<'a>, activity: &jni::objects::JObject, name: &str) -> jni::errors::Result<jni::objects::JClass<'a>> {
+    use jni::objects::{JClass, JValue};
+    let dex = env.byte_array_from_slice(include_bytes!(concat!(env!("OUT_DIR"), "/classes.dex")))?;
+    let buffer = env.call_static_method("java/nio/ByteBuffer", "wrap", "([B)Ljava/nio/ByteBuffer;", &[JValue::Object(&dex)])?.l()?;
+    let parent = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let loader = env.new_object("dalvik/system/InMemoryDexClassLoader", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V", &[JValue::Object(&buffer), JValue::Object(&parent)])?;
+    let name = env.new_string(format!("com.jasonpieterk.openview.{name}"))?;
+    Ok(JClass::from(env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?))
+}
+
+/// The system's text box; `None` when it is cancelled or cannot be shown.
+pub fn prompt(current: String, password: bool) -> std::sync::mpsc::Receiver<Option<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(ask(&current, password));
+    });
+    rx
+}
+
+fn ask(current: &str, password: bool) -> Option<String> {
+    use jni::objects::{JObject, JString, JValue};
+    let app = running()?;
+    // SAFETY: both pointers belong to `app`, which is held until this returns.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let done = (|| -> jni::errors::Result<Option<String>> {
+        let class = class(&mut env, &activity, "TextPrompt")?;
+        let current = env.new_string(current)?;
+        let box_ = env
+            .call_static_method(&class, "start", "(Landroid/app/Activity;Ljava/lang/String;Z)Lcom/jasonpieterk/openview/TextPrompt;", &[JValue::Object(&activity), JValue::Object(&current), JValue::Bool(password.into())])?
+            .l()?;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let answer = env.call_method(&box_, "result", "()Ljava/lang/String;", &[])?.l()?;
+            if !answer.is_null() {
+                let text: String = env.get_string(&JString::from(answer))?.into();
+                return Ok(text.strip_prefix('T').map(str::to_string));
+            }
+        }
+    })();
+    done.unwrap_or_else(|_| {
+        let _ = env.exception_clear();
+        None
     })
 }
