@@ -7,6 +7,7 @@ use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
+use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
@@ -75,6 +76,8 @@ pub struct App {
     /// The settings window, and the page it is on.
     settings: Option<usize>,
     settings_page: usize,
+    /// The part of the window being dragged to a new side.
+    dragging: Option<dock::Part>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -112,6 +115,8 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "dock.rs"]
+pub(super) mod dock;
 #[path = "home.rs"]
 mod home;
 #[path = "settings.rs"]
@@ -289,6 +294,7 @@ impl App {
             kind_tab: None,
             settings: None,
             settings_page: 0,
+            dragging: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some(),
             magnet: false,
             picking: None,
@@ -470,6 +476,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
             let i = self.active;
+            self.grip(ui, pal, dock::Part::Top);
             if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
                 self.home = !self.home;
             }
@@ -643,8 +650,12 @@ impl App {
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
+        let flat = ui.available_width() > ui.available_height();
+        let scroll = if flat { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
+        scroll.show(ui, |ui| {
+            let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
+            ui.with_layout(line, |ui| {
+                self.grip(ui, pal, dock::Part::Tools);
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -672,9 +683,9 @@ impl App {
                     let res = ui.add(b).on_hover_text(format!("{title}: {}", shown.name()));
                     let mut picked = res.clicked().then_some(shown);
                     if tools.len() > 1 {
-                        let more = egui::Button::new(RichText::new(icon::CARET_RIGHT).size(9.0).color(pal.mute)).min_size(vec2(32.0, 10.0)).small();
+                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(if flat { vec2(10.0, 28.0) } else { vec2(32.0, 10.0) }).small();
                         let more = ui.add(more).on_hover_text(format!("All {}", title.to_lowercase()));
-                        egui::Popup::menu(&more).align(egui::RectAlign::RIGHT_START).show(|ui| {
+                        egui::Popup::menu(&more).align(if flat { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::RIGHT_START }).show(|ui| {
                             for &t in tools {
                                 if ui.selectable_label(self.tool == Some(t), format!("{}   {}", tool_glyph(t), t.name())).clicked() {
                                     picked = Some(t);
@@ -716,6 +727,7 @@ impl App {
 
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
+            self.grip(ui, pal, dock::Part::Watch);
             ui.label(RichText::new("Market watch").font(bold(12.5)).color(pal.mute));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
@@ -1589,6 +1601,8 @@ impl App {
                 pal,
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,
+                ticket_at: self.state.docks.ticket,
+                tags_at: self.state.docks.tags,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -1672,6 +1686,8 @@ impl App {
                             self.views[i].dirty = true;
                         }
                     }
+                    Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
+                    Action::MoveTags(at) => self.state.docks.tags = Some(at),
                     Action::HideFib(ext) => {
                         if ext {
                             self.state.smc.fib_ext.on = false;
@@ -1930,16 +1946,21 @@ impl eframe::App for App {
             egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         } else {
-            egui::Panel::top("top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            let d = self.state.docks;
+            dock::panel("top", d.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            let flat = |s: Side| matches!(s, Side::Top | Side::Bottom);
             if self.trade.prefs.panel && !cfg!(target_os = "android") {
-                let most = (ctx.content_rect().height() * 0.75).max(200.0);
-                egui::Panel::bottom("trade").show_separator_line(false).resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+                let (size, range) = if flat(d.trade) { (190.0, 90.0..=(ctx.content_rect().height() * 0.75).max(200.0)) } else { (400.0, 320.0..=560.0) };
+                dock::panel("trade", d.trade).resizable(true).default_size(size).size_range(range).frame(frame(6)).show(ui, |ui| {
+                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
+                });
             }
             let mut drawing = !self.home;
-            egui::Panel::left("tools").show_separator_line(false).exact_size(44.0).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
+            dock::panel("tools", d.tools).exact_size(if flat(d.tools) { 40.0 } else { 46.0 }).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
-            egui::Panel::right("watch").show_separator_line(false).default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
+            let (size, range) = if flat(d.watch) { (160.0, 90.0..=320.0) } else { (250.0, 200.0..=360.0) };
+            dock::panel("watch", d.watch).default_size(size).size_range(range).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
@@ -1956,6 +1977,7 @@ impl eframe::App for App {
                 self.charts(ui, pal);
             }
         });
+        self.dock_drag(&ctx, pal);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);

@@ -155,6 +155,8 @@ pub struct State {
     pub show_watch: bool,
     /// Keep the indicator names and the chart's buy and sell buttons out of sight.
     pub hide_tags: bool,
+    /// Where each movable part of the window sits.
+    pub docks: Docks,
     pub hide_ticket: bool,
     pub signals: crate::signals::Settings,
     /// Ease panels, prices and transitions.
@@ -176,6 +178,52 @@ pub struct State {
     pub sound: bool,
     /// The phone only.
     pub vibrate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Docks {
+    pub top: Side,
+    pub tools: Side,
+    pub watch: Side,
+    pub trade: Side,
+    /// The chart's buy and sell block and its indicator names, as a share of the free
+    /// room across and down; None is their usual place.
+    pub ticket: Option<[f32; 2]>,
+    pub tags: Option<[f32; 2]>,
+}
+
+impl Default for Docks {
+    fn default() -> Self {
+        Docks { top: Side::Top, tools: Side::Left, watch: Side::Right, trade: Side::Bottom, ticket: None, tags: None }
+    }
+}
+
+/// Where a block of `size` goes in `area`, given its saved share of the free room.
+pub fn placed(at: [f32; 2], area: [f32; 4], size: [f32; 2]) -> [f32; 2] {
+    std::array::from_fn(|i| area[i] + (area[i + 2] - size[i]).max(0.0) * at[i].clamp(0.0, 1.0))
+}
+
+/// The reverse, pulled like a magnet to an edge or the middle when within `near`.
+pub fn snapped(pos: [f32; 2], area: [f32; 4], size: [f32; 2], near: f32) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        let room = (area[i + 2] - size[i]).max(1.0);
+        let from = (pos[i] - area[i]).clamp(0.0, room);
+        for stop in [0.0, 0.5, 1.0] {
+            if (from - room * stop).abs() <= near {
+                return stop;
+            }
+        }
+        from / room
+    })
 }
 
 pub fn drawing_key(s: &Symbol) -> String {
@@ -201,6 +249,7 @@ impl Default for State {
             templates: Vec::new(),
             show_watch: true,
             hide_tags: false,
+            docks: Docks::default(),
             hide_ticket: false,
             signals: Default::default(),
             motion: true,
@@ -301,5 +350,18 @@ mod tests {
         assert!(!a.check(109.0));
         assert!(a.check(110.5));
         assert!(!a.check(111.0));
+    }
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::{placed, snapped};
+
+    #[test]
+    fn blocks_snap_and_stay_inside() {
+        let (area, size) = ([10.0, 20.0, 400.0, 300.0], [100.0, 50.0]);
+        assert_eq!(snapped([15.0, 140.0], area, size, 18.0), [0.0, 0.5]);
+        assert_eq!(snapped([900.0, -5.0], area, size, 18.0), [1.0, 0.0]);
+        assert_eq!(placed([1.0, 0.0], area, size), [310.0, 20.0]);
     }
 }

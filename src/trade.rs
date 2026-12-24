@@ -1116,6 +1116,7 @@ impl App {
         // Line 1: what you are trading and what it is worth now.
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+            self.grip(ui, pal, crate::app::dock::Part::Trade);
             if ui.selectable_label(!self.trade.history, format!("{}  Trade {}", icon::BRIEFCASE, self.trade.positions.len())).clicked() {
                 self.trade.history = false;
             }

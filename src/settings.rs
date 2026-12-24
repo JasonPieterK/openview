@@ -195,6 +195,12 @@ impl App {
                 ui.checkbox(&mut self.trade.prefs.panel, format!("{}  Positions and history", icon::BRIEFCASE));
             }
         });
+        section(ui, "Arrange", |ui| {
+            ui.label("Drag the dots on a part to move it. It snaps to a side or an edge.");
+            if ui.button(format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                self.state.docks = Default::default();
+            }
+        });
     }
 
     fn trading_page(&mut self, ui: &mut egui::Ui, pal: Palette) {

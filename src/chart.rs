@@ -3,7 +3,7 @@
 use crate::extras::{self, Tag};
 use crate::motion;
 use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
@@ -161,6 +161,8 @@ pub enum Action {
     RemoveCompare,
     ToolDone,
     Volume(f64),
+    MoveTicket([f32; 2]),
+    MoveTags([f32; 2]),
     AddAlert(f64),
     OpenSettings,
     Trade(crate::app::trade::Ask),
@@ -182,6 +184,8 @@ pub struct Ctx<'a> {
     pub pal: Palette,
     pub hide_tags: bool,
     pub hide_ticket: bool,
+    pub ticket_at: Option<[f32; 2]>,
+    pub tags_at: Option<[f32; 2]>,
     pub bars: &'a [Bar],
     pub compare: Option<&'a [Bar]>,
     pub drawings: &'a mut Vec<Drawing>,
@@ -1433,6 +1437,29 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     pos.y += 22.0;
 
+    // A grip that moves a block of the chart; it snaps to the edges and the middle.
+    let area = [rect.left() + 4.0, rect.top() + 4.0, plot_right - rect.left() - 8.0, price_bottom - rect.top() - 8.0];
+    let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
+        let id = ui.scope_id().with((cx.index, "grip", what));
+        let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
+        let color = if res.hovered() || res.dragged() { pal.ink } else { pal.mute.gamma_multiply(0.6) };
+        ui.painter().text(at.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, ui_font(14.0), color);
+        if res.drag_started() {
+            ui.data_mut(|d| d.insert_temp(id, corner));
+        }
+        if !res.dragged() {
+            return None;
+        }
+        let raw: Pos2 = ui.data(|d| d.get_temp(id)).unwrap_or(corner) + res.drag_delta();
+        ui.data_mut(|d| d.insert_temp(id, raw));
+        Some(openview::state::snapped([raw.x, raw.y], area, [size.x, size.y], 18.0))
+    };
+    let place = |at: [f32; 2], size: Vec2| {
+        let [x, y] = openview::state::placed(at, area, [size.x, size.y]);
+        pos2(x, y)
+    };
+
+    let mut pos_y = pos.y;
     // One press to the order box: sell at bid, volume, buy at ask.
     if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
         if view.replay.is_none() && rect.width() > 320.0 {
@@ -1450,6 +1477,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             };
             let wide = ((plot_right - pos.x - 100.0) / 2.0).clamp(90.0, 150.0);
             let size = vec2(wide, 48.0);
+            let block = vec2(size.x * 2.0 + 92.0, 48.0);
+            let below = pos.y + 54.0;
+            let moved = cx.ticket_at;
+            let pos = moved.map_or(pos, |at| place(at, block));
+            if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
+                actions.push(Action::MoveTicket(at));
+            }
             if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
                 actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
             }
@@ -1462,8 +1496,23 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
                 actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
             }
-            pos.y += 54.0;
+            if moved.is_none() {
+                pos_y = below;
+            }
         }
+    }
+
+    pos.y = pos_y;
+    // The indicator names, wherever they were put.
+    if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some() || smc.fib.on || smc.fib_ext.on) {
+        let block = vec2(220.0, 90.0);
+        if let Some(at) = cx.tags_at {
+            pos = place(at, block);
+        }
+        if let Some(at) = grip(ui, Rect::from_min_size(pos - vec2(8.0, 0.0), vec2(10.0, 17.0)), "tags", pos, block) {
+            actions.push(Action::MoveTags(at));
+        }
+        pos.x += 4.0;
     }
 
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
