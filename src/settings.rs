@@ -49,9 +49,10 @@ impl App {
         dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let screen = ui.ctx().content_rect().size();
             ui.set_width((screen.x - 48.0).min(980.0));
-            let tall = (screen.y - 150.0).clamp(260.0, 700.0);
             // A phone has no room for a side menu: the pages become a row above.
             let narrow = screen.x < 700.0;
+            // Its rows of pages take height of their own.
+            let tall = (screen.y - if narrow { 320.0 } else { 150.0 }).clamp(220.0, 700.0);
             let outer = if narrow { egui::Layout::top_down(Align::LEFT) } else { egui::Layout::left_to_right(Align::TOP) };
             ui.with_layout(outer, |ui| {
                 let menu = |ui: &mut egui::Ui| {

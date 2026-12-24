@@ -1539,6 +1539,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
     let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool, on: Option<bool>| -> (bool, bool, bool) {
         let color = if on == Some(false) { pal.mute.gamma_multiply(0.6) } else { color };
+        // Long rows stop at the price scale.
+        let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(plot_right - 2.0, rect.bottom())));
         let g = painter.layout_no_wrap(text, mono(11.0), color);
         let row = Rect::from_min_size(pos, vec2(g.size().x + 62.0, 17.0));
         let over = ui.rect_contains_pointer(row);
