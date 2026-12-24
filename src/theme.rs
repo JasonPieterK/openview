@@ -228,9 +228,9 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
         w.bg_stroke = Stroke::NONE;
         w.expansion = 0.0;
     }
-    // Buttons swell a little under the pointer and give when pressed, app-wide.
-    v.widgets.hovered.expansion = 1.5;
-    v.widgets.active.expansion = -1.0;
+    // Just enough to feel a press; more makes neighbours look as if they jump.
+    v.widgets.hovered.expansion = 0.5;
+    v.widgets.active.expansion = 0.0;
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     // Checkboxes and sliders use bg_fill: keep them visible on popups.
     v.widgets.inactive.bg_fill = p.line;

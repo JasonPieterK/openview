@@ -42,11 +42,6 @@ pub fn entered(ctx: &egui::Context, age: f32, seconds: f32) -> f32 {
     easing::cubic_out(age / seconds)
 }
 
-/// Overshoots a little before it settles: for things that pop into view.
-pub fn pop(t: f32) -> f32 {
-    easing::back_out(t)
-}
-
 /// egui removes menus and replaced content at once. This keeps the last picture of
 /// each and fades it away.
 #[derive(Default)]
