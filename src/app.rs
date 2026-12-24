@@ -66,6 +66,10 @@ pub struct App {
     tool: Option<Tool>,
     pending: Vec<Anchor>,
     selected: Option<usize>,
+    /// The label drawing whose text box already has the keyboard.
+    label_focused: Option<usize>,
+    #[cfg(target_os = "android")]
+    typing: typing::Typing,
     /// Earlier drawings, for Ctrl+Z, and how they look now.
     past: Vec<BTreeMap<String, Vec<openview::draw::Drawing>>>,
     present: BTreeMap<String, Vec<openview::draw::Drawing>>,
@@ -111,6 +115,9 @@ pub struct App {
     leaving: Option<(Symbol, Instant)>,
 }
 
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "typing.rs"]
+mod typing;
 #[path = "app_agent.rs"]
 mod app_agent;
 
@@ -304,6 +311,9 @@ impl App {
             tool: None,
             pending: Vec::new(),
             selected: None,
+            label_focused: None,
+            #[cfg(target_os = "android")]
+            typing: Default::default(),
             past: Vec::new(),
             typed_tf: String::new(),
             marks: Default::default(),
@@ -1743,15 +1753,27 @@ impl App {
         self.ghosts.keep_cells(count);
         self.ghosts.paint_cells(ui.painter());
         self.drawing_bars(ui.ctx(), pal, full);
-        // Text of the selected label drawing.
+        // Text of the selected label drawing. It takes the keyboard as the label is
+        // picked, so typing goes there and not to the symbol search.
         let key = drawing_key(&self.state.layout.panes[self.active].symbol);
-        if let Some(d) = self.selected.and_then(|i| self.state.drawings.get_mut(&key)?.get_mut(i)).filter(|d| d.tool == Tool::Text) {
-            egui::Area::new(egui::Id::unique("label-text")).order(egui::Order::Foreground).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.text).desired_width(220.0).hint_text("Label text"));
-                });
+        let label = self.selected.filter(|_| !self.drawing_open).and_then(|i| Some((i, self.state.drawings.get_mut(&key)?.get_mut(i)?))).filter(|(_, d)| d.tool == Tool::Text);
+        let Some((i, d)) = label else {
+            self.label_focused = None;
+            return;
+        };
+        let first = self.label_focused != Some(i);
+        self.label_focused = Some(i);
+        egui::Area::new(egui::Id::unique("label-text")).order(egui::Order::Foreground).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                let mut out = egui::TextEdit::singleline(&mut d.text).desired_width(220.0).hint_text("Label text").show(ui);
+                if first {
+                    out.response.request_focus();
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(d.text.chars().count()));
+                    out.state.cursor.set_char_range(Some(all));
+                    out.state.store(ui.ctx(), out.response.id);
+                }
             });
-        }
+        });
     }
 
     fn cue(&self, cue: Cue) {
@@ -1920,6 +1942,8 @@ fn covered() -> [i32; 4] {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "android")]
+        self.typing.input(raw);
         if !cfg!(target_os = "android") && std::env::var_os("OPENVIEW_INSETS").is_none() {
             return;
         }
@@ -2043,6 +2067,8 @@ impl eframe::App for App {
             });
         }
         self.one_dialog(&ctx);
+        #[cfg(target_os = "android")]
+        self.typing.frame(&ctx, crate::android::prompt);
         self.remember(&ctx);
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));

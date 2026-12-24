@@ -17,8 +17,10 @@ fn main() {
 }
 
 fn java() {
-    let source = "android/java/com/jasonpieterk/openview/GoogleSignIn.java";
-    println!("cargo:rerun-if-changed={source}");
+    let sources = ["GoogleSignIn", "TextPrompt"].map(|c| format!("android/java/com/jasonpieterk/openview/{c}.java"));
+    for source in &sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
     let sdk = std::env::var("ANDROID_HOME").expect("ANDROID_HOME");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let newest = |dir: &str| {
@@ -28,9 +30,9 @@ fn java() {
     };
     let jar = newest("platforms").join("android.jar");
     let run = |c: &mut std::process::Command| assert!(c.status().expect("Java tools").success(), "{c:?}");
-    run(std::process::Command::new("javac").args(["--release", "8", "-d", &out, "-classpath"]).arg(&jar).arg(source));
+    run(std::process::Command::new("javac").args(["--release", "8", "-d", &out, "-classpath"]).arg(&jar).args(&sources));
     run(std::process::Command::new(newest("build-tools").join("d8"))
         .args(["--min-api", "26", "--output", &out, "--lib"])
         .arg(&jar)
-        .arg(format!("{out}/com/jasonpieterk/openview/GoogleSignIn.class")));
+        .args(["GoogleSignIn", "TextPrompt"].map(|c| format!("{out}/com/jasonpieterk/openview/{c}.class"))));
 }

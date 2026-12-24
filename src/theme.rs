@@ -26,9 +26,11 @@ impl Palette {
         let get = |k: &str, or: Color32| look.get(k).map_or(or, |c| Color32::from_rgb(c[0], c[1], c[2]));
         self.up = get("up_body", self.up);
         self.down = get("down_body", self.down);
+        let [[ub, uw, ue], [db, dw, de]] = self.candle;
+        let (ub, db) = (get("up_body", ub), get("down_body", db));
         self.candle = [
-            [self.up, get("up_wick", self.up), get("up_border", self.up)],
-            [self.down, get("down_wick", self.down), get("down_border", self.down)],
+            [ub, get("up_wick", get("up_body", uw)), get("up_border", get("up_body", ue))],
+            [db, get("down_wick", get("down_body", dw)), get("down_border", get("down_body", de))],
         ];
         self.panel = get("background", self.panel);
         self.line = get("grid", self.line);
@@ -105,9 +107,26 @@ pub const FAMILIES: [&str; 4] = ["Blue", "Black and yellow", "Green", "Violet"];
 /// The theme in use, read by `blend`.
 pub static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// One of the four colour themes, dark or light. Buy and sell keep their own colours.
+/// Rising bar, falling bar, then the six indicator lines, per theme: dark, light.
+#[rustfmt::skip]
+const INKS: [[[u32; 8]; 2]; 4] = [
+    [[0x5B8DEF, 0xD8655C, 0x5B8DEF, 0x93C5FD, 0x38BDF8, 0x818CF8, 0x2DD4BF, 0xC7D2FE],
+     [0x2457C5, 0xC0362C, 0x2457C5, 0x0369A1, 0x4338CA, 0x0F766E, 0x1E3A8A, 0x3B82F6]],
+    [[0xFFD60A, 0x8A8A8A, 0xFFD60A, 0xFFF3B0, 0xFFA630, 0xBFA640, 0xE5E5E5, 0xFF8C42],
+     [0x8A6A00, 0x5F6368, 0x8A6A00, 0x3F3F46, 0xB45309, 0x5C4A00, 0x78716C, 0xA16207]],
+    [[0x3DD68C, 0xD8655C, 0x3DD68C, 0xA7F3C8, 0x2DD4BF, 0xA3E635, 0x5EEAD4, 0xD9F99D],
+     [0x0B7A4B, 0xC0362C, 0x0B7A4B, 0x065F46, 0x0F766E, 0x4D7C0F, 0x115E59, 0x166534]],
+    [[0xB197FC, 0xF472B6, 0xB197FC, 0xF0ABFC, 0x818CF8, 0xE879F9, 0xC4B5FD, 0xF9A8D4],
+     [0x6741D9, 0xBE185D, 0x6741D9, 0xA21CAF, 0x4338CA, 0x9D174D, 0x5B21B6, 0x7E22CE]],
+];
+
+/// One of the four colour themes, dark or light. Bars and indicator lines follow
+/// it; money, buy and sell keep their own colours.
 pub fn family(k: u8, dark: bool) -> Palette {
     let base = if dark { DARK } else { LIGHT };
+    let k = if k < 4 { k as usize } else { 0 };
+    let [up, down, s1, s2, s3, s4, s5, s6] = INKS[k][usize::from(!dark)].map(rgb);
+    let base = Palette { candle: [[up; 3], [down; 3]], series: [s1, s2, s3, s4, s5, s6], cross: [s1, s2], ..base };
     // (bg, panel, panel2, line, accent, on accent)
     let [bg, panel, panel2, line, accent, on] = match (k, dark) {
         (1, true) => [0x0A0A0A, 0x121212, 0x1C1C1C, 0x2A2A2A, 0xFFD60A, 0x141000],

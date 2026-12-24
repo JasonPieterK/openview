@@ -979,7 +979,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let pts: Vec<Pos2> = closes().collect();
             for w in pts.windows(2) {
                 let above = pane.kind == ChartType::Area || w[1].y <= base_y;
-                let color = if pane.kind == ChartType::Area { pal.accent } else if above { pal.up } else { pal.down };
+                let color = if pane.kind == ChartType::Area { pal.accent } else { pal.candle[usize::from(!above)][0] };
                 clip.add(Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, base_y), pos2(w[0].x, base_y)], color.gamma_multiply(0.14), Stroke::NONE));
                 clip.line_segment([w[0], w[1]], Stroke::new(1.6, color));
             }
@@ -1115,7 +1115,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
         }
     }
-    let color = if last.c >= last.o { pal.up } else { pal.down };
+    let color = pal.candle[usize::from(last.c < last.o)][0];
     let y = scale.y(last.c);
     if inside(last.c) {
         painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.45)));
@@ -1237,7 +1237,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if rsi {
             if let (Some(&top), Some(&bottom)) = (o.levels.iter().max_by(|a, b| a.total_cmp(b)), o.levels.iter().min_by(|a, b| a.total_cmp(b))) {
                 let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(top)..=s.y(bottom));
-                c.rect_filled(band, 0.0, Color32::from_rgb(126, 87, 194).gamma_multiply(0.14));
+                c.rect_filled(band, 0.0, pal.accent.gamma_multiply(0.14));
             }
         }
         for (j, p) in o.plots.iter().enumerate() {
@@ -1247,7 +1247,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             if pane.studies[si].id == "volume" && p.style == Style::Histogram {
                 for i in from..to.min(p.values.len()) {
-                    let col = if bars[i].c >= bars[i].o { pal.up } else { pal.down };
+                    let col = pal.candle[usize::from(bars[i].c < bars[i].o)][0];
                     let rr = Rect::from_x_y_ranges(x(i as f32) - half..=x(i as f32) + half, s.y(p.values[i])..=s.y(0.0));
                     c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
                 }
@@ -1261,7 +1261,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if let Some(note) = view.notes.get(si).filter(|_| rsi) {
             for &(a, z, bull) in note.divergences.iter().filter(|d| d.1 >= from && d.0 < to) {
                 let v = &o.plots[0].values;
-                let color = if bull { pal.up } else { pal.down };
+                let color = pal.candle[usize::from(!bull)][0];
                 let (from_at, to_at) = (pos2(x(a as f32), s.y(v[a])), pos2(x(z as f32), s.y(v[z])));
                 c.line_segment([from_at, to_at], Stroke::new(2.0, color));
                 let dir = if bull { 1.0 } else { -1.0 };
@@ -1445,7 +1445,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Legend.
     let b = bars[hovered_index];
-    let color = if b.c >= b.o { pal.up } else { pal.down };
+    let color = pal.candle[usize::from(b.c < b.o)][0];
     let mut pos = rect.left_top() + vec2(10.0, 8.0);
     let title = painter.text(pos, Align2::LEFT_TOP, format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
     let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
