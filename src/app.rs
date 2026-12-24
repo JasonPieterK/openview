@@ -234,12 +234,20 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         d.get_temp::<egui::Pos2>(origin_id).unwrap_or(pressed)
     });
     // A circle-like blob that squares off as it grows.
-    frame.corner_radius = egui::CornerRadius::same((14.0 + 40.0 * (1.0 - t)) as u8);
+    frame.corner_radius = egui::CornerRadius::same((14.0 + 14.0 * (1.0 - t)) as u8);
     let radius = frame.corner_radius.nw;
     if blur::ready(ctx) {
         frame.fill = frame.fill.gamma_multiply(0.82);
     }
     let frame = frame.multiply_with_opacity(t);
+    // A closing box keeps the size it had, though its content may already be gone.
+    let size_id = origin_id.with("size");
+    let closing = ctx.data_mut(|d| {
+        let was = d.get_temp_mut_or(size_id.with("t"), 0.0_f32);
+        let closing = t < *was;
+        *was = t;
+        closing
+    });
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .open(open)
@@ -251,10 +259,18 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .anchor(anchor, [0.0, y])
         .show(ctx, |ui| {
             ui.set_opacity(t);
+            if let Some(size) = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id)).filter(|_| closing) {
+                ui.set_min_size(size);
+            }
             body(ui);
+            if !closing {
+                let size = ui.min_size();
+                ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
+            }
         });
     if let Some(window) = shown {
-        let grow = if ctx.global_style().animation_time > 0.0 { 0.2 + 0.8 * motion::pop(t) } else { 1.0 };
+        // Grows from a little toward the press, and never past its own size.
+        let grow = if ctx.global_style().animation_time > 0.0 { 0.9 + 0.1 * t } else { 1.0 };
         let shift = origin.to_vec2() * (1.0 - grow);
         ctx.set_transform_layer(window.response.layer_id, egui::emath::TSTransform::new(shift, grow));
         blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);

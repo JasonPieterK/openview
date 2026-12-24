@@ -26,7 +26,11 @@ fn android_main(app: AndroidApp) {
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_zoom_factor(1.0);
-            cc.egui_ctx.all_styles_mut(|s: &mut egui::Style| s.spacing.interact_size.y = 40.0);
+            cc.egui_ctx.all_styles_mut(|s: &mut egui::Style| {
+                s.spacing.interact_size.y = 40.0;
+                // Room for a finger on a window's X and on boxes to tick.
+                s.spacing.icon_width = 26.0;
+            });
             Ok(Box::new(crate::app::App::new(cc)))
         }),
     );
