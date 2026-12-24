@@ -321,6 +321,24 @@ fn rgba(c: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 
+/// A drawing's words, in its own size, weight, alignment and backing.
+fn label(p: &egui::Painter, at: Pos2, text: &str, look: draw::Look, ink: Color32, right: f32) {
+    let font = if look.bold { bold(look.size) } else { ui_font(look.size) };
+    let words = p.layout_no_wrap(text.to_string(), font, ink);
+    let size = words.size();
+    let shift = match look.align {
+        1 => size.x / 2.0,
+        2 => size.x,
+        _ if at.x + size.x > right => size.x,
+        _ => 0.0,
+    };
+    let min = pos2(at.x - shift, at.y - 2.0 - size.y);
+    if let Some(back) = look.back {
+        p.rect_filled(Rect::from_min_size(min, size).expand2(vec2(6.0, 3.0)), 6.0, rgba(back));
+    }
+    p.galley(min, words, ink);
+}
+
 /// What a pasted script draws besides its lines.
 /// `behind` paints what belongs under the candles and lines; otherwise what lies on top.
 fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f32, y: &dyn Fn(f64) -> f32, half: f32) {
@@ -1377,11 +1395,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 Prim::Path(v) => {
                     stroke(&v.iter().map(pt).collect::<Vec<_>>(), line);
                 }
-                Prim::Label(a, t) => {
-                    let anchor = if a.0 > plot_right - 60.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                    clip.text(pos2(a.0, a.1 - 2.0), anchor, t, mono(11.0), ink);
-                }
+                Prim::Label(a, t) => label(&clip, pos2(a.0, a.1), t, look, ink, plot_right),
             }
+        }
+        // Words typed on any other drawing sit at the middle of its first two points.
+        let own = cx.drawings.get(i).filter(|d| d.tool != Tool::Text && !d.text.is_empty());
+        if let (Some(d), Some(a)) = (own, pts.first()) {
+            let b = pts.get(1).unwrap_or(a);
+            label(&clip, pos2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), &d.text, look, ink, plot_right);
         }
         if *selected {
             for p in pts.iter().take(8) {

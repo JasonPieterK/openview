@@ -76,6 +76,7 @@ pub struct App {
     /// The settings window, and the page it is on.
     settings: Option<usize>,
     settings_page: usize,
+    drawing_open: bool,
     /// The part of the window being dragged to a new side.
     dragging: Option<dock::Part>,
     /// The dashboard is shown in place of the charts.
@@ -215,6 +216,18 @@ fn help(ui: &mut egui::Ui, explain: &str) {
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let mut frame = egui::Frame::window(&ctx.global_style());
+    // Where the press that opened it landed.
+    let origin_id = egui::Id::unique((id, "origin"));
+    let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
+    let origin = ctx.data_mut(|d| {
+        if t < 0.15 && *open && d.get_temp::<f32>(origin_id.with("t")).is_none_or(|was| was <= 0.15) {
+            d.insert_temp(origin_id, pressed);
+        }
+        d.insert_temp(origin_id.with("t"), if t >= 1.0 { 1.0_f32 } else { t });
+        d.get_temp::<egui::Pos2>(origin_id).unwrap_or(pressed)
+    });
+    // A circle-like blob that squares off as it grows.
+    frame.corner_radius = egui::CornerRadius::same((14.0 + 40.0 * (1.0 - t)) as u8);
     let radius = frame.corner_radius.nw;
     if blur::ready(ctx) {
         frame.fill = frame.fill.gamma_multiply(0.82);
@@ -228,13 +241,16 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .fade_out(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(anchor, [0.0, y + 26.0 * (1.0 - motion::pop(t))])
+        .anchor(anchor, [0.0, y])
         .show(ctx, |ui| {
             ui.set_opacity(t);
             body(ui);
         });
     if let Some(window) = shown {
-        blur::paint(ctx, window.response.rect, radius, t);
+        let grow = if ctx.global_style().animation_time > 0.0 { 0.2 + 0.8 * motion::pop(t) } else { 1.0 };
+        let shift = origin.to_vec2() * (1.0 - grow);
+        ctx.set_transform_layer(window.response.layer_id, egui::emath::TSTransform::new(shift, grow));
+        blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);
     }
 }
 
@@ -294,6 +310,7 @@ impl App {
             kind_tab: None,
             settings: None,
             settings_page: 0,
+            drawing_open: false,
             dragging: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some(),
             magnet: false,
@@ -509,12 +526,23 @@ impl App {
             let roomy = ui.available_width() > 1500.0;
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
             if wide {
-                for (k, t) in TIMEFRAMES.iter().enumerate() {
-                    if ui.selectable_label(tf == k, t.0).on_hover_text("Time in each candle").clicked() {
-                        self.state.layout.panes[i].tf = k;
-                        self.views[i].reset();
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let color = ui.visuals().selection.bg_fill;
+                let mut chosen = None;
+                ui.scope(|ui| {
+                    ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                    for (k, t) in TIMEFRAMES.iter().enumerate() {
+                        let res = ui.selectable_label(tf == k, t.0);
+                        if tf == k {
+                            chosen = Some(res.rect);
+                        }
+                        if res.on_hover_text("Time in each candle").clicked() {
+                            self.state.layout.panes[i].tf = k;
+                            self.views[i].reset();
+                        }
                     }
-                }
+                });
+                motion::pill(ui, "tf", slot, chosen, color);
             } else {
                 egui::ComboBox::from_id_salt("tf").width(52.0).selected_text(TIMEFRAMES[tf].0).show_ui(ui, |ui| {
                     for (k, t) in TIMEFRAMES.iter().enumerate() {
@@ -1978,6 +2006,7 @@ impl eframe::App for App {
             }
         });
         self.dock_drag(&ctx, pal);
+        self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);

@@ -147,3 +147,20 @@ mod tests {
         assert_eq!(g.fading.len(), 2);
     }
 }
+
+/// The mark behind the chosen one of a row or column: it stretches towards the new
+/// choice, leading edge first, and gathers itself up there. `slot` was reserved with
+/// `Shape::Noop` before the choices were drawn, so the mark lies under them.
+pub fn pill(ui: &egui::Ui, id: &str, slot: egui::layers::ShapeIdx, chosen: Option<egui::Rect>, color: egui::Color32) {
+    let Some(to) = chosen else { return };
+    let ctx = ui.ctx();
+    let edge = |k: u8, v: f32, leading: bool| follow(ctx, Id::unique((id, k)), v.into(), if leading { 30.0 } else { 13.0 }) as f32;
+    let was = ctx.data(|d| d.get_temp::<egui::Rect>(Id::unique((id, "was")))).unwrap_or(to);
+    let (right, down) = (to.center().x >= was.center().x, to.center().y >= was.center().y);
+    let now = egui::Rect::from_min_max(
+        egui::pos2(edge(0, to.min.x, !right), edge(1, to.min.y, !down)),
+        egui::pos2(edge(2, to.max.x, right), edge(3, to.max.y, down)),
+    );
+    ctx.data_mut(|d| d.insert_temp(Id::unique((id, "was")), now));
+    ui.painter().set(slot, egui::epaint::RectShape::filled(now, 9.0, color));
+}

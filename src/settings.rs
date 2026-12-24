@@ -57,9 +57,17 @@ impl App {
                 let menu = |ui: &mut egui::Ui| {
                     ui.spacing_mut().button_padding = vec2(12.0, 9.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
+                    let slot = ui.painter().add(egui::Shape::Noop);
+                    let color = ui.visuals().selection.bg_fill;
+                    let mut chosen = None;
+                    ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
                     for (k, (glyph, name)) in PAGES.iter().enumerate() {
-                        ui.selectable_value(&mut page, k, format!("{glyph}   {name}"));
+                        let res = ui.selectable_value(&mut page, k, format!("{glyph}   {name}"));
+                        if page == k {
+                            chosen = Some(res.rect);
+                        }
                     }
+                    motion::pill(ui, "settings-page", slot, chosen, color);
                 };
                 if narrow {
                     ui.horizontal_wrapped(menu);
