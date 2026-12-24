@@ -91,7 +91,7 @@ pub fn google_id_token(client_id: &str, nonce: &str) -> Result<String, String> {
         if sdk < 34 {
             return Ok(Err("needs Android 14".into()));
         }
-        let class = class(env, &activity, "GoogleSignIn")?;
+        let class = class(&mut env, &activity, "GoogleSignIn")?;
         let (client_id, nonce) = (env.new_string(client_id)?, env.new_string(nonce)?);
         let waiting = env
             .call_static_method(&class, "start", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)Lcom/jasonpieterk/openview/GoogleSignIn;", &[JValue::Object(&activity), JValue::Object(&client_id), JValue::Object(&nonce)])?

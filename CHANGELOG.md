@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Bars and indicator lines follow the chosen theme.
+- Fixed: typing on Android and on text drawings; boxes no longer overshoot or jump.
+- One-click trading shows a warning to accept; Settings has a Legal page with the licences.
+
 ## 0.1.0 - 2026-12-23
 ### New
 - First version: live charts, 142 indicators, 21 drawing tools, replay, price alerts, multi-chart, dark and light mode.
