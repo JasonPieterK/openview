@@ -106,6 +106,7 @@ impl App {
                 ACCOUNT => section(ui, "Account", |ui| self.account_body(ui)),
                 _ => {
                     section(ui, "Password", |ui| self.password_body(ui));
+                    section(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
                     section(ui, "Local agent", |ui| {
                         ui.checkbox(&mut self.state.agent_control, format!("{}  Let my local agent control this app", icon::ROBOT));
                         ui.add_enabled(self.state.agent_control && !cfg!(target_os = "android"), egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"));

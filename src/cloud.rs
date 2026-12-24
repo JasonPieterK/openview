@@ -12,7 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-pub const URL: &str = "https://ouowvdjtxsabldingqrf.supabase.co";
+/// The account server. Build with OPENVIEW_SERVER set to use another, such as the PHP one
+/// in `server/`; it answers the same requests.
+pub const URL: &str = match option_env!("OPENVIEW_SERVER") {
+    Some(v) => v,
+    None => "https://ouowvdjtxsabldingqrf.supabase.co",
+};
+/// What `sign_in` answers when the account wants its two-step code as well.
+pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.";
 pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
 
 /// Settings that belong to one device and never travel.
@@ -125,8 +132,12 @@ impl Client {
         Ok(self.take_session(email, &v))
     }
 
-    pub fn sign_in(&mut self, email: &str, password: &str) -> Result<String, String> {
-        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password})), "")?;
+    /// `code` is the two-step code, or empty.
+    pub fn sign_in(&mut self, email: &str, password: &str, code: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password, "totp": code})), "")?;
+        if v["error_code"] == "mfa_required" {
+            return Err(NEEDS_CODE.to_string());
+        }
         if status < 300 && self.take_session(email, &v) {
             Ok("Signed in".into())
         } else {
@@ -134,13 +145,13 @@ impl Client {
         }
     }
 
-    /// Which browser sign-ins the server has switched on: (Google, GitHub).
-    pub fn providers(&self) -> Result<(bool, bool), String> {
+    /// What the server has switched on: (Google, GitHub, two-step sign-in).
+    pub fn providers(&self) -> Result<(bool, bool, bool), String> {
         let (status, v) = self.raw("GET", "/auth/v1/settings", None, "")?;
         if status >= 300 {
             return Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)));
         }
-        Ok((v["external"]["google"] == true, v["external"]["github"] == true))
+        Ok((v["external"]["google"] == true, v["external"]["github"] == true, v["mfa"] == true))
     }
 
     /// The page to open for a Google or GitHub sign-in.
@@ -210,6 +221,27 @@ impl Client {
     pub fn set_password(&mut self, password: &str) -> Result<String, String> {
         self.call("PUT", "/auth/v1/user", Some(&json!({"password": password})), "")?;
         Ok("Password changed".into())
+    }
+
+    pub fn two_step_on(&mut self) -> Result<bool, String> {
+        Ok(self.call("GET", "/auth/v1/factors", None, "")?["on"] == true)
+    }
+
+    /// The secret to add to an authenticator app.
+    pub fn two_step_start(&mut self) -> Result<String, String> {
+        let v = self.call("POST", "/auth/v1/factors", Some(&json!({})), "")?;
+        v["secret"].as_str().map(String::from).ok_or_else(|| errors::ACCOUNT_DOWN.report("no secret"))
+    }
+
+    /// A first code from the app switches it on; the answer is the backup codes.
+    pub fn two_step_confirm(&mut self, code: &str) -> Result<Vec<String>, String> {
+        let v = self.call("POST", "/auth/v1/factors/verify", Some(&json!({"code": code})), "")?;
+        Ok(v["backup_codes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+
+    pub fn two_step_off(&mut self, code: &str) -> Result<(), String> {
+        self.call("POST", "/auth/v1/factors/remove", Some(&json!({"code": code})), "")?;
+        Ok(())
     }
 
     pub fn sign_out(&mut self) {
@@ -530,7 +562,7 @@ mod tests {
         });
         let path = std::env::temp_dir().join(format!("openview-account-{}.json", std::process::id()));
         let mut c = Client::new(&base, path.clone());
-        c.sign_in("a@example.com", "pw").unwrap();
+        c.sign_in("a@example.com", "pw", "").unwrap();
         assert_eq!(c.changed_at().unwrap().as_deref(), Some("2026-01-01T00:00:00+00:00"));
         let seen = handle.join().unwrap();
         assert!(seen[3].contains("Bearer new"), "{}", seen[3]);

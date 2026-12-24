@@ -1,6 +1,7 @@
 //! The account window, and the background thread that keeps devices in step.
 
 use super::*;
+use crate::theme::mono;
 use openview::cloud::{self, Client};
 use openview::oauth;
 use openview::feed::Want;
@@ -12,7 +13,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 static STOP_WAITING: AtomicBool = AtomicBool::new(false);
 
 pub(super) enum Ask {
-    SignIn(String, String),
+    /// Email, password, and the two-step code or nothing.
+    SignIn(String, String, String),
     SignUp(String, String),
     SignOut,
     /// Which browser sign-ins are on.
@@ -22,12 +24,29 @@ pub(super) enum Ask {
     /// Send a password reset mail and wait for its link.
     Recover(String),
     NewPassword(String),
+    TwoStep(Step),
     /// The sign-up mail's link was opened: its code and our secret.
     Code(String, String),
     /// Replace the settings kept in the account with these.
     Wipe(Value),
     /// The settings as they are now, and what the PC can offer a phone.
     Tick(Value, Option<Offer>),
+}
+
+pub(super) enum Step {
+    Look,
+    Start,
+    Confirm(String),
+    Off(String),
+}
+
+/// Where two-step sign-in stands, for the Security page.
+#[derive(Default)]
+pub(super) struct TwoStep {
+    /// None until the server has said.
+    on: Option<bool>,
+    secret: String,
+    backup: Vec<String>,
 }
 
 pub(super) struct Offer {
@@ -40,7 +59,9 @@ pub(super) enum Told {
     Message(String),
     Settings(Value),
     Wanted(Want),
-    Providers(bool, bool),
+    Providers(bool, bool, bool),
+    NeedCode,
+    Two(TwoStep),
     /// A reset link was followed: ask for the new password.
     Choose,
 }
@@ -53,7 +74,11 @@ pub(super) struct Account {
     pub wanted: Want,
     ticked: Instant,
     /// (Google, GitHub), once the server has said.
-    providers: Option<(bool, bool)>,
+    providers: Option<(bool, bool, bool)>,
+    /// The server asked for a two-step code.
+    need_code: bool,
+    code: String,
+    two: TwoStep,
     choose: bool,
 }
 
@@ -70,7 +95,7 @@ impl Account {
                 ok
             })
         });
-        Account { ask, told, email: None, message: String::new(), wanted: Want::default(), ticked: Instant::now(), providers: None, choose: false }
+        Account { ask, told, email: None, message: String::new(), wanted: Want::default(), ticked: Instant::now(), providers: None, need_code: false, code: String::new(), two: TwoStep::default(), choose: false }
     }
 }
 
@@ -119,7 +144,11 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
             }
         }
         let result: Result<(), String> = match job {
-            Ask::SignIn(e, p) => c.sign_in(&e, &p).map(|m| {
+            Ask::SignIn(e, p, code) => c.sign_in(&e, &p, &code).inspect_err(|why| {
+                if why == cloud::NEEDS_CODE {
+                    tell(Told::NeedCode);
+                }
+            }).map(|m| {
                 agreed = None;
                 stamp.clear();
                 tell(Told::Message(m));
@@ -152,9 +181,27 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
                 tell(Told::Message("Signed out".into()));
                 Ok(())
             }
-            Ask::Providers => c.providers().map(|(g, h)| {
-                tell(Told::Providers(g, h));
+            Ask::Providers => c.providers().map(|(g, h, two)| {
+                tell(Told::Providers(g, h, two));
             }),
+            Ask::TwoStep(step) => (|| {
+                let two = match step {
+                    Step::Look => TwoStep { on: Some(c.two_step_on()?), ..TwoStep::default() },
+                    Step::Start => TwoStep { on: Some(false), secret: c.two_step_start()?, ..TwoStep::default() },
+                    Step::Confirm(code) => {
+                        let backup = c.two_step_confirm(&code)?;
+                        tell(Told::Message("Two-step sign-in is on".into()));
+                        TwoStep { on: Some(true), backup, ..TwoStep::default() }
+                    }
+                    Step::Off(code) => {
+                        c.two_step_off(&code)?;
+                        tell(Told::Message("Two-step sign-in is off".into()));
+                        TwoStep { on: Some(false), ..TwoStep::default() }
+                    }
+                };
+                tell(Told::Two(two));
+                Ok(())
+            })(),
             Ask::Browser("google") if oauth::google_direct() => (|| {
                 let none = || openview::errors::SIGN_IN.report("no random numbers");
                 let (verifier, challenge) = oauth::pkce().ok_or_else(none)?;
@@ -247,11 +294,21 @@ impl App {
         let mut settings = None;
         for t in a.told.try_iter() {
             match t {
-                Told::Who(w) => a.email = w,
+                Told::Who(w) => {
+                    if w.is_some() {
+                        self.login[1].clear();
+                        a.need_code = false;
+                    } else {
+                        a.two = TwoStep::default();
+                    }
+                    a.email = w;
+                }
                 Told::Message(m) => a.message = m,
                 Told::Settings(v) => settings = Some(v),
                 Told::Wanted(w) => a.wanted = w,
-                Told::Providers(g, h) => a.providers = Some((g, h)),
+                Told::Providers(g, h, two) => a.providers = Some((g, h, two)),
+                Told::NeedCode => a.need_code = true,
+                Told::Two(two) => a.two = two,
                 Told::Choose => {
                     a.choose = true;
                     self.account_open = true;
@@ -342,6 +399,63 @@ impl App {
         }
     }
 
+    /// Two-step sign-in with an authenticator app, where the server has it.
+    pub(super) fn two_step_body(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
+            ui.label("Sign in first, on the Account page.");
+            return;
+        };
+        match a.providers {
+            None => {
+                a.providers = Some((false, false, false));
+                let _ = a.ask.send(Ask::Providers);
+                return;
+            }
+            Some((_, _, false)) => {
+                ui.label("Arrives when accounts move to your own server.");
+                return;
+            }
+            _ => {}
+        }
+        let Some(on) = a.two.on else {
+            a.two.on = Some(false);
+            let _ = a.ask.send(Ask::TwoStep(Step::Look));
+            return;
+        };
+        if !a.two.backup.is_empty() {
+            ui.label("Keep these backup codes somewhere safe. Each works once, and they are not shown again.");
+            let mut all = a.two.backup.join("\n");
+            ui.add(egui::TextEdit::multiline(&mut all).font(mono(13.0)).desired_rows(8));
+        }
+        let code_box = |ui: &mut egui::Ui, code: &mut String| ui.add(egui::TextEdit::singleline(code).hint_text("6-digit code").desired_width(120.0));
+        if on {
+            ui.label(format!("{}  On. Signing in asks for a code from your authenticator app.", icon::SHIELD_CHECK));
+            ui.horizontal(|ui| {
+                code_box(ui, &mut a.code);
+                if ui.add_enabled(!a.code.is_empty(), egui::Button::new("Switch off")).clicked() {
+                    let _ = a.ask.send(Ask::TwoStep(Step::Off(std::mem::take(&mut a.code))));
+                }
+            });
+        } else if a.two.secret.is_empty() {
+            ui.label("Off. A code from an authenticator app keeps others out, even with your password.");
+            if ui.button(format!("{}  Switch on", icon::SHIELD_CHECK)).clicked() {
+                let _ = a.ask.send(Ask::TwoStep(Step::Start));
+            }
+        } else {
+            ui.label("In your authenticator app, add an account by key and type this one:");
+            ui.add(egui::Label::new(RichText::new(&a.two.secret).font(mono(15.0))).selectable(true));
+            if ui.button(format!("{}  Copy key", icon::COPY)).clicked() {
+                ui.ctx().copy_text(a.two.secret.clone());
+            }
+            ui.horizontal(|ui| {
+                code_box(ui, &mut a.code);
+                if ui.add_enabled(a.code.len() >= 6, egui::Button::new("Confirm")).clicked() {
+                    let _ = a.ask.send(Ask::TwoStep(Step::Confirm(std::mem::take(&mut a.code))));
+                }
+            });
+        }
+    }
+
     /// Change the password, or choose one after following a reset link.
     pub(super) fn password_body(&mut self, ui: &mut egui::Ui) {
         let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
@@ -405,10 +519,10 @@ impl App {
         let creating_id = egui::Id::unique("sign-up-mode");
         let mut creating: bool = ui.ctx().data(|d| d.get_temp(creating_id)).unwrap_or(false);
         if a.providers.is_none() {
-            a.providers = Some((false, false));
+            a.providers = Some((false, false, false));
             let _ = a.ask.send(Ask::Providers);
         }
-        let (google, github) = a.providers.unwrap_or_default();
+        let (google, github, _) = a.providers.unwrap_or_default();
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.vertical_centered(|ui| {
             ui.add(egui::Image::new((app.id(), vec2(72.0, 72.0))));
@@ -454,6 +568,9 @@ impl App {
             shown = !shown;
             ui.ctx().data_mut(|d| d.insert_temp(eye_id, shown));
         }
+        if a.need_code {
+            field(ui, &mut a.code, &format!("{}  6-digit code", icon::SHIELD_CHECK), false);
+        }
         let mail = self.login[0].contains('@');
         let ready = mail && self.login[1].len() >= 8;
         let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());
@@ -466,8 +583,7 @@ impl App {
                 let _ = a.ask.send(Ask::SignUp(email.clone(), password));
             } else {
                 a.message = "Signing in".into();
-                let _ = a.ask.send(Ask::SignIn(email.clone(), password));
-                self.login[1].clear();
+                let _ = a.ask.send(Ask::SignIn(email.clone(), password, std::mem::take(&mut a.code)));
             }
         }
         ui.horizontal(|ui| {
