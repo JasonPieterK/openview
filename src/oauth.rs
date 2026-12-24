@@ -35,10 +35,15 @@ pub fn google_direct() -> bool {
     !cfg!(target_os = "android") && set(GOOGLE_CLIENT_ID) && set(GOOGLE_CLIENT_SECRET)
 }
 
+/// What Google is told of a nonce; the account server gets the nonce itself and compares.
+pub fn fingerprint(nonce: &str) -> String {
+    Sha256::digest(nonce.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The page to open. `nonce` is the secret whose fingerprint Google puts in its answer,
 /// so that answer is good for this sign-in only.
 pub fn google_url(client_id: &str, challenge: &str, nonce: &str) -> String {
-    let fingerprint: String = Sha256::digest(nonce.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let fingerprint = fingerprint(nonce);
     format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={client_id}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&prompt=select_account&code_challenge={challenge}&code_challenge_method=S256&nonce={fingerprint}",
         redirect()

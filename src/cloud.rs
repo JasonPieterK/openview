@@ -182,6 +182,11 @@ impl Client {
         let Some(id_token) = v["id_token"].as_str().filter(|_| status < 300) else {
             return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
         };
+        self.id_token(id_token, nonce)
+    }
+
+    /// Google's proof of who this is becomes a session.
+    pub fn id_token(&mut self, id_token: &str, nonce: &str) -> Result<String, String> {
         let body = json!({"provider": "google", "id_token": id_token, "nonce": nonce});
         let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=id_token", Some(&body), "")?;
         let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
@@ -190,6 +195,16 @@ impl Client {
         } else {
             Err(errors::SIGN_IN.report(&Self::message(status, &v)))
         }
+    }
+
+    /// The Google web client the account server signs in with, read from where it sends
+    /// a browser. Phones ask Android for a token made out to it.
+    pub fn google_client_id(&self) -> Option<String> {
+        let url = format!("{}/auth/v1/authorize?provider=google", self.base);
+        let response = self.http.get(&url).config().max_redirects(0).max_redirects_will_error(false).build().call().ok()?;
+        let to = response.headers().get("location")?.to_str().ok()?;
+        let id = to.split(['?', '&']).find_map(|p| p.strip_prefix("client_id="))?;
+        Some(id.to_string()).filter(|i| !i.is_empty())
     }
 
     pub fn set_password(&mut self, password: &str) -> Result<String, String> {
@@ -462,6 +477,21 @@ mod tests {
         assert_eq!(c.session.as_ref().unwrap().email, "a@example.com");
         assert!(crate::oauth::google_url("id", "ch", "raw-nonce").contains("nonce=") && !crate::oauth::google_url("id", "ch", "raw-nonce").contains("raw-nonce"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn reads_the_google_client_from_the_redirect() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let stream = server.incoming().next().unwrap().unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            write!(&stream, "HTTP/1.1 302 X\r\nLocation: https://accounts.google.com/o/oauth2/v2/auth?scope=a&client_id=123.apps.googleusercontent.com&x=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let c = Client::new(&base, std::env::temp_dir().join("openview-client-id.json"));
+        assert_eq!(c.google_client_id().as_deref(), Some("123.apps.googleusercontent.com"));
     }
 
     /// A stand-in server: an expired token is renewed once and the call repeated.

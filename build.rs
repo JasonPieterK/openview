@@ -1,4 +1,8 @@
 fn main() {
+    // The one piece Android needs in Java, compiled here because cargo-apk builds none.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        java();
+    }
     // Embed the icon and version info into the Windows executable.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
@@ -10,4 +14,23 @@ fn main() {
         }
         res.compile().expect("Windows resources");
     }
+}
+
+fn java() {
+    let source = "android/java/com/jasonpieterk/openview/GoogleSignIn.java";
+    println!("cargo:rerun-if-changed={source}");
+    let sdk = std::env::var("ANDROID_HOME").expect("ANDROID_HOME");
+    let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let newest = |dir: &str| {
+        let mut all: Vec<_> = std::fs::read_dir(format!("{sdk}/{dir}")).expect(dir).flatten().map(|e| e.path()).collect();
+        all.sort();
+        all.pop().expect(dir)
+    };
+    let jar = newest("platforms").join("android.jar");
+    let run = |c: &mut std::process::Command| assert!(c.status().expect("Java tools").success(), "{c:?}");
+    run(std::process::Command::new("javac").args(["--release", "8", "-d", &out, "-classpath"]).arg(&jar).arg(source));
+    run(std::process::Command::new(newest("build-tools").join("d8"))
+        .args(["--min-api", "26", "--output", &out, "--lib"])
+        .arg(&jar)
+        .arg(format!("{out}/com/jasonpieterk/openview/GoogleSignIn.class")));
 }
