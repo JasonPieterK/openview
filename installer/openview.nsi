@@ -38,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "Set up OpenView"
-!define MUI_WELCOMEPAGE_TEXT "Charts with 142 indicators, and trading through your MetaTrader 5.$\r$\n$\r$\nTrading is risky: you can lose money. Try a demo account first.$\r$\n$\r$\nNo admin rights are needed."
+!define MUI_WELCOMEPAGE_TEXT "Charts with 142 indicators, and trading through your MetaTrader 5.$\r$\n$\r$\nTrading is risky: you can lose money. Try a demo account first. The terms and privacy policy are in the app under Settings, Legal.$\r$\n$\r$\nNo admin rights are needed."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !define MUI_COMPONENTSPAGE_SMALLDESC
@@ -94,6 +94,7 @@ Section "OpenView (required)" SecApp
   File /oname=OpenView.exe "..\target\x86_64-pc-windows-gnu\release\openview.exe"
   File "..\LICENSE"
   File "..\THIRD_PARTY_NOTICES.md"
+  File "..\assets\licenses.txt"
   File "..\assets\fonts\OFL.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "OpenView"
@@ -154,6 +155,7 @@ Section "Uninstall"
   Delete "$INSTDIR\OpenView.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
+  Delete "$INSTDIR\licenses.txt"
   Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
