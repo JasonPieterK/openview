@@ -229,6 +229,7 @@ pub(super) struct Trading {
     split: Option<(u64, [String; 3])>,
     history: bool,
     days: u32,
+    pub ask_one_click: bool,
 }
 
 /// A typed amount of money; empty means none.
@@ -399,6 +400,21 @@ impl Trading {
 
     pub fn one_click(&self) -> bool {
         self.account.as_ref().is_some_and(|a| a.login != 0 && a.login == self.prefs.one_click_login)
+    }
+
+    /// Switching it off is at once; switching it on shows the warning first.
+    pub fn want_one_click(&mut self, on: bool) {
+        self.ask_one_click = on;
+        if !on {
+            self.set_one_click(false);
+        }
+    }
+
+    /// One-click never carries over to another account, even on a return to the first.
+    pub fn one_click_follows(&mut self, login: u64) {
+        if login != self.prefs.one_click_login {
+            self.prefs.one_click_login = 0;
+        }
     }
 
     pub fn set_one_click(&mut self, on: bool) {
@@ -593,6 +609,31 @@ impl App {
         } else {
             self.trade.bulk = Some(b);
         }
+    }
+
+    /// What one-click means, accepted each time it is switched on.
+    pub(super) fn one_click_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        let t = motion::presence(ctx, egui::Id::unique("one-click-t"), self.trade.ask_one_click);
+        if t <= 0.0 {
+            return;
+        }
+        let demo = self.trade.account.as_ref().is_some_and(|a| a.demo);
+        let (mut open, mut yes, mut no) = (true, false, false);
+        dialog(ctx, "Turn on one-click trading?", "one-click", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(380.0));
+            let kind = if demo { "Demo account" } else { "REAL ACCOUNT: real money" };
+            ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if demo { pal.mute } else { pal.down }).font(bold(12.0)));
+            ui.label("Buy, sell, close and dragged stops go to your broker on one press, with no confirmation and no undo. So do buttons that close many positions, and orders from an agent you allowed to trade.");
+            ui.label("The price can move before your broker fills. You are responsible for every order.");
+            ui.horizontal(|ui| {
+                yes = ui.add(egui::Button::new(RichText::new("I understand, turn on").color(pal.on)).fill(pal.accent)).clicked();
+                no = ui.button("Cancel").clicked();
+            });
+        });
+        if yes {
+            self.trade.set_one_click(true);
+        }
+        self.trade.ask_one_click &= open && !yes && !no;
     }
 
     /// One confirmation for many positions.
@@ -1145,9 +1186,9 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let mut on = self.trade.one_click();
                 let text = RichText::new(format!("{}  One-click {}", icon::LIGHTNING, if on { "on" } else { "off" })).font(bold(12.0));
-                let res = ui.toggle_value(&mut on, text).on_hover_text("On: every button acts on one press, with no confirmation box. It switches off when the MetaTrader account changes.");
+                let res = ui.toggle_value(&mut on, text).on_hover_text("On: every button acts on one press, with no confirmation box. You read a warning first. It switches off when the MetaTrader account changes.");
                 if res.changed() {
-                    self.trade.set_one_click(on);
+                    self.trade.want_one_click(on);
                 }
             });
         });

@@ -8,10 +8,13 @@
 | ureq, tungstenite | MIT or Apache-2.0 |
 | native-tls | MIT or Apache-2.0 |
 | serde, serde_json, chrono | MIT or Apache-2.0 |
+| pine-builtins, pine-interpreter, pine-parser and related (`vendor/`, changed) | MPL-2.0, from https://github.com/ferranbt/pinecone |
+
+The full list of parts, with every licence text, is in `assets/licenses.txt`: it is installed with the app and shown under Settings, Legal. Make it again with `python3 scripts/licenses.py`.
 
 Indicator tests compare against [TA-Lib](https://ta-lib.org/) (BSD). It is not shipped.
 
-OpenView is not affiliated with TradingView, MetaQuotes or Binance.
+OpenView is not affiliated with TradingView, MetaQuotes, Binance, Google or GitHub. Their names and the coin marks belong to their owners.
 
 ## cryptocurrency-icons
 

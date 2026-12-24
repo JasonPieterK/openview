@@ -376,6 +376,9 @@ impl App {
         }
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("{}  Delete account", icon::TRASH)).on_hover_text("Opens a mail that asks us to delete the account and its data").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("mailto:support@360framed.com?subject=Delete%20my%20OpenView%20account"));
+            }
             if ui.button(format!("{}  Sign out", icon::SIGN_OUT)).on_hover_text("Your settings stay on this device").clicked() {
                 let _ = a.ask.send(Ask::SignOut);
             }
@@ -553,7 +556,10 @@ impl App {
                 let _ = a.ask.send(Ask::Browser(id));
             }
         }
-        ui.vertical_centered(|ui| ui.label(RichText::new("or with email").size(12.0).color(pal.mute)));
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("By continuing you accept the terms and privacy policy, in Settings, Legal.").size(11.5).color(pal.mute));
+            ui.label(RichText::new("or with email").size(12.0).color(pal.mute));
+        });
         let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hide: bool| {
             ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(hide).margin(egui::Margin { left: 12, right: 40, top: 10, bottom: 10 }).background_color(pal.panel2).desired_width(f32::INFINITY))
         };

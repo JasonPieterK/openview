@@ -2,16 +2,17 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenView: privacy</title><style>body{margin:0 auto;max-width:44rem;padding:24px 18px 80px;font:17px/1.65 "Segoe UI",system-ui,sans-serif;color:#17202e;background:#fff}h1{font-size:2rem;line-height:1.15}h2{margin-top:2.2em;border-top:1px solid #d5dae2;padding-top:1em;font-size:1.25rem}a{color:#2457c5}@media(prefers-color-scheme:dark){body{background:#111418;color:#e3e7ec}h2{border-color:#2a313b}a{color:#5b8def}}</style></head><body>
 <p><a href="/">OpenView</a></p>
 <h1>Privacy</h1>
-<p>OpenView is a chart and MetaTrader 5 trading app published by Jason. Last updated 24 December 2026. You can use it without an account. See also the <a href="/terms/">terms of use</a>.</p>
+<p>OpenView is a free chart and MetaTrader 5 trading app published by Jason ("we"). Last updated 24 December 2026. You can use it without an account. See also the <a href="/terms/">terms of use</a> and <a href="/one-click/">one-click and automatic orders</a>.</p>
 <h2>What stays on your computer</h2>
 <ul>
 <li>Your settings, drawings, trading preferences, sign-in token and error log are files in <code>%APPDATA%\OpenView</code> (on Android, in the app's private storage). Without an account, your settings and drawings are not sent to us.</li>
-<li>Uninstalling keeps these files. Delete that folder to remove them.</li>
+<li>Uninstalling on Windows keeps these files: delete that folder to remove them. Uninstalling on Android removes them.</li>
 <li>The app has no ads, analytics or tracking.</li>
 </ul>
 <h2>If you sign in</h2>
 <ul>
 <li>Accounts run on Supabase. It stores your email address and, for password sign-in, a protected form of your password.</li>
+<li>On Android 14 or newer, Google sign-in can use the account sheet of your phone. OpenView receives only the sign-in token for the account you pick.</li>
 <li>With Google or GitHub sign-in, Supabase receives your email address and the basic profile that service shares, such as your name and picture. We do not get your Google or GitHub password, or access to your mail or files.</li>
 <li>Sync stores your layouts, drawings, watchlist, price alerts, indicators, your own formulas and Pine Script code, drawing styles, colours, levels and app settings, so they follow you to your other devices.</li>
 <li>A new email account is confirmed by a link in a mail that Supabase sends. A password reset is mailed the same way.</li>
@@ -36,17 +37,21 @@
 <h2>Other services</h2>
 <ul>
 <li>Crypto prices come from Binance, which sees your internet address, as any website does.</li>
-<li>The app contacts Supabase when you open the Account window or use an account.</li>
+<li>The app contacts Supabase only for accounts: when you open the Account or Security settings or the sign-in window, and while you are signed in.</li>
 <li>Downloads come from GitHub. This website is served by our web host, which keeps ordinary server logs. Their own privacy policies apply.</li>
 </ul>
-<h2>Delete your data</h2>
+<h2 id="delete">Delete your account and data</h2>
 <ul>
-<li>Reset account, in the app's Account window, replaces your synced settings and drawings with new ones. It keeps the account, your email address and any phone price copy.</li>
-<li>To delete the account and everything stored with it, email <a href="mailto:support@360framed.com">support@360framed.com</a> from the account's address.</li>
+<li>In the app: Settings, Account, Delete account. It opens a mail to us. Or email <a href="mailto:support@360framed.com?subject=Delete%20my%20OpenView%20account">support@360framed.com</a> from the account's address with the subject "Delete my OpenView account".</li>
+<li>We delete the account, its email address, synced settings, drawings, scripts and any phone price copy. Copies in our provider's backups expire on its schedule.</li>
+<li>Settings, Account, Reset account only replaces synced settings and drawings with new ones. It does not delete the account.</li>
+<li>Files on your own device: see "What stays on your computer". Data at your broker or in MetaTrader is not ours and is not touched.</li>
 </ul>
 <h2>How long, and your rights</h2>
 <ul>
-<li>Account data is kept until you ask us to delete the account. You can ask for a copy, a correction or deletion by email.</li>
+<li>Account data is kept until you ask us to delete the account.</li>
+<li>You can ask for a copy, a correction or deletion, or withdraw consent, by email. Indonesia's personal data protection law (UU 27/2022) and laws where you live may give you more rights, including complaining to a regulator.</li>
+<li>We use account data only to run sign-in and sync, which you ask for by signing in.</li>
 <li>Supabase may store data on servers outside your country.</li>
 <li>OpenView is not for children under 13, or under the age your country requires for trading or accounts.</li>
 <li>If this policy changes, this page shows the new date.</li>

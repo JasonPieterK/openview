@@ -118,6 +118,8 @@ pub struct App {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "typing.rs"]
 mod typing;
+#[path = "legal.rs"]
+mod legal;
 #[path = "app_agent.rs"]
 mod app_agent;
 
@@ -434,7 +436,10 @@ impl App {
                     self.status.insert(src_id(src), (ok, text));
                 }
                 Event::Specs(list) => self.trade.specs = list.into_iter().map(|s| (s.name.clone(), s)).collect(),
-                Event::Account(a) => self.trade.account = Some(a),
+                Event::Account(a) => {
+                    self.trade.one_click_follows(a.login);
+                    self.trade.account = Some(a);
+                }
                 Event::Positions(p) => self.trade.positions = p,
                 Event::Deals(d) => {
                     let newest = d.iter().map(|d| d.ticket).max().unwrap_or(0);
@@ -1813,6 +1818,7 @@ impl App {
             self.trade.has_bulk(),
             self.trade.guards,
             self.trade.has_split(),
+            self.trade.ask_one_click,
         ]
         .iter()
         .enumerate()
@@ -1839,6 +1845,7 @@ impl App {
         self.account_open &= !on(9);
         self.signals_open &= !on(10);
         self.trade.close(on(11), on(12), on(13), on(14));
+        self.trade.ask_one_click &= !on(15);
     }
 
     /// Only one dialog is up: a new one closes the rest, and so does a click on
@@ -2060,6 +2067,7 @@ impl eframe::App for App {
         self.account_window(&ctx);
         self.signal_window(&ctx);
         self.ticket_window(&ctx, pal);
+        self.one_click_window(&ctx, pal);
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);

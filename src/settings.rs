@@ -6,7 +6,7 @@ use crate::theme::{self, ui_font};
 pub(super) const ACCOUNT: usize = 6;
 pub(super) const SECURITY: usize = 7;
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     (icon::PALETTE, "Appearance"),
     (icon::CHART_LINE, "Chart"),
     (icon::LAYOUT, "Layout"),
@@ -15,6 +15,7 @@ const PAGES: [(&str, &str); 8] = [
     (icon::KEYBOARD, "Keys"),
     (icon::USER_CIRCLE, "Account"),
     (icon::SHIELD_CHECK, "Security"),
+    (icon::SCALES, "Legal"),
 ];
 
 const KEYS: [(&str, &str); 17] = [
@@ -105,6 +106,7 @@ impl App {
                     });
                 }
                 ACCOUNT => section(ui, "Account", |ui| self.account_body(ui)),
+                8 => self.legal_page(ui),
                 _ => {
                     section(ui, "Password", |ui| self.password_body(ui));
                     section(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
@@ -226,7 +228,8 @@ impl App {
             });
             let mut one = self.trade.one_click();
             if ui.add_enabled(self.trade.account.is_some(), egui::Checkbox::new(&mut one, "One-click trading (no confirmation box)")).changed() {
-                self.trade.set_one_click(one);
+                self.trade.want_one_click(one);
+                self.settings = None;
             }
         });
         section(ui, "Local agent", |ui| {
@@ -236,6 +239,7 @@ impl App {
                 ui.label("Largest order it may send (lots)");
                 ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
             });
+            ui.label(RichText::new("With One-click on, the agent's orders go without a confirmation box.").size(11.5));
         });
         ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(11.5));
     }
