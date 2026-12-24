@@ -63,6 +63,15 @@ impl App {
                         self.state.dark = !self.state.dark;
                         ui.close();
                     }
+                    let shown = |hidden: bool| if hidden { "Show" } else { "Hide" };
+                    if item(ui, &format!("{}  {} indicator names", icon::TAG, shown(self.state.hide_tags))) {
+                        self.state.hide_tags = !self.state.hide_tags;
+                        ui.close();
+                    }
+                    if item(ui, &format!("{}  {} buy and sell", icon::ARROWS_DOWN_UP, shown(self.state.hide_ticket))) {
+                        self.state.hide_ticket = !self.state.hide_ticket;
+                        ui.close();
+                    }
                     if item(ui, &format!("{}  {}", icon::USER_CIRCLE, "Account")) {
                         self.account_open = true;
                         ui.close();

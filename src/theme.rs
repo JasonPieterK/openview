@@ -163,13 +163,14 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
     v.window_fill = p.panel2;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.panel2;
-    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_stroke = Stroke::NONE;
     v.window_corner_radius = CornerRadius::same(14);
     v.window_shadow = egui::Shadow { offset: [0, 14], blur: 34, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 45 }) };
     v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 38 }) };
     v.menu_corner_radius = CornerRadius::same(12);
     v.selection.bg_fill = p.accent.gamma_multiply(0.22);
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    // No borders anywhere: the colour is still used for selected text.
+    v.selection.stroke = Stroke::new(0.0, p.accent);
     v.hyperlink_color = p.accent;
     for (w, fill) in [
         (&mut v.widgets.noninteractive, p.panel),
@@ -188,11 +189,10 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
     // Buttons swell a little under the pointer and give when pressed, app-wide.
     v.widgets.hovered.expansion = 1.5;
     v.widgets.active.expansion = -1.0;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.45));
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     // Checkboxes and sliders use bg_fill: keep them visible on popups.
     v.widgets.inactive.bg_fill = p.line;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    v.widgets.noninteractive.bg_stroke = Stroke::NONE;
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.ink);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {

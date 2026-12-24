@@ -573,6 +573,12 @@ impl App {
                 if tool_button(ui, pal, glyph, tip, false) {
                     self.state.dark = !self.state.dark;
                 }
+                if tool_button(ui, pal, icon::TAG, "Hide or show indicator names", self.state.hide_tags) {
+                    self.state.hide_tags = !self.state.hide_tags;
+                }
+                if tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", self.state.hide_ticket) {
+                    self.state.hide_ticket = !self.state.hide_ticket;
+                }
                 ui.menu_button(RichText::new(icon::LAYOUT).size(18.0), |ui| {
                     for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
                         if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
@@ -1581,6 +1587,8 @@ impl App {
             let mut none_pending = Vec::new();
             let cx = Ctx {
                 pal,
+                hide_tags: self.state.hide_tags,
+                hide_ticket: self.state.hide_ticket,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -1918,25 +1926,25 @@ impl eframe::App for App {
         let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
         if phone::compact(&ctx) {
-            egui::Panel::top("phone-top").frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
-            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
+            egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         } else {
-            egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
-            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            egui::Panel::top("top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
             if self.trade.prefs.panel && !cfg!(target_os = "android") {
                 let most = (ctx.content_rect().height() * 0.75).max(200.0);
-                egui::Panel::bottom("trade").resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+                egui::Panel::bottom("trade").show_separator_line(false).resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
             }
             let mut drawing = !self.home;
-            egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
+            egui::Panel::left("tools").show_separator_line(false).exact_size(44.0).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
-            egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
+            egui::Panel::right("watch").show_separator_line(false).default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
-            egui::Panel::bottom("replay").frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
+            egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
             // The dashboard and the charts fade into each other.
             let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
             if self.home {
@@ -1947,7 +1955,6 @@ impl eframe::App for App {
                 self.charts(ui, pal);
             }
         });
-        motion::ripples(&ctx, pal.accent);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);
@@ -1973,7 +1980,7 @@ impl eframe::App for App {
         if t > 0.0 {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0)).extend());
                 });
             });

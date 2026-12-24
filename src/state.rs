@@ -151,6 +151,9 @@ pub struct State {
     /// Saved drawing styles, by name.
     pub templates: Vec<(String, crate::draw::Look)>,
     pub show_watch: bool,
+    /// Keep the indicator names and the chart's buy and sell buttons out of sight.
+    pub hide_tags: bool,
+    pub hide_ticket: bool,
     pub signals: crate::signals::Settings,
     /// Ease panels, prices and transitions.
     pub motion: bool,
@@ -194,6 +197,8 @@ impl Default for State {
             alerts: Vec::new(),
             templates: Vec::new(),
             show_watch: true,
+            hide_tags: false,
+            hide_ticket: false,
             signals: Default::default(),
             motion: true,
             smc: Default::default(),

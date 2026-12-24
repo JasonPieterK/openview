@@ -180,6 +180,8 @@ pub struct Trade {
 
 pub struct Ctx<'a> {
     pub pal: Palette,
+    pub hide_tags: bool,
+    pub hide_ticket: bool,
     pub bars: &'a [Bar],
     pub compare: Option<&'a [Bar]>,
     pub drawings: &'a mut Vec<Drawing>,
@@ -542,7 +544,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let shown = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.45);
     painter.multiply_opacity(0.15 + 0.85 * shown);
     if cx.active {
-        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.55)), StrokeKind::Inside);
+        painter.hline(rect.x_range().shrink(rect.width() * 0.35), rect.top() + 1.5, Stroke::new(3.0, pal.accent));
     }
     let tf = TIMEFRAMES[pane.tf].2;
     let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
@@ -1193,7 +1195,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
     for (k, &si) in subs.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left(), price_bottom + sub_h * k as f32), vec2(width, sub_h));
-        painter.hline(rect.x_range(), r.top(), Stroke::new(1.0, pal.line));
+        painter.hline(rect.x_range(), r.top(), Stroke::new(4.0, pal.bg));
         let o = &view.studies[si];
         let vals = o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()).chain(o.levels.iter().copied());
         let Some((mut a, mut b)) = range(vals) else { continue };
@@ -1251,8 +1253,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         readout.push((r, s));
     }
-    painter.vline(plot_right, rect.y_range(), Stroke::new(1.0, pal.line));
-    painter.hline(rect.x_range(), rect.bottom() - TIME_H, Stroke::new(1.0, pal.line));
 
     // Drawings.
     let to_px = |a: &Anchor| (x(index_of(bars, tf, a.t)), scale.y(a.p));
@@ -1434,7 +1434,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     pos.y += 22.0;
 
     // One press to the order box: sell at bid, volume, buy at ask.
-    if let (Some(t), Some((bid, ask))) = (&cx.trade, cx.bid_ask) {
+    if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
         if view.replay.is_none() && rect.width() > 320.0 {
             let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
                 let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1494,7 +1494,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         (eye, e, r)
     };
-    if let Some(other) = &pane.compare {
+    // Names stop at the bottom of the price area instead of running into the panes below.
+    let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
+    let mut left_out = 0;
+    if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
         let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None);
         if remove {
             actions.push(Action::RemoveCompare);
@@ -1502,7 +1505,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         pos.y += 18.0;
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
-        if on {
+        if on && !cx.hide_tags && !full(pos) {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
             if edit {
                 actions.push(Action::OpenStructure);
@@ -1520,7 +1523,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
         let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         let text = format!("{} {}   {}{note}", name, params.join(" "), values.join("  "));
+        if cx.hide_tags {
+            k += usize::from(!(overlay || s.hidden_on(pane.tf)));
+            continue;
+        }
         let at = if overlay || s.hidden_on(pane.tf) {
+            if full(pos) {
+                left_out += 1;
+                ci += o.plots.len().max(1);
+                continue;
+            }
             let at = pos;
             pos.y += 18.0;
             at
@@ -1543,6 +1555,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if remove {
             actions.push(Action::RemoveStudy(i));
         }
+    }
+    if left_out > 0 {
+        painter.text(pos + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("+{left_out} more"), mono(11.0), pal.mute);
     }
     if drawing_tool && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

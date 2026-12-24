@@ -2,7 +2,7 @@
 
 use crate::chart::price;
 use crate::theme::{bold, mono, Palette};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke};
 use openview::overlays::{Range, LEVEL_NAMES};
 use openview::smc::{Item, Level};
 
@@ -154,7 +154,6 @@ pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str) {
         painter.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, label, mono(10.0), color);
     } else {
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.24));
-        painter.rect_stroke(r, 0.0, Stroke::new(1.0, color.gamma_multiply(0.6)), StrokeKind::Inside);
         painter.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, label, mono(10.0), color);
     }
 }

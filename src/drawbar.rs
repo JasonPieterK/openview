@@ -1,11 +1,8 @@
-//! The two floating bars of TradingView: favourite drawing tools, and the
-//! controls of the selected drawing. Both can be dragged anywhere.
+//! The controls of the selected drawing, in a bar that can be dragged anywhere.
 
 use super::*;
 use eframe::egui::color_picker::{color_edit_button_srgba, Alpha};
 use openview::draw::{Drawing, Look};
-
-const FAVOURITES: [Tool; 10] = [Tool::Trend, Tool::HLine, Tool::Channel, Tool::Arrow, Tool::Rect, Tool::FibRetracement, Tool::FibExtension, Tool::Text, Tool::Measure, Tool::Brush];
 
 /// A small floating strip with a grip to move it by.
 fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palette, body: impl FnOnce(&mut egui::Ui)) {
@@ -32,26 +29,6 @@ fn swatch(ui: &mut egui::Ui, glyph: &str, tip: &str, value: &mut Option<[u8; 4]>
 
 impl App {
     pub(super) fn drawing_bars(&mut self, ctx: &egui::Context, pal: Palette, chart: Rect) {
-        if phone::compact(ctx) && self.selected.is_none() {
-            return;
-        }
-        // The first frames can be laid out before the window has its size.
-        if !phone::compact(ctx) && ctx.cumulative_frame_nr() > 10 {
-            let at = pos2(chart.center().x, chart.bottom() - 70.0);
-            let mut picked = None;
-            strip(ctx, "favourite-tools", at, chart, pal, |ui| {
-                for tool in FAVOURITES {
-                    if tool_button(ui, pal, tool_glyph(tool), tool.name(), self.tool == Some(tool)) {
-                        picked = Some(tool);
-                    }
-                }
-            });
-            if let Some(tool) = picked {
-                self.tool = (self.tool != Some(tool)).then_some(tool);
-                self.pending.clear();
-                self.selected = None;
-            }
-        }
         self.selection_bar(ctx, pal, chart);
     }
 

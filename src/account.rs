@@ -416,7 +416,7 @@ impl App {
             if !on {
                 p.multiply_opacity(0.45);
             }
-            p.rect(body, 8.0, fill.lerp_to_gamma(Color32::GRAY, shade), Stroke::new(1.0, Color32::from_rgb(116, 119, 117)), egui::StrokeKind::Inside);
+            p.rect(body, 8.0, fill.lerp_to_gamma(Color32::GRAY, shade), Stroke::NONE, egui::StrokeKind::Inside);
             let text = p.layout_no_wrap(label.to_string(), bold(14.0), ink);
             let left = body.center().x - (text.size().x + 30.0) / 2.0;
             p.image(mark.id(), Rect::from_min_size(pos2(left, body.center().y - 10.0), vec2(20.0, 20.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
