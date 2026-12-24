@@ -170,6 +170,28 @@ impl Client {
         }
     }
 
+    /// Finish a sign-in made with Google itself: trade its code for Google's proof of
+    /// who this is, and hand that proof to the account server.
+    pub fn google(&mut self, token_url: &str, client: (&str, &str), code: &str, verifier: &str, nonce: &str) -> Result<String, String> {
+        let form = [("client_id", client.0), ("client_secret", client.1), ("code", code), ("code_verifier", verifier), ("grant_type", "authorization_code"), ("redirect_uri", &crate::oauth::redirect())];
+        let offline = |_| errors::SIGN_IN.report("Google cannot be reached");
+        let mut response = self.http.post(token_url).send_form(form).map_err(offline)?;
+        let status = response.status().as_u16();
+        let text = response.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let Some(id_token) = v["id_token"].as_str().filter(|_| status < 300) else {
+            return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
+        };
+        let body = json!({"provider": "google", "id_token": id_token, "nonce": nonce});
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=id_token", Some(&body), "")?;
+        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
+        if status < 300 && self.take_session(&email, &v) {
+            Ok("Signed in".into())
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        }
+    }
+
     pub fn set_password(&mut self, password: &str) -> Result<String, String> {
         self.call("PUT", "/auth/v1/user", Some(&json!({"password": password})), "")?;
         Ok("Password changed".into())
@@ -401,6 +423,45 @@ mod tests {
         let hostile = json!({"agent_control": false, "phone_relay": true, "dark": false});
         let got = merged(&mine, &hostile).unwrap();
         assert!(got.agent_control && !got.phone_relay && !got.dark);
+    }
+
+    /// A stand-in for Google and the account server: the code becomes a session.
+    #[test]
+    fn signs_in_with_google_itself() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let answers = [r#"{"id_token":"proof"}"#, r#"{"access_token":"a","refresh_token":"r","user":{"email":"a@example.com"}}"#];
+            for (body, stream) in answers.into_iter().zip(server.incoming().flatten()) {
+                let mut r = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut len) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    head += &line;
+                }
+                r.take(len).read_to_string(&mut head).unwrap();
+                seen.push(head);
+                write!(&stream, "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            seen
+        });
+        let path = std::env::temp_dir().join(format!("openview-google-{}.json", std::process::id()));
+        let mut c = Client::new(&base, path.clone());
+        c.google(&format!("{base}/token"), ("id", "sec"), "the-code", "ver", "raw-nonce").unwrap();
+        let seen = handle.join().unwrap();
+        assert!(seen[0].contains("code=the-code") && seen[0].contains("code_verifier=ver"), "{}", seen[0]);
+        assert!(seen[1].contains("grant_type=id_token") && seen[1].contains(r#""id_token":"proof""#) && seen[1].contains("raw-nonce"), "{}", seen[1]);
+        assert_eq!(c.session.as_ref().unwrap().email, "a@example.com");
+        assert!(crate::oauth::google_url("id", "ch", "raw-nonce").contains("nonce=") && !crate::oauth::google_url("id", "ch", "raw-nonce").contains("raw-nonce"));
+        let _ = std::fs::remove_file(path);
     }
 
     /// A stand-in server: an expired token is renewed once and the call repeated.

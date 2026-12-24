@@ -15,6 +15,36 @@ pub fn redirect() -> String {
     format!("http://127.0.0.1:{PORT}/callback")
 }
 
+/// OpenView's own Google "Desktop app" client, given at build time. Google's screen then
+/// names OpenView instead of the account server. Until both are set, Google sign-in goes
+/// through the account server as before.
+pub const GOOGLE_CLIENT_ID: &str = match option_env!("OPENVIEW_GOOGLE_CLIENT_ID") {
+    Some(v) => v,
+    None => "REPLACE_ME_GOOGLE_CLIENT_ID",
+};
+/// Google does not treat a desktop client's secret as confidential, but it stays out of the code.
+pub const GOOGLE_CLIENT_SECRET: &str = match option_env!("OPENVIEW_GOOGLE_CLIENT_SECRET") {
+    Some(v) => v,
+    None => "REPLACE_ME_GOOGLE_CLIENT_SECRET",
+};
+pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// Google allows this flow for computers, not for phone apps.
+pub fn google_direct() -> bool {
+    let set = |v: &str| !v.is_empty() && !v.starts_with("REPLACE_ME");
+    !cfg!(target_os = "android") && set(GOOGLE_CLIENT_ID) && set(GOOGLE_CLIENT_SECRET)
+}
+
+/// The page to open. `nonce` is the secret whose fingerprint Google puts in its answer,
+/// so that answer is good for this sign-in only.
+pub fn google_url(client_id: &str, challenge: &str, nonce: &str) -> String {
+    let fingerprint: String = Sha256::digest(nonce.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={client_id}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&prompt=select_account&code_challenge={challenge}&code_challenge_method=S256&nonce={fingerprint}",
+        redirect()
+    )
+}
+
 /// (verifier, challenge).
 pub fn pkce() -> Option<(String, String)> {
     let mut raw = [0u8; 48];

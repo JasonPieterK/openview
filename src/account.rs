@@ -136,6 +136,20 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
             Ask::Providers => c.providers().map(|(g, h)| {
                 tell(Told::Providers(g, h));
             }),
+            Ask::Browser("google") if oauth::google_direct() => (|| {
+                let none = || openview::errors::SIGN_IN.report("no random numbers");
+                let (verifier, challenge) = oauth::pkce().ok_or_else(none)?;
+                let (nonce, _) = oauth::pkce().ok_or_else(none)?;
+                let waiting = oauth::listen(oauth::PORT).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
+                browse(&oauth::google_url(oauth::GOOGLE_CLIENT_ID, &challenge, &nonce));
+                tell(Told::Message("Finish in your browser".into()));
+                let code = waiting.code(Duration::from_secs(180)).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
+                let done = c.google(oauth::GOOGLE_TOKEN_URL, (oauth::GOOGLE_CLIENT_ID, oauth::GOOGLE_CLIENT_SECRET), &code, &verifier, &nonce)?;
+                agreed = None;
+                stamp.clear();
+                tell(Told::Message(done));
+                Ok(())
+            })(),
             Ask::Browser(provider) => through_browser(&mut c, &tell, 3, |c, challenge| {
                 browse(&c.authorize_url(provider, challenge));
                 tell(Told::Message("Finish in your browser".into()));
@@ -326,7 +340,10 @@ impl App {
         let mut close = false;
         egui::Area::new(egui::Id::unique("sign-in-page")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_opacity(t);
-            ui.painter().rect_filled(screen, 0.0, pal.bg);
+            // The page's colour runs under the system's bars; its content does not.
+            let mut behind = ui.painter().clone();
+            behind.set_clip_rect(ui.ctx().viewport_rect());
+            behind.rect_filled(ui.ctx().viewport_rect(), 0.0, pal.bg);
             ui.interact(screen, ui.scope_id().with("shield"), Sense::click_and_drag());
             let back = Rect::from_min_size(screen.min + vec2(16.0, 16.0), vec2(90.0, 30.0));
             close = ui.put(back, egui::Button::new(format!("{}  Back", icon::ARROW_LEFT))).clicked();
