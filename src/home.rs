@@ -22,7 +22,6 @@ pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, s
     let (fill, ink) = if solid { (color, Color32::WHITE) } else { (color.gamma_multiply(0.16), color) };
     egui::Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.55)))
         .corner_radius(99)
         .inner_margin(egui::Margin::symmetric(9, 2))
         .show(ui, |ui| {
@@ -37,7 +36,7 @@ pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, s
 
 /// A card with a coloured title.
 fn card(ui: &mut egui::Ui, pal: Palette, glyph: &str, title: &str, color: Color32, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(pal.panel2).stroke(Stroke::new(1.0, color.gamma_multiply(0.28))).corner_radius(14).inner_margin(16).show(ui, |ui| {
+    egui::Frame::new().fill(pal.panel2).corner_radius(14).inner_margin(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (spot, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
@@ -165,7 +164,7 @@ impl App {
             return;
         };
         let (color, glyph, kind) = if a.demo { (BLUE, icon::GRADUATION_CAP, "DEMO ACCOUNT") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
-        egui::Frame::new().fill(BLUE.gamma_multiply(0.14)).stroke(Stroke::new(1.0, BLUE.gamma_multiply(0.4))).corner_radius(18).inner_margin(20).show(ui, |ui| {
+        egui::Frame::new().fill(BLUE.gamma_multiply(0.14)).corner_radius(18).inner_margin(20).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let narrow = ui.available_width() < 460.0;
             let server = format!("{} · {}", a.login, a.server);
@@ -201,7 +200,7 @@ impl App {
                     let lift = motion::presence(c[k].ctx(), res.id, res.hovered());
                     let rect = rect.translate(vec2(0.0, -3.0 * lift));
                     let p = c[k].painter();
-                    p.rect(rect, 14.0, color.gamma_multiply(0.10 + 0.06 * lift), Stroke::new(1.0, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                    p.rect(rect, 14.0, color.gamma_multiply(0.10 + 0.06 * lift), Stroke::NONE, egui::StrokeKind::Inside);
                     icon_spot(p, rect.right_top() + vec2(-24.0, 24.0), 14.0 + 2.0 * lift, glyph, *color);
                     p.text(rect.left_top() + vec2(14.0, 16.0), Align2::LEFT_CENTER, *name, bold(11.5), pal.mute);
                     p.text(rect.left_top() + vec2(14.0, 50.0), Align2::LEFT_CENTER, value, mono(20.0), *ink);
@@ -276,7 +275,7 @@ impl App {
                 let quote = self.quotes.get(s).copied();
                 let color = quote.map_or(pal.mute, |q| if q.1 >= 0.0 { pal.up } else { pal.down });
                 let p = ui.painter();
-                p.rect(rect, 12.0, color.gamma_multiply(0.07 + 0.07 * lift), Stroke::new(1.0, color.gamma_multiply(0.35)), egui::StrokeKind::Inside);
+                p.rect(rect, 12.0, color.gamma_multiply(0.07 + 0.07 * lift), Stroke::NONE, egui::StrokeKind::Inside);
                 self.marks.paint(p, rect.left_top() + vec2(20.0, 20.0), s, &path);
                 p.text(rect.left_top() + vec2(38.0, 20.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
                 if let Some((last, change)) = quote {

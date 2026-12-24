@@ -3,7 +3,7 @@
 use crate::extras::{self, Tag};
 use crate::motion;
 use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
@@ -161,6 +161,8 @@ pub enum Action {
     RemoveCompare,
     ToolDone,
     Volume(f64),
+    MoveTicket([f32; 2]),
+    MoveTags([f32; 2]),
     AddAlert(f64),
     OpenSettings,
     Trade(crate::app::trade::Ask),
@@ -180,6 +182,10 @@ pub struct Trade {
 
 pub struct Ctx<'a> {
     pub pal: Palette,
+    pub hide_tags: bool,
+    pub hide_ticket: bool,
+    pub ticket_at: Option<[f32; 2]>,
+    pub tags_at: Option<[f32; 2]>,
     pub bars: &'a [Bar],
     pub compare: Option<&'a [Bar]>,
     pub drawings: &'a mut Vec<Drawing>,
@@ -313,6 +319,24 @@ fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette) {
 
 fn rgba(c: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// A drawing's words, in its own size, weight, alignment and backing.
+fn label(p: &egui::Painter, at: Pos2, text: &str, look: draw::Look, ink: Color32, right: f32) {
+    let font = if look.bold { bold(look.size) } else { ui_font(look.size) };
+    let words = p.layout_no_wrap(text.to_string(), font, ink);
+    let size = words.size();
+    let shift = match look.align {
+        1 => size.x / 2.0,
+        2 => size.x,
+        _ if at.x + size.x > right => size.x,
+        _ => 0.0,
+    };
+    let min = pos2(at.x - shift, at.y - 2.0 - size.y);
+    if let Some(back) = look.back {
+        p.rect_filled(Rect::from_min_size(min, size).expand2(vec2(6.0, 3.0)), 6.0, rgba(back));
+    }
+    p.galley(min, words, ink);
 }
 
 /// What a pasted script draws besides its lines.
@@ -542,7 +566,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let shown = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.45);
     painter.multiply_opacity(0.15 + 0.85 * shown);
     if cx.active {
-        painter.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.accent.gamma_multiply(0.55)), StrokeKind::Inside);
+        painter.hline(rect.x_range().shrink(rect.width() * 0.35), rect.top() + 1.5, Stroke::new(3.0, pal.accent));
     }
     let tf = TIMEFRAMES[pane.tf].2;
     let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
@@ -1193,7 +1217,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
     for (k, &si) in subs.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left(), price_bottom + sub_h * k as f32), vec2(width, sub_h));
-        painter.hline(rect.x_range(), r.top(), Stroke::new(1.0, pal.line));
+        painter.hline(rect.x_range(), r.top(), Stroke::new(4.0, pal.bg));
         let o = &view.studies[si];
         let vals = o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()).chain(o.levels.iter().copied());
         let Some((mut a, mut b)) = range(vals) else { continue };
@@ -1251,8 +1275,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         readout.push((r, s));
     }
-    painter.vline(plot_right, rect.y_range(), Stroke::new(1.0, pal.line));
-    painter.hline(rect.x_range(), rect.bottom() - TIME_H, Stroke::new(1.0, pal.line));
 
     // Drawings.
     let to_px = |a: &Anchor| (x(index_of(bars, tf, a.t)), scale.y(a.p));
@@ -1373,11 +1395,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 Prim::Path(v) => {
                     stroke(&v.iter().map(pt).collect::<Vec<_>>(), line);
                 }
-                Prim::Label(a, t) => {
-                    let anchor = if a.0 > plot_right - 60.0 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
-                    clip.text(pos2(a.0, a.1 - 2.0), anchor, t, mono(11.0), ink);
-                }
+                Prim::Label(a, t) => label(&clip, pos2(a.0, a.1), t, look, ink, plot_right),
             }
+        }
+        // Words typed on any other drawing sit at the middle of its first two points.
+        let own = cx.drawings.get(i).filter(|d| d.tool != Tool::Text && !d.text.is_empty());
+        if let (Some(d), Some(a)) = (own, pts.first()) {
+            let b = pts.get(1).unwrap_or(a);
+            label(&clip, pos2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), &d.text, look, ink, plot_right);
         }
         if *selected {
             for p in pts.iter().take(8) {
@@ -1433,8 +1458,31 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     pos.y += 22.0;
 
+    // A grip that moves a block of the chart; it snaps to the edges and the middle.
+    let area = [rect.left() + 4.0, rect.top() + 4.0, plot_right - rect.left() - 8.0, price_bottom - rect.top() - 8.0];
+    let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
+        let id = ui.scope_id().with((cx.index, "grip", what));
+        let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
+        let color = if res.hovered() || res.dragged() { pal.ink } else { pal.mute.gamma_multiply(0.6) };
+        ui.painter().text(at.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, ui_font(14.0), color);
+        if res.drag_started() {
+            ui.data_mut(|d| d.insert_temp(id, corner));
+        }
+        if !res.dragged() {
+            return None;
+        }
+        let raw: Pos2 = ui.data(|d| d.get_temp(id)).unwrap_or(corner) + res.drag_delta();
+        ui.data_mut(|d| d.insert_temp(id, raw));
+        Some(openview::state::snapped([raw.x, raw.y], area, [size.x, size.y], 18.0))
+    };
+    let place = |at: [f32; 2], size: Vec2| {
+        let [x, y] = openview::state::placed(at, area, [size.x, size.y]);
+        pos2(x, y)
+    };
+
+    let mut pos_y = pos.y;
     // One press to the order box: sell at bid, volume, buy at ask.
-    if let (Some(t), Some((bid, ask))) = (&cx.trade, cx.bid_ask) {
+    if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
         if view.replay.is_none() && rect.width() > 320.0 {
             let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
                 let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1450,6 +1498,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             };
             let wide = ((plot_right - pos.x - 100.0) / 2.0).clamp(90.0, 150.0);
             let size = vec2(wide, 48.0);
+            let block = vec2(size.x * 2.0 + 92.0, 48.0);
+            let below = pos.y + 54.0;
+            let moved = cx.ticket_at;
+            let pos = moved.map_or(pos, |at| place(at, block));
+            if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
+                actions.push(Action::MoveTicket(at));
+            }
             if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
                 actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
             }
@@ -1462,13 +1517,30 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
                 actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
             }
-            pos.y += 54.0;
+            if moved.is_none() {
+                pos_y = below;
+            }
         }
+    }
+
+    pos.y = pos_y;
+    // The indicator names, wherever they were put.
+    if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some() || smc.fib.on || smc.fib_ext.on) {
+        let block = vec2(220.0, 90.0);
+        if let Some(at) = cx.tags_at {
+            pos = place(at, block);
+        }
+        if let Some(at) = grip(ui, Rect::from_min_size(pos - vec2(8.0, 0.0), vec2(10.0, 17.0)), "tags", pos, block) {
+            actions.push(Action::MoveTags(at));
+        }
+        pos.x += 4.0;
     }
 
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
     let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool, on: Option<bool>| -> (bool, bool, bool) {
         let color = if on == Some(false) { pal.mute.gamma_multiply(0.6) } else { color };
+        // Long rows stop at the price scale.
+        let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(plot_right - 2.0, rect.bottom())));
         let g = painter.layout_no_wrap(text, mono(11.0), color);
         let row = Rect::from_min_size(pos, vec2(g.size().x + 62.0, 17.0));
         let over = ui.rect_contains_pointer(row);
@@ -1494,7 +1566,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         (eye, e, r)
     };
-    if let Some(other) = &pane.compare {
+    // Names stop at the bottom of the price area instead of running into the panes below.
+    let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
+    let mut left_out = 0;
+    if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
         let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None);
         if remove {
             actions.push(Action::RemoveCompare);
@@ -1502,7 +1577,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         pos.y += 18.0;
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
-        if on {
+        if on && !cx.hide_tags && !full(pos) {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
             if edit {
                 actions.push(Action::OpenStructure);
@@ -1520,7 +1595,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
         let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         let text = format!("{} {}   {}{note}", name, params.join(" "), values.join("  "));
+        if cx.hide_tags {
+            k += usize::from(!(overlay || s.hidden_on(pane.tf)));
+            continue;
+        }
         let at = if overlay || s.hidden_on(pane.tf) {
+            if full(pos) {
+                left_out += 1;
+                ci += o.plots.len().max(1);
+                continue;
+            }
             let at = pos;
             pos.y += 18.0;
             at
@@ -1543,6 +1627,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if remove {
             actions.push(Action::RemoveStudy(i));
         }
+    }
+    if left_out > 0 {
+        painter.text(pos + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("+{left_out} more"), mono(11.0), pal.mute);
     }
     if drawing_tool && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

@@ -302,7 +302,7 @@ const TEAL: Color32 = Color32::from_rgb(20, 184, 166);
 /// One account figure as a small tile: icon, name, value.
 fn stat(ui: &mut egui::Ui, pal: Palette, glyph: &str, name: &str, value: &str, color: Color32, main: bool) {
     let fill = color.gamma_multiply(if main { 0.16 } else { 0.07 });
-    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, color.gamma_multiply(0.35))).corner_radius(8).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
+    egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(glyph).size(15.0).color(color));
@@ -314,7 +314,7 @@ fn stat(ui: &mut egui::Ui, pal: Palette, glyph: &str, name: &str, value: &str, c
 
 /// A boxed set of actions under one heading.
 fn group(ui: &mut egui::Ui, pal: Palette, glyph: &str, name: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(pal.panel2.gamma_multiply(0.6)).stroke(Stroke::new(1.0, pal.line)).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+    egui::Frame::new().fill(pal.panel2.gamma_multiply(0.6)).corner_radius(10).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = vec2(9.0, 5.0);
             ui.label(RichText::new(format!("{glyph} {name}")).font(bold(10.0)).color(pal.mute));
@@ -1072,7 +1072,7 @@ impl App {
                 if counted {
                     text.append(&format!("{n}"), 8.0, egui::TextFormat { font_id: bold(11.0), color: if on { Color32::WHITE } else { ink }, background: if on { color } else { color.gamma_multiply(0.18) }, expand_bg: 3.0, ..Default::default() });
                 }
-                let button = egui::Button::new(text).fill(color.gamma_multiply(if on { 0.16 } else { 0.05 })).stroke(Stroke::new(1.0, color.gamma_multiply(if on { 0.6 } else { 0.2 }))).corner_radius(8);
+                let button = egui::Button::new(text).fill(color.gamma_multiply(if on { 0.16 } else { 0.05 })).corner_radius(8);
                 if ui.add_enabled(on, button).on_disabled_hover_text(none).clicked() {
                     bulk = Some(kind);
                 }
@@ -1093,7 +1093,7 @@ impl App {
                 let label = if self.trade.locked() { "Locked today" } else if armed { "Auto close on" } else { "Auto close" };
                 let color = if armed { pal.up } else { AMBER };
                 let text = RichText::new(format!("{}  {label}", icon::SHIELD_CHECK)).font(bold(12.5));
-                let button = egui::Button::new(text).fill(color.gamma_multiply(if armed { 0.2 } else { 0.08 })).stroke(Stroke::new(1.0, color.gamma_multiply(0.5))).corner_radius(8);
+                let button = egui::Button::new(text).fill(color.gamma_multiply(if armed { 0.2 } else { 0.08 })).corner_radius(8);
                 if ui.add_enabled(self.trade.account.is_some(), button).on_hover_text("Daily loss limit and profit target").clicked() {
                     self.trade.guards = true;
                     let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
@@ -1116,6 +1116,7 @@ impl App {
         // Line 1: what you are trading and what it is worth now.
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+            self.grip(ui, pal, crate::app::dock::Part::Trade);
             if ui.selectable_label(!self.trade.history, format!("{}  Trade {}", icon::BRIEFCASE, self.trade.positions.len())).clicked() {
                 self.trade.history = false;
             }
@@ -1151,7 +1152,7 @@ impl App {
             });
         });
         if let Some(why) = account.as_ref().and(self.trade.blocked()) {
-            egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).stroke(Stroke::new(1.0, AMBER.gamma_multiply(0.6))).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+            egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
             });

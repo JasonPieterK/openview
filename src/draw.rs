@@ -100,11 +100,18 @@ pub struct Look {
     /// 0 solid, 1 dashed, 2 dotted.
     pub dash: u8,
     pub locked: bool,
+    /// Text size in points.
+    pub size: f32,
+    pub bold: bool,
+    /// Colour behind the text; None has nothing behind it.
+    pub back: Option<[u8; 4]>,
+    /// 0 text starts at its point, 1 centred on it, 2 ends at it.
+    pub align: u8,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Look { color: None, text: None, width: 1.5, dash: 0, locked: false }
+        Look { color: None, text: None, width: 1.5, dash: 0, locked: false, size: 13.0, bold: false, back: None, align: 0 }
     }
 }
 
@@ -336,7 +343,7 @@ pub fn hit(prims: &[Prim], p: P) -> bool {
     prims.iter().any(|s| match s {
         Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
-        Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
+        Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.5 * t.lines().map(str::len).max().unwrap_or(0) as f32 && p.1 >= a.1 - 18.0 * t.lines().count().max(1) as f32 && p.1 <= a.1 + 9.0,
         Prim::Tag(a, t, _) => p.0 <= a.0 && p.0 >= a.0 - 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 7.0,
         Prim::Fill(q) | Prim::Band(q, _) => inside(p, q),
     })

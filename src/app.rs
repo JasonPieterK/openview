@@ -7,6 +7,7 @@ use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
+use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
@@ -75,6 +76,9 @@ pub struct App {
     /// The settings window, and the page it is on.
     settings: Option<usize>,
     settings_page: usize,
+    drawing_open: bool,
+    /// The part of the window being dragged to a new side.
+    dragging: Option<dock::Part>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -112,10 +116,12 @@ mod app_agent;
 
 #[path = "account.rs"]
 mod account;
+#[path = "dock.rs"]
+pub(super) mod dock;
 #[path = "home.rs"]
 mod home;
 #[path = "settings.rs"]
-mod settings;
+pub(super) mod settings;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "drawbar.rs"]
@@ -210,6 +216,18 @@ fn help(ui: &mut egui::Ui, explain: &str) {
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let mut frame = egui::Frame::window(&ctx.global_style());
+    // Where the press that opened it landed.
+    let origin_id = egui::Id::unique((id, "origin"));
+    let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
+    let origin = ctx.data_mut(|d| {
+        if t < 0.15 && *open && d.get_temp::<f32>(origin_id.with("t")).is_none_or(|was| was <= 0.15) {
+            d.insert_temp(origin_id, pressed);
+        }
+        d.insert_temp(origin_id.with("t"), if t >= 1.0 { 1.0_f32 } else { t });
+        d.get_temp::<egui::Pos2>(origin_id).unwrap_or(pressed)
+    });
+    // A circle-like blob that squares off as it grows.
+    frame.corner_radius = egui::CornerRadius::same((14.0 + 40.0 * (1.0 - t)) as u8);
     let radius = frame.corner_radius.nw;
     if blur::ready(ctx) {
         frame.fill = frame.fill.gamma_multiply(0.82);
@@ -223,13 +241,16 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .fade_out(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(anchor, [0.0, y + 26.0 * (1.0 - motion::pop(t))])
+        .anchor(anchor, [0.0, y])
         .show(ctx, |ui| {
             ui.set_opacity(t);
             body(ui);
         });
     if let Some(window) = shown {
-        blur::paint(ctx, window.response.rect, radius, t);
+        let grow = if ctx.global_style().animation_time > 0.0 { 0.2 + 0.8 * motion::pop(t) } else { 1.0 };
+        let shift = origin.to_vec2() * (1.0 - grow);
+        ctx.set_transform_layer(window.response.layer_id, egui::emath::TSTransform::new(shift, grow));
+        blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);
     }
 }
 
@@ -289,6 +310,8 @@ impl App {
             kind_tab: None,
             settings: None,
             settings_page: 0,
+            drawing_open: false,
+            dragging: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some(),
             magnet: false,
             picking: None,
@@ -470,6 +493,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
             let i = self.active;
+            self.grip(ui, pal, dock::Part::Top);
             if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
                 self.home = !self.home;
             }
@@ -502,12 +526,23 @@ impl App {
             let roomy = ui.available_width() > 1500.0;
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
             if wide {
-                for (k, t) in TIMEFRAMES.iter().enumerate() {
-                    if ui.selectable_label(tf == k, t.0).on_hover_text("Time in each candle").clicked() {
-                        self.state.layout.panes[i].tf = k;
-                        self.views[i].reset();
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let color = ui.visuals().selection.bg_fill;
+                let mut chosen = None;
+                ui.scope(|ui| {
+                    ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                    for (k, t) in TIMEFRAMES.iter().enumerate() {
+                        let res = ui.selectable_label(tf == k, t.0);
+                        if tf == k {
+                            chosen = Some(res.rect);
+                        }
+                        if res.on_hover_text("Time in each candle").clicked() {
+                            self.state.layout.panes[i].tf = k;
+                            self.views[i].reset();
+                        }
                     }
-                }
+                });
+                motion::pill(ui, "tf", slot, chosen, color);
             } else {
                 egui::ComboBox::from_id_salt("tf").width(52.0).selected_text(TIMEFRAMES[tf].0).show_ui(ui, |ui| {
                     for (k, t) in TIMEFRAMES.iter().enumerate() {
@@ -573,6 +608,12 @@ impl App {
                 if tool_button(ui, pal, glyph, tip, false) {
                     self.state.dark = !self.state.dark;
                 }
+                if tool_button(ui, pal, icon::TAG, "Hide or show indicator names", self.state.hide_tags) {
+                    self.state.hide_tags = !self.state.hide_tags;
+                }
+                if tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", self.state.hide_ticket) {
+                    self.state.hide_ticket = !self.state.hide_ticket;
+                }
                 ui.menu_button(RichText::new(icon::LAYOUT).size(18.0), |ui| {
                     for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
                         if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
@@ -637,8 +678,12 @@ impl App {
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
+        let flat = ui.available_width() > ui.available_height();
+        let scroll = if flat { egui::ScrollArea::horizontal() } else { egui::ScrollArea::vertical() };
+        scroll.show(ui, |ui| {
+            let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
+            ui.with_layout(line, |ui| {
+                self.grip(ui, pal, dock::Part::Tools);
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -666,9 +711,9 @@ impl App {
                     let res = ui.add(b).on_hover_text(format!("{title}: {}", shown.name()));
                     let mut picked = res.clicked().then_some(shown);
                     if tools.len() > 1 {
-                        let more = egui::Button::new(RichText::new(icon::CARET_RIGHT).size(9.0).color(pal.mute)).min_size(vec2(32.0, 10.0)).small();
+                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(if flat { vec2(10.0, 28.0) } else { vec2(32.0, 10.0) }).small();
                         let more = ui.add(more).on_hover_text(format!("All {}", title.to_lowercase()));
-                        egui::Popup::menu(&more).align(egui::RectAlign::RIGHT_START).show(|ui| {
+                        egui::Popup::menu(&more).align(if flat { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::RIGHT_START }).show(|ui| {
                             for &t in tools {
                                 if ui.selectable_label(self.tool == Some(t), format!("{}   {}", tool_glyph(t), t.name())).clicked() {
                                     picked = Some(t);
@@ -710,6 +755,7 @@ impl App {
 
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
+            self.grip(ui, pal, dock::Part::Watch);
             ui.label(RichText::new("Market watch").font(bold(12.5)).color(pal.mute));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
@@ -1581,6 +1627,10 @@ impl App {
             let mut none_pending = Vec::new();
             let cx = Ctx {
                 pal,
+                hide_tags: self.state.hide_tags,
+                hide_ticket: self.state.hide_ticket,
+                ticket_at: self.state.docks.ticket,
+                tags_at: self.state.docks.tags,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -1664,6 +1714,8 @@ impl App {
                             self.views[i].dirty = true;
                         }
                     }
+                    Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
+                    Action::MoveTags(at) => self.state.docks.tags = Some(at),
                     Action::HideFib(ext) => {
                         if ext {
                             self.state.smc.fib_ext.on = false;
@@ -1900,6 +1952,7 @@ impl eframe::App for App {
         inside.set_clip_rect(free);
         let ui = &mut inside;
         openview::cloud::drawn();
+        theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
         chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
@@ -1910,7 +1963,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
-        let look = format!("{:?}", self.state.look);
+        let look = format!("{:?}", self.state.look) + &self.state.theme.to_string();
         if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
             theme::apply(&ctx, light, self.state.motion, &self.state.look);
             self.styled = (light, self.state.motion, look);
@@ -1918,25 +1971,30 @@ impl eframe::App for App {
         let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
         if phone::compact(&ctx) {
-            egui::Panel::top("phone-top").frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
-            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
+            egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         } else {
-            egui::Panel::top("top").frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
-            egui::Panel::bottom("status").frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            let d = self.state.docks;
+            dock::panel("top", d.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            let flat = |s: Side| matches!(s, Side::Top | Side::Bottom);
             if self.trade.prefs.panel && !cfg!(target_os = "android") {
-                let most = (ctx.content_rect().height() * 0.75).max(200.0);
-                egui::Panel::bottom("trade").resizable(true).default_size(190.0).size_range(90.0..=most).frame(frame(6)).show(ui, |ui| self.trade_panel(ui, pal));
+                let (size, range) = if flat(d.trade) { (190.0, 90.0..=(ctx.content_rect().height() * 0.75).max(200.0)) } else { (400.0, 320.0..=560.0) };
+                dock::panel("trade", d.trade).resizable(true).default_size(size).size_range(range).frame(frame(6)).show(ui, |ui| {
+                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
+                });
             }
             let mut drawing = !self.home;
-            egui::Panel::left("tools").exact_size(44.0).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
+            dock::panel("tools", d.tools).exact_size(if flat(d.tools) { 40.0 } else { 46.0 }).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
             let mut open = self.state.show_watch;
-            egui::Panel::right("watch").default_size(250.0).size_range(200.0..=360.0).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
+            let (size, range) = if flat(d.watch) { (160.0, 90.0..=320.0) } else { (250.0, 200.0..=360.0) };
+            dock::panel("watch", d.watch).default_size(size).size_range(range).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
             self.state.show_watch = open;
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
-            egui::Panel::bottom("replay").frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
+            egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(1)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
             // The dashboard and the charts fade into each other.
             let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
             if self.home {
@@ -1947,7 +2005,8 @@ impl eframe::App for App {
                 self.charts(ui, pal);
             }
         });
-        motion::ripples(&ctx, pal.accent);
+        self.dock_drag(&ctx, pal);
+        self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
         self.indicator_window(&ctx, pal);
@@ -1973,7 +2032,7 @@ impl eframe::App for App {
         if t > 0.0 {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                egui::Frame::popup(ui.style()).stroke(Stroke::new(1.0, pal.accent)).show(ui, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0)).extend());
                 });
             });
