@@ -286,71 +286,84 @@ impl App {
         if t <= 0.0 {
             return;
         }
-        let mut open = true;
-        // Signed out, this is a full page; signed in, a small window.
+        // Signed out, this is a full page; signed in, a page of the settings.
         if self.account.as_ref().is_some_and(|a| a.email.is_none()) {
             self.sign_in_page(ctx, t);
-            return;
+        } else if self.account_open {
+            self.account_open = false;
+            let choose = self.account.as_ref().is_some_and(|a| a.choose);
+            self.settings = Some(if choose { crate::app::settings::SECURITY } else { crate::app::settings::ACCOUNT });
         }
-        dialog(ctx, "Account", "account", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(320.0));
-            let Some(a) = &mut self.account else {
-                ui.label("The demo has no account.");
-                return;
-            };
-            let choose = a.choose;
-            match a.email.clone() {
-                Some(email) => {
-                    ui.label(format!("{}  Signed in as {email}", icon::USER_CIRCLE));
-                    ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
-                    if cfg!(not(target_os = "android")) {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.state.phone_relay, format!("{}  Send prices to my phone", icon::DEVICE_MOBILE));
-                            help(ui, "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.");
-                        });
-                    }
-                    ui.separator();
-                    ui.label(if choose { "Type your new password" } else { "Change password" });
-                    ui.horizontal(|ui| {
-                        let eye_id = egui::Id::unique("show-password");
-                        let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
-                        ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(!shown).desired_width(180.0));
-                        if ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }).on_hover_text("Show or hide the password").clicked() {
-                            ui.ctx().data_mut(|d| d.insert_temp(eye_id, !shown));
-                        }
-                        if ui.add_enabled(self.login[1].len() >= 8, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
-                            let _ = a.ask.send(Ask::NewPassword(std::mem::take(&mut self.login[1])));
-                            a.choose = false;
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button(format!("{}  Sign out", icon::SIGN_OUT)).on_hover_text("Your settings stay on this device").clicked() {
-                            let _ = a.ask.send(Ask::SignOut);
-                        }
-                        let label = if self.wipe_armed { "Press again to reset" } else { "Reset account" };
-                        if ui.button(RichText::new(format!("{}  {label}", icon::ARROW_COUNTER_CLOCKWISE)).color(if self.wipe_armed { Color32::from_rgb(242, 54, 69) } else { ui.visuals().text_color() }))
-                            .on_hover_text("Puts layouts, drawings and settings back to new, here and on your other devices. It cannot be undone.")
-                            .clicked()
-                        {
-                            if self.wipe_armed {
-                                let fresh = State { agent_control: self.state.agent_control, phone_relay: self.state.phone_relay, ..State::default() };
-                                let _ = a.ask.send(Ask::Wipe(cloud::shareable(&fresh)));
-                                self.state = fresh;
-                                self.active = 0;
-                                self.views.iter_mut().for_each(View::reset);
-                            }
-                            self.wipe_armed = !self.wipe_armed;
-                        }
-                    });
-                }
-                None => {}
+    }
+
+    /// Who is signed in, and what the account does.
+    pub(super) fn account_body(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = &mut self.account else {
+            ui.label("The demo has no account.");
+            return;
+        };
+        let Some(email) = a.email.clone() else {
+            ui.label("Sign in to keep layouts, drawings and settings on all your devices.");
+            if ui.button(format!("{}  Sign in or create an account", icon::USER_CIRCLE)).clicked() {
+                self.account_open = true;
             }
-            if !a.message.is_empty() {
-                ui.label(RichText::new(&a.message).size(12.0));
+            return;
+        };
+        ui.label(format!("{}  Signed in as {email}", icon::USER_CIRCLE));
+        ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
+        if cfg!(not(target_os = "android")) {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.state.phone_relay, format!("{}  Send prices to my phone", icon::DEVICE_MOBILE));
+                help(ui, "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.");
+            });
+        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("{}  Sign out", icon::SIGN_OUT)).on_hover_text("Your settings stay on this device").clicked() {
+                let _ = a.ask.send(Ask::SignOut);
+            }
+            let label = if self.wipe_armed { "Press again to reset" } else { "Reset account" };
+            if ui.button(RichText::new(format!("{}  {label}", icon::ARROW_COUNTER_CLOCKWISE)).color(if self.wipe_armed { Color32::from_rgb(242, 54, 69) } else { ui.visuals().text_color() }))
+                .on_hover_text("Puts layouts, drawings and settings back to new, here and on your other devices. It cannot be undone.")
+                .clicked()
+            {
+                if self.wipe_armed {
+                    let fresh = State { agent_control: self.state.agent_control, phone_relay: self.state.phone_relay, ..State::default() };
+                    let _ = a.ask.send(Ask::Wipe(cloud::shareable(&fresh)));
+                    self.state = fresh;
+                    self.active = 0;
+                    self.views.iter_mut().for_each(View::reset);
+                }
+                self.wipe_armed = !self.wipe_armed;
             }
         });
-        self.account_open &= open;
+        if !a.message.is_empty() {
+            ui.label(RichText::new(&a.message).size(12.0));
+        }
+    }
+
+    /// Change the password, or choose one after following a reset link.
+    pub(super) fn password_body(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
+            ui.label("Sign in first, on the Account page.");
+            return;
+        };
+        ui.label(if a.choose { "Type your new password" } else { "Change password" });
+        ui.horizontal_wrapped(|ui| {
+            let eye_id = egui::Id::unique("show-password");
+            let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
+            ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(!shown).desired_width(200.0));
+            if ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }).on_hover_text("Show or hide the password").clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(eye_id, !shown));
+            }
+            if ui.add_enabled(self.login[1].len() >= 8, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
+                let _ = a.ask.send(Ask::NewPassword(std::mem::take(&mut self.login[1])));
+                a.choose = false;
+            }
+        });
+        if !a.message.is_empty() {
+            ui.label(RichText::new(&a.message).size(12.0));
+        }
     }
 
     fn sign_in_page(&mut self, ctx: &egui::Context, t: f32) {

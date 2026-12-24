@@ -100,10 +100,33 @@ pub const LIGHT: Palette = Palette {
     series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
 };
 
+pub const FAMILIES: [&str; 4] = ["Blue", "Black and yellow", "Green", "Violet"];
+
+/// The theme in use, read by `blend`.
+pub static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// One of the four colour themes, dark or light. Buy and sell keep their own colours.
+pub fn family(k: u8, dark: bool) -> Palette {
+    let base = if dark { DARK } else { LIGHT };
+    // (bg, panel, panel2, line, accent, on accent)
+    let [bg, panel, panel2, line, accent, on] = match (k, dark) {
+        (1, true) => [0x0A0A0A, 0x121212, 0x1C1C1C, 0x2A2A2A, 0xFFD60A, 0x141000],
+        (1, false) => [0xEFEBDD, 0xFFFFFF, 0xF7F3E4, 0xE4DDC6, 0x8A6A00, 0xFFFFFF],
+        (2, true) => [0x0C1411, 0x111C18, 0x192823, 0x24372F, 0x3DD68C, 0x04150D],
+        (2, false) => [0xDCE8E1, 0xFFFFFF, 0xECF5F0, 0xD3E3DA, 0x0B7A4B, 0xFFFFFF],
+        (3, true) => [0x121019, 0x191622, 0x231F31, 0x302B42, 0xB197FC, 0x140C2B],
+        (3, false) => [0xE3DEEF, 0xFFFFFF, 0xF2EEFA, 0xDDD6EE, 0x6741D9, 0xFFFFFF],
+        _ => return base,
+    }
+    .map(rgb);
+    Palette { bg, panel, panel2, line, accent, on, ..base }
+}
+
 /// `light` runs from 0 (dark) to 1 (light) while the theme cross-fades.
 pub fn blend(light: f32) -> Palette {
     let m = |a: Color32, b: Color32| a.lerp_to_gamma(b, light);
-    let (d, l) = (DARK, LIGHT);
+    let k = FAMILY.load(std::sync::atomic::Ordering::Relaxed);
+    let (d, l) = (family(k, true), family(k, false));
     let mut series = d.series;
     for (s, t) in series.iter_mut().zip(l.series) {
         *s = m(*s, t);

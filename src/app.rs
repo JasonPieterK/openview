@@ -115,7 +115,7 @@ mod account;
 #[path = "home.rs"]
 mod home;
 #[path = "settings.rs"]
-mod settings;
+pub(super) mod settings;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "drawbar.rs"]
@@ -1908,6 +1908,7 @@ impl eframe::App for App {
         inside.set_clip_rect(free);
         let ui = &mut inside;
         openview::cloud::drawn();
+        theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
         chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
@@ -1918,7 +1919,7 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
-        let look = format!("{:?}", self.state.look);
+        let look = format!("{:?}", self.state.look) + &self.state.theme.to_string();
         if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
             theme::apply(&ctx, light, self.state.motion, &self.state.look);
             self.styled = (light, self.state.motion, look);

@@ -1,13 +1,20 @@
 //! The one settings window for the whole app.
 
 use super::*;
+use crate::theme::{self, ui_font};
 
-const PAGES: [(&str, &str); 5] = [
+pub(super) const ACCOUNT: usize = 6;
+pub(super) const SECURITY: usize = 7;
+
+const PAGES: [(&str, &str); 8] = [
+    (icon::PALETTE, "Appearance"),
     (icon::CHART_LINE, "Chart"),
+    (icon::LAYOUT, "Layout"),
     (icon::BRIEFCASE, "Trading"),
     (icon::PLUGS, "Data"),
     (icon::KEYBOARD, "Keys"),
     (icon::USER_CIRCLE, "Account"),
+    (icon::SHIELD_CHECK, "Security"),
 ];
 
 const KEYS: [(&str, &str); 17] = [
@@ -41,8 +48,8 @@ impl App {
         let mut open = true;
         dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let screen = ui.ctx().content_rect().size();
-            ui.set_width((screen.x - 48.0).min(760.0));
-            let tall = (screen.y - 160.0).clamp(260.0, 520.0);
+            ui.set_width((screen.x - 48.0).min(980.0));
+            let tall = (screen.y - 150.0).clamp(260.0, 700.0);
             // A phone has no room for a side menu: the pages become a row above.
             let narrow = screen.x < 700.0;
             let outer = if narrow { egui::Layout::top_down(Align::LEFT) } else { egui::Layout::left_to_right(Align::TOP) };
@@ -66,9 +73,11 @@ impl App {
                     ui.label(RichText::new(PAGES[page].1).font(bold(20.0)));
                     ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match page {
-                0 => self.chart_page(ui),
-                1 => self.trading_page(ui, pal),
-                2 => {
+                0 => self.appearance_page(ui),
+                1 => self.chart_page(ui),
+                2 => self.layout_page(ui),
+                3 => self.trading_page(ui, pal),
+                4 => {
                     for (src, (ok, text)) in &self.status {
                         let name = if *src == src_id(Source::Binance) { "Binance" } else { "MetaTrader 5" };
                         let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
@@ -77,7 +86,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.label("Binance gives crypto with no account. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. OpenView finds it by itself.");
                 }
-                3 => {
+                5 => {
                     egui::Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
                         for (key, what) in KEYS {
                             ui.label(RichText::new(key).font(mono(12.0)));
@@ -86,34 +95,29 @@ impl App {
                         }
                     });
                 }
+                ACCOUNT => section(ui, "Account", |ui| self.account_body(ui)),
                 _ => {
-                    ui.label("Sign in to keep layouts, drawings and settings on all your devices.");
-                    if ui.button(format!("{}  Open account", icon::USER_CIRCLE)).clicked() {
-                        self.account_open = true;
-                    }
+                    section(ui, "Password", |ui| self.password_body(ui));
+                    section(ui, "Local agent", |ui| {
+                        ui.checkbox(&mut self.state.agent_control, format!("{}  Let my local agent control this app", icon::ROBOT));
+                        ui.add_enabled(self.state.agent_control && !cfg!(target_os = "android"), egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"));
+                    });
                 }
             });
                 });
             });
         });
         self.settings_page = page;
-        self.settings = (open && self.settings.is_some() && !self.account_open).then_some(page);
+        self.settings = (open && self.settings.is_some() && !(self.account_open && self.account.as_ref().is_some_and(|a| a.email.is_none()))).then_some(page);
     }
 
     fn chart_page(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Appearance", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Theme");
-                ui.selectable_value(&mut self.state.dark, true, format!("{}  Dark", icon::MOON));
-                ui.selectable_value(&mut self.state.dark, false, format!("{}  Light", icon::SUN));
-            });
+        section(ui, "Time", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Time zone on the chart");
                 ui.selectable_value(&mut self.state.utc, false, format!("{}  This computer", icon::DESKTOP));
                 ui.selectable_value(&mut self.state.utc, true, format!("{}  UTC", icon::GLOBE));
             });
-            ui.checkbox(&mut self.state.motion, format!("{}  Smooth animations", icon::SPARKLE));
-            ui.checkbox(&mut self.state.show_watch, format!("{}  Watchlist on the right", icon::SIDEBAR_SIMPLE));
         });
         section(ui, "Sound", |ui| {
             ui.checkbox(&mut self.state.sound, format!("{}  Sounds: orders, stops, targets and alerts", icon::SPEAKER_HIGH));
@@ -128,10 +132,6 @@ impl App {
         });
         section(ui, "On the chart", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button(format!("{}  Colours", icon::PALETTE)).clicked() {
-                    self.colours_open = true;
-                    self.settings = None;
-                }
                 if ui.button(format!("{}  Structure, zones, Fibonacci", icon::STACK)).clicked() {
                     self.smc_open = true;
                     self.settings = None;
@@ -141,6 +141,59 @@ impl App {
                     self.settings = None;
                 }
             });
+        });
+    }
+
+    fn appearance_page(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Light or dark", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.state.dark, true, format!("{}  Dark", icon::MOON));
+                ui.selectable_value(&mut self.state.dark, false, format!("{}  Light", icon::SUN));
+            });
+        });
+        section(ui, "Theme", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (k, name) in theme::FAMILIES.iter().enumerate() {
+                    let p = theme::family(k as u8, self.state.dark);
+                    let (rect, res) = ui.allocate_exact_size(vec2(132.0, 86.0), Sense::click());
+                    let lift = motion::presence(ui.ctx(), egui::Id::unique(("theme-card", k)), res.hovered() || self.state.theme == k as u8);
+                    let rect = rect.shrink(4.0 - 4.0 * lift);
+                    let q = ui.painter();
+                    q.rect_filled(rect, 12.0, p.bg);
+                    q.rect_filled(Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(rect.width() - 20.0, 30.0)), 8.0, p.panel2);
+                    q.circle_filled(rect.min + vec2(25.0, 25.0), 8.0, p.accent);
+                    q.text(pos2(rect.left() + 12.0, rect.bottom() - 18.0), Align2::LEFT_CENTER, *name, ui_font(12.5), p.ink);
+                    if self.state.theme == k as u8 {
+                        q.text(pos2(rect.right() - 12.0, rect.bottom() - 18.0), Align2::RIGHT_CENTER, icon::CHECK_CIRCLE, ui_font(16.0), p.accent);
+                    }
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
+                    if res.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.state.theme = k as u8;
+                    }
+                }
+            });
+            if ui.button(format!("{}  Fine-tune single colours", icon::PALETTE)).clicked() {
+                self.colours_open = true;
+                self.settings = None;
+            }
+        });
+        section(ui, "Motion", |ui| {
+            ui.checkbox(&mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
+        });
+    }
+
+    fn layout_page(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Show", |ui| {
+            ui.checkbox(&mut self.state.show_watch, format!("{}  Watchlist", icon::SIDEBAR_SIMPLE));
+            let mut tags = !self.state.hide_tags;
+            ui.checkbox(&mut tags, format!("{}  Indicator names on the chart", icon::TAG));
+            self.state.hide_tags = !tags;
+            let mut ticket = !self.state.hide_ticket;
+            ui.checkbox(&mut ticket, format!("{}  Buy and sell buttons on the chart", icon::ARROWS_DOWN_UP));
+            self.state.hide_ticket = !ticket;
+            if !cfg!(target_os = "android") {
+                ui.checkbox(&mut self.trade.prefs.panel, format!("{}  Positions and history", icon::BRIEFCASE));
+            }
         });
     }
 
