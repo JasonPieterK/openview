@@ -11,7 +11,7 @@ use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
-use openview::indicators::{by_id, ALL};
+use openview::indicators::{Kind, by_id, ALL};
 use openview::signals;
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
@@ -256,7 +256,12 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
         let mut shown = !style.hidden;
         let tick = egui::Checkbox::new(&mut shown, name.unwrap_or(""));
         let changed = match name {
-            Some(_) => ui.add_sized([120.0, 22.0], tick).changed(),
+            Some(_) => ui
+                .allocate_ui_with_layout(vec2(130.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(130.0);
+                    ui.add(tick).changed()
+                })
+                .inner,
             None => ui.add(tick).on_hover_text("Show").changed(),
         };
         if changed {
@@ -272,6 +277,47 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
         }
         dash_picker(ui, &mut style.dash);
     });
+}
+
+/// One colour per group, readable on light and dark.
+fn group_colour(group: &str) -> Color32 {
+    let (r, g, b) = match group {
+        "Moving averages" => (66, 135, 245),
+        "Trend" => (20, 160, 130),
+        "Momentum" => (217, 130, 20),
+        "Volatility" => (160, 100, 220),
+        "Volume" => (60, 160, 70),
+        "Statistics" => (215, 80, 130),
+        _ => (120, 130, 150),
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+/// An on/off switch whose knob slides across.
+fn switch(ui: &mut egui::Ui, on: &mut bool, pal: Palette) -> egui::Response {
+    let (rect, mut res) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+    if res.clicked() {
+        *on = !*on;
+        res.mark_changed();
+    }
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, "On"));
+    let at = ui.ctx().animate_bool_responsive(res.id, *on);
+    ui.painter().rect_filled(rect, 10.0, pal.line.lerp_to_gamma(pal.accent, at));
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, at);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0, Color32::WHITE);
+    res
+}
+
+/// The icon for what an indicator draws, in its group's colour.
+fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
+    let glyph = match openview::indicators::kind(ind.id) {
+        Kind::Line => icon::CHART_LINE,
+        Kind::Bands => icon::ARROWS_OUT_LINE_VERTICAL,
+        Kind::Histogram => icon::CHART_BAR,
+        Kind::Dots => icon::DOTS_THREE,
+        Kind::Boxes => icon::RECTANGLE,
+    };
+    ui.label(RichText::new(glyph).color(group_colour(ind.category)));
 }
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
@@ -1012,6 +1058,7 @@ impl App {
             return;
         }
         let mut open = true;
+        let mut edit = None;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
             let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
             ui.set_width(width);
@@ -1038,13 +1085,15 @@ impl App {
                     });
                 }
             });
+            let applied = self.applied(ui, pal, &mut edit);
             ui.add_space(4.0);
+            let mut groups: Vec<&str> = ALL.iter().map(|i| i.category).collect();
+            groups.sort_unstable();
+            groups.dedup();
             let mut cats = vec!["Favorites", "All"];
-            for i in ALL {
-                if !cats.contains(&i.category) {
-                    cats.push(i.category);
-                }
-            }
+            cats.extend(groups);
+            // What is left for the list once the added ones are shown.
+            let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(150.0, 440.0);
             let q = self.query.to_lowercase();
             let side = if width > 460.0 { 150.0 } else { 110.0 };
             ui.horizontal_top(|ui| {
@@ -1052,6 +1101,11 @@ impl App {
                     ui.set_width(side);
                     ui.spacing_mut().button_padding = vec2(10.0, 7.0);
                     for c in cats {
+                        let count = match c {
+                            "Favorites" => self.state.favorites.len(),
+                            "All" => ALL.len(),
+                            c => ALL.iter().filter(|i| i.category == c).count(),
+                        };
                         let glyph = format!("{}  ", match c {
                             "Favorites" => icon::STAR,
                             "All" => icon::SQUARES_FOUR,
@@ -1063,7 +1117,7 @@ impl App {
                             "Statistics" => icon::CHART_SCATTER,
                             _ => icon::STACK,
                         });
-                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text("");
+                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(11.0).color(pal.mute));
                         if ui.add(chip).clicked() {
                             self.category = c;
                         }
@@ -1075,10 +1129,10 @@ impl App {
                 let fib_on = self.state.smc.fib.on;
                 let fib_ext = &mut self.state.smc.fib_ext.on;
                 let right = ui.available_width();
-                ui.allocate_ui_with_layout(vec2(right, 440.0), Layout::top_down(Align::Min), |ui| {
+                ui.allocate_ui_with_layout(vec2(right, tall), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right);
-                egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, false]).show(ui, |ui| {
-                    let list: Vec<_> = ALL.iter().filter(|i| {
+                egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+                    let mut list: Vec<_> = ALL.iter().filter(|i| {
                         let here = match self.category {
                             "All" => true,
                             "Favorites" => favorites.iter().any(|f| f == i.id),
@@ -1087,6 +1141,7 @@ impl App {
                         // Typing searches everything.
                         (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
                     }).collect();
+                    list.sort_by_key(|i| i.name);
                     let extension = "auto fib extension";
                     if matches!(self.category, "All" | "Structure") && q.is_empty() || !q.is_empty() && extension.contains(&q) {
                         ui.horizontal(|ui| {
@@ -1111,6 +1166,7 @@ impl App {
                                     None => favorites.push(ind.id.to_string()),
                                 }
                             }
+                            kind_icon(ui, ind);
                             // On a phone the category column has no room, and long names are cut.
                             let tail = if width > 460.0 { 90.0 } else { 26.0 };
                             let room = (ui.available_width() - tail).max(80.0);
@@ -1136,6 +1192,70 @@ impl App {
             });
         });
         self.indicators_open &= open && self.pine.is_none();
+        if edit.is_some() {
+            self.editing = edit;
+            self.indicators_open = false;
+        }
+    }
+
+    /// The indicators on the chart, each with its switch. Returns the height used.
+    fn applied(&mut self, ui: &mut egui::Ui, pal: Palette, edit: &mut Option<usize>) -> f32 {
+        let studies = &mut self.state.layout.panes[self.active].studies;
+        let (fib, ext) = (&mut self.state.smc.fib.on, &mut self.state.smc.fib_ext.on);
+        let count = studies.len() + usize::from(*fib) + usize::from(*ext);
+        if count == 0 {
+            return 0.0;
+        }
+        let top = ui.cursor().top();
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("Added  {count}")).color(pal.mute));
+        let (mut changed, mut gone) = (false, None);
+        egui::ScrollArea::vertical().id_salt("applied").max_height(136.0).show(ui, |ui| {
+            // The two automatic Fibonacci sets are switches of their own.
+            for (on, name) in [(&mut *fib, "Auto Fib Retracement"), (&mut *ext, "Auto Fib Extension")] {
+                if *on {
+                    ui.horizontal(|ui| {
+                        changed |= switch(ui, on, pal).on_hover_text("Turn off").changed();
+                        ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
+                        ui.label(name);
+                    });
+                }
+            }
+            for (k, s) in studies.iter_mut().enumerate() {
+                let Some(ind) = by_id(&s.id) else { continue };
+                ui.horizontal(|ui| {
+                    let mut on = !s.off;
+                    if switch(ui, &mut on, pal).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
+                        s.off = !on;
+                        changed = true;
+                    }
+                    kind_icon(ui, ind);
+                    let values: Vec<String> = s.params.iter().map(|v| v.to_string()).collect();
+                    let room = (ui.available_width() - 68.0).max(60.0);
+                    let name = RichText::new(format!("{}  {}", ind.name, values.join(" "))).color(if on { pal.ink } else { pal.mute });
+                    ui.allocate_ui_with_layout(vec2(room, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(room);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                    if ui.add(egui::Button::new(icon::GEAR_SIX).frame_when_inactive(false)).on_hover_text("Settings").clicked() {
+                        *edit = Some(k);
+                    }
+                    if ui.add(egui::Button::new(icon::X).frame_when_inactive(false)).on_hover_text("Remove").clicked() {
+                        gone = Some(k);
+                    }
+                });
+            }
+        });
+        if let Some(k) = gone {
+            studies.remove(k);
+            self.editing = None;
+            changed = true;
+        }
+        if changed {
+            self.views[self.active].dirty = true;
+        }
+        ui.separator();
+        ui.cursor().top() - top
     }
 
     /// An indicator's Inputs, Style and Visibility, as on TradingView.

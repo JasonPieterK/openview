@@ -94,3 +94,46 @@ impl Indicator {
 pub fn by_id(id: &str) -> Option<&'static Indicator> {
     ALL.iter().find(|i| i.id == id)
 }
+
+/// What an indicator mostly draws, for its icon in the list.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Line,
+    Bands,
+    Histogram,
+    Dots,
+    Boxes,
+}
+
+/// Found once by running every indicator on a small made-up chart.
+pub fn kind(id: &str) -> Kind {
+    static KINDS: std::sync::OnceLock<std::collections::HashMap<&'static str, Kind>> = std::sync::OnceLock::new();
+    let kinds = KINDS.get_or_init(|| {
+        let bars: Vec<Bar> = (0..200)
+            .map(|i| {
+                let x = i as f64;
+                let c = 100.0 + (x / 7.0).sin() * 8.0 + (x / 3.0).cos() * 2.0;
+                Bar { t: i * 3600, o: c - (x / 2.0).sin(), h: c + 2.0, l: c - 2.0, c, v: 100.0 + (x / 5.0).sin() * 40.0 }
+            })
+            .collect();
+        ALL.iter()
+            .map(|ind| {
+                let o = ind.run(&bars, &ind.defaults());
+                let named = |n: &str| o.plots.iter().any(|p| p.name.contains(n));
+                let kind = if !o.zones.is_empty() {
+                    Kind::Boxes
+                } else if o.plots.first().is_some_and(|p| p.style == Style::Histogram) {
+                    Kind::Histogram
+                } else if o.plots.first().is_some_and(|p| p.style == Style::Marks) {
+                    Kind::Dots
+                } else if ind.overlay && named("Upper") && named("Lower") {
+                    Kind::Bands
+                } else {
+                    Kind::Line
+                };
+                (ind.id, kind)
+            })
+            .collect()
+    });
+    kinds.get(id).copied().unwrap_or(Kind::Line)
+}
