@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Uninstalling on Windows now removes everything, including settings and sign-in; updating keeps them.
 - Bars and indicator lines follow the chosen theme.
 - Fixed: typing on Android and on text drawings; boxes no longer overshoot or jump.
 - One-click trading shows a warning to accept; Settings has a Legal page with the licences.

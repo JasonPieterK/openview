@@ -54,6 +54,8 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 
+!define MUI_WELCOMEPAGE_TITLE "Remove OpenView"
+!define MUI_WELCOMEPAGE_TEXT "This removes the app and everything it saved on this computer: settings, drawings, sign-in and logs. There is no undo.$\r$\n$\r$\nIf OpenView is running it is closed, and its automatic close rules stop. Your positions stay with your broker."
 !insertmacro MUI_UNPAGE_WELCOME
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -63,8 +65,7 @@ InstType "Full"
 InstType "Minimal"
 
 ; A running program cannot be replaced, so ask for it to be closed first.
-!macro CloseFirst un
-Function ${un}CloseFirst
+Function CloseFirst
   ${Do}
     IfFileExists "$INSTDIR\OpenView.exe" 0 free
     ClearErrors
@@ -79,9 +80,62 @@ Function ${un}CloseFirst
   ; The MetaTrader link ends with the app; give it a moment to let go of its files.
   Sleep 500
 FunctionEnd
-!macroend
-!insertmacro CloseFirst ""
-!insertmacro CloseFirst "un."
+
+; Ends every program that runs from our own folder (the app, its MetaTrader link, an agent's
+; copy), and nothing else that happens to share a name.
+; Run again until a pass finds nothing: the app restarts its helper when one dies.
+Function un.StopOurs
+  ${For} $R3 1 10
+    Call un.StopPass
+    ${If} $R4 == 0
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+FunctionEnd
+Function un.StopPass
+  StrCpy $R4 0
+  StrLen $R1 "$INSTDIR\"
+  System::Call 'kernel32::GetCurrentProcessId() i .R2'
+  System::Alloc 16384
+  Pop $1
+  System::Call 'kernel32::K32EnumProcesses(p r1, i 16384, *i .r2) i .r3'
+  ${If} $3 != 0
+    IntOp $2 $2 / 4
+    ${For} $3 1 $2
+      IntOp $4 $3 - 1
+      IntOp $4 $4 * 4
+      IntPtrOp $4 $1 + $4
+      System::Call '*$4(i .r5)'
+      ${If} $5 <> $R2
+        ; terminate, ask its path, wait for it
+        System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r5) p .r6'
+        ${If} $6 P<> 0
+          System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i ${NSIS_MAX_STRLEN} r8) i .r9'
+          ${If} $9 <> 0
+            StrCpy $8 $7 $R1
+            ${If} $8 == "$INSTDIR\"
+              IntOp $R4 $R4 + 1
+              System::Call 'kernel32::TerminateProcess(p r6, i 0)'
+              System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
+            ${EndIf}
+          ${EndIf}
+          System::Call 'kernel32::CloseHandle(p r6)'
+        ${EndIf}
+      ${EndIf}
+    ${Next}
+  ${EndIf}
+  System::Free $1
+FunctionEnd
+
+; Windows' own notes about a program it has run, each named by the program's full path.
+Function un.ForgetInWindows
+  DeleteRegValue HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\OpenView.exe.FriendlyAppName"
+  DeleteRegValue HKCU "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache" "$INSTDIR\OpenView.exe.ApplicationCompany"
+  DeleteRegValue HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store" "$INSTDIR\OpenView.exe"
+  DeleteRegValue HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "$INSTDIR\OpenView.exe"
+  DeleteRegValue HKCU "Software\Microsoft\DirectX\UserGpuPreferences" "$INSTDIR\OpenView.exe"
+FunctionEnd
 
 Section "OpenView (required)" SecApp
   SectionIn 1 2 RO
@@ -147,19 +201,62 @@ Function FinishShow
     ShowWindow $mui.FinishPage.ShowReadme 0
 FunctionEnd
 
-; Settings in %APPDATA%\OpenView are kept.
+; The uninstaller runs from a copy of itself in the temp folder, which Windows would leave
+; there. A hidden command removes it a moment after this program ends.
+Function un.RemoveOwnCopy
+  StrLen $0 "$TEMP\"
+  StrCpy $1 "$EXEDIR\" $0
+  ${If} $1 == "$TEMP\"
+    ExecShell "" "$SYSDIR\cmd.exe" '/c "ping -n 4 127.0.0.1 >nul & del /f /q "$EXEPATH" & rmdir "$EXEDIR""' SW_HIDE
+  ${EndIf}
+FunctionEnd
+Function un.onGUIEnd
+  Call un.RemoveOwnCopy
+FunctionEnd
+Function un.onUninstSuccess
+  IfSilent 0 +2
+    Call un.RemoveOwnCopy
+FunctionEnd
+
+; Everything goes. An upgrade does not run this, so it keeps settings and sign-in.
 Section "Uninstall"
-  Call un.CloseFirst
-  ; Our own folder: its name is not one a person would use.
-  RMDir /r "$INSTDIR\openview-mt5"
+  Call un.StopOurs
+  ; Our own folder: its name is not one a person would use. Windows holds a program's files
+  ; for a moment after it ends, so try until they go.
+  ${For} $R5 1 40
+    RMDir /r "$INSTDIR\openview-mt5"
+    ${IfNot} ${FileExists} "$INSTDIR\openview-mt5\*.*"
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+    Call un.StopOurs
+  ${Next}
+  ${If} ${FileExists} "$INSTDIR\openview-mt5\*.*"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Another program is still using some files. Restart Windows, then delete the folder $INSTDIR." /SD IDOK
+  ${EndIf}
+  Delete "$INSTDIR\mt5\OpenViewBridge.mq5"
+  Delete "$INSTDIR\mt5\README.txt"
+  RMDir "$INSTDIR\mt5"
   Delete "$INSTDIR\OpenView.exe"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\licenses.txt"
   Delete "$INSTDIR\OFL.txt"
   Delete "$INSTDIR\Uninstall.exe"
+  ; The running uninstaller's own folder must not be its working folder.
+  SetOutPath "$TEMP"
   RMDir "$INSTDIR"
+  ; Settings, drawings, sign-in, agent token and logs, by name, then the folder if empty.
+  Delete "$APPDATA\OpenView\state.*"
+  Delete "$APPDATA\OpenView\trade.*"
+  Delete "$APPDATA\OpenView\account.*"
+  Delete "$APPDATA\OpenView\agent.*"
+  Delete "$APPDATA\OpenView\error.*"
+  RMDir "$APPDATA\OpenView"
+  Delete "$LOCALAPPDATA\CrashDumps\OpenView.exe.*.dmp"
   Delete "$SMPROGRAMS\OpenView.lnk"
   Delete "$DESKTOP\OpenView.lnk"
+  Delete "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\OpenView.lnk"
+  Call un.ForgetInWindows
   DeleteRegKey HKCU "${KEY}"
 SectionEnd

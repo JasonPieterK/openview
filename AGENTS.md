@@ -83,4 +83,4 @@ Trade without the person asking for that exact order. Ask for broker or account 
 
 ## Uninstall
 
-Windows Settings, Apps, OpenView, Uninstall. Settings stay in `%APPDATA%\OpenView`.
+Windows Settings, Apps, OpenView, Uninstall. It removes the app and everything it saved, including settings in `%APPDATA%\OpenView`. Updating over an old version keeps them.
