@@ -1093,7 +1093,7 @@ impl App {
             let mut cats = vec!["Favorites", "All"];
             cats.extend(groups);
             // What is left for the list once the added ones are shown.
-            let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(150.0, 440.0);
+            let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(300.0, 440.0);
             let q = self.query.to_lowercase();
             let side = if width > 460.0 { 150.0 } else { 110.0 };
             ui.horizontal_top(|ui| {
@@ -1117,7 +1117,7 @@ impl App {
                             "Statistics" => icon::CHART_SCATTER,
                             _ => icon::STACK,
                         });
-                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(11.0).color(pal.mute));
+                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(if side > 110.0 { count.to_string() } else { String::new() }).size(11.0).color(pal.mute));
                         if ui.add(chip).clicked() {
                             self.category = c;
                         }
