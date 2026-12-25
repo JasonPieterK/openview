@@ -1,6 +1,7 @@
 <?php
 // OpenView accounts, settings sync and the PC-to-phone relay for shared hosting.
 // It answers the same requests the app already makes, so only the app's address changes.
+// Kept to PHP 7.2, which some shared hosts still run.
 declare(strict_types=1);
 
 $path = getenv('OPENVIEW_CONFIG') ?: dirname(__DIR__, 2) . '/openview-config.php';
@@ -329,7 +330,7 @@ if ($area === 'auth') {
         $state = $data['redirect'] === '' ? 'none' : make_token('state', null, 600, $data);
         if ($state !== 'none') {
             // The same browser must come back.
-            setcookie('ov_state', $state, ['expires' => time() + 600, 'path' => '/', 'secure' => str_starts_with($config['url'], 'https'), 'httponly' => true, 'samesite' => 'Lax']);
+            setcookie('ov_state', $state, time() + 600, '/; SameSite=Lax', '', strpos($config['url'], 'https') === 0, true);
         }
         $ask = ['client_id' => $config["{$provider}_id"], 'redirect_uri' => "{$config['url']}/auth/v1/callback/$provider", 'state' => $state];
         $url = $provider === 'google'
@@ -355,7 +356,9 @@ if ($area === 'auth') {
         } else {
             $got = fetch('https://github.com/login/oauth/access_token', $form);
             $list = fetch('https://api.github.com/user/emails', null, ['Authorization: Bearer ' . ($got['access_token'] ?? '')]);
-            $main = array_values(array_filter($list, fn ($e) => is_array($e) && !empty($e['primary']) && !empty($e['verified'])));
+            $main = array_values(array_filter($list, function ($e) {
+                return is_array($e) && !empty($e['primary']) && !empty($e['verified']);
+            }));
             $email = $main[0]['email'] ?? fail('GitHub gave no confirmed email address.', 401);
         }
         finish(proved($email), $t['data']);
@@ -403,8 +406,12 @@ if ($area === 'auth') {
             missed($user['email']);
             fail('That code is wrong.');
         }
-        $codes = array_map(fn () => random(5), range(1, 8));
-        run('UPDATE users SET totp_on = 1, backup_codes = ? WHERE id = ?', [json_encode(array_map(fn ($c) => hash('sha256', $c), $codes)), $id]);
+        $codes = array_map(function () {
+            return random(5);
+        }, range(1, 8));
+        run('UPDATE users SET totp_on = 1, backup_codes = ? WHERE id = ?', [json_encode(array_map(function ($c) {
+            return hash('sha256', $c);
+        }, $codes)), $id]);
         out(['backup_codes' => $codes]);
     }
     if ($what === 'factors/remove' && $method === 'POST') {
@@ -448,7 +455,7 @@ if ($method === 'POST') {
         if (!property_exists($given, $c)) {
             continue;
         }
-        if (str_ends_with($c, '_at')) {
+        if (substr($c, -3) === '_at') {
             $set[$c] = now_text();
         } else {
             $set[$c] = json_encode($given->$c);
@@ -461,8 +468,10 @@ if ($method === 'POST') {
         run("INSERT INTO $what (user_id) VALUES (?)", [$id]);
     }
     if ($set) {
-        $pairs = implode(', ', array_map(fn ($c) => "$c = ?", array_keys($set)));
-        run("UPDATE $what SET $pairs WHERE user_id = ?", [...array_values($set), $id]);
+        $pairs = implode(', ', array_map(function ($c) {
+            return "$c = ?";
+        }, array_keys($set)));
+        run("UPDATE $what SET $pairs WHERE user_id = ?", array_merge(array_values($set), [$id]));
     }
     row_out($what, $id, $columns[$what]);
 }

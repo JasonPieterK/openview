@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Chart it. Trade it.</b><br>
-Free and open source for Windows: TradingView-style charts with 142 checked indicators, joined to MetaTrader 5 trading.</p>
+Free and open source for Windows: TradingView-style charts with 181 checked indicators, joined to MetaTrader 5 trading.</p>
 
 <p align="center">
   <img src="https://shieldcn.dev/badge/platform-Windows%2010%2F11-2563eb.svg" alt="Platform: Windows 10/11">
@@ -18,9 +18,9 @@ Free and open source for Windows: TradingView-style charts with 142 checked indi
 
 **Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
-| **142** indicators | **21** drawing tools | **13** timeframes |
+| **181** indicators | **21** drawing tools | **13** timeframes |
 |:---:|:---:|:---:|
-| 116 match public libraries, 26 match published formulas | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
+| 155 match public libraries, 26 match published formulas | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
 
 Crypto, gold, forex, indices and stocks. No account needed.
 
@@ -41,7 +41,7 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 <p align="center"><img src="assets/screenshots/catalog.jpg" width="820" alt="Indicator catalog"></p>
 
 <details>
-<summary><b>All 142 indicators, default settings and how to read them</b></summary>
+<summary><b>All 181 indicators, default settings and how to read them</b></summary>
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
@@ -187,6 +187,45 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
 | `pivots_woodie` | Pivot Points (Woodie) | none | Pivot that weights the close more. |
 | `pivots_dm` | Pivot Points (DeMark) | none | One high and low estimate from the previous bar shape. |
+| `sinwma` | Sine Weighted Moving Average | Length 14 | Weights follow a sine curve; the middle bars count most. |
+| `swma` | Symmetric Weighted Moving Average | Length 10 | Triangle weights; smooth, a little late. |
+| `pwma` | Pascal Weighted Moving Average | Length 10 | Weights from Pascal's triangle; very smooth. |
+| `fwma` | Fibonacci Weighted Moving Average | Length 10 | Fibonacci weights; recent bars count far more. |
+| `ssf` | Super Smoother (Ehlers) | Length 10 | Removes noise with little lag. |
+| `jma` | Jurik Moving Average | Length 7, Phase 0 | Smooth and fast; phase trades lag for overshoot. |
+| `mama` | MESA Adaptive Moving Average | Fast limit 0.5, Slow limit 0.05 | MAMA above FAMA: up. Crosses mark turns. |
+| `ht_trendline` | Hilbert Instantaneous Trendline | none | Trend line matched to the current cycle. |
+| `ht_trendmode` | Hilbert Trend or Cycle Mode | none | 1: trending. 0: moving in cycles. |
+| `ttm_trend` | TTM Trend | Length 6 | +1: close above the recent average price, -1: below. |
+| `avwap` | Anchored VWAP (calendar) | Months 1 | Average paid price since the month, quarter or year began. |
+| `kdj` | KDJ | Length 9, Smoothing 3 | Stochastic with a fast J line; over 80 hot, under 20 cold. |
+| `pgo` | Pretty Good Oscillator | Length 14 | Distance from average in ATRs; beyond 3 or -3 is strong. |
+| `inertia` | Inertia | Length 20, RVI length 14 | Over 50: upward drive, under 50: downward. |
+| `cg` | Center of Gravity | Length 10 | Early turning points. |
+| `cfo` | Forecast Oscillator | Length 9 | Price above (+) or below (-) its straight-line forecast. |
+| `cti` | Correlation Trend Indicator | Length 12 | +1: clean rise, -1: clean fall, near 0: no trend. |
+| `brar` | BRAR | Length 26 | Buying and selling pressure; 100 is balanced. |
+| `qstick` | Qstick | Length 10 | Average candle body; above 0: mostly rising candles. |
+| `rsx` | Jurik RSX | Length 14 | A much smoother RSI. |
+| `accbands` | Acceleration Bands | Length 20, Multiplier 4 | A close outside a band shows acceleration. |
+| `thermo` | Elder Thermometer | Length 20 | How far today reaches beyond yesterday. |
+| `pdist` | Price Distance | none | Distance price travelled in each bar. |
+| `pvol` | Price Volume | none | Price times volume per bar. |
+| `pvr` | Price Volume Rank | none | 1 both up, 4 both down. |
+| `aobv` | Archer On Balance Volume | Fast 4, Slow 12 | OBV with a fast and a slow average. |
+| `ht_dcperiod` | Hilbert Dominant Cycle Period | none | Length of the current price cycle in bars. |
+| `ht_dcphase` | Hilbert Dominant Cycle Phase | none | Where price is inside the cycle, in degrees. |
+| `ht_sine` | Hilbert Sine Wave | none | Crosses mark turns when price is cycling. |
+| `ht_phasor` | Hilbert Phasor | none | The two parts of the cycle signal. |
+| `kurtosis` | Kurtosis | Length 30 | High: rare large moves in the window. |
+| `skew` | Skew | Length 30 | Which side the outlying prices lie on. |
+| `mad` | Mean Absolute Deviation | Length 30 | Average distance from the mean. |
+| `rolling_median` | Rolling Median | Length 30 | Middle price of the window. |
+| `quantile` | Rolling Quantile | Length 30, Quantile 0.75 | Price below which that share of the window lies. |
+| `entropy` | Entropy | Length 10 | How evenly price is spread over the window. |
+| `log_return` | Log Return | Length 1 | Change as a logarithm. |
+| `pct_return` | Percent Return | Length 1 | Change in percent. |
+| `drawdown` | Drawdown | none | Percent below the highest close so far. |
 
 </details>
 
@@ -265,7 +304,7 @@ Then press **Agent** at the bottom of OpenView and switch control on. It listens
 
 ## <img src="assets/icons/cloud-check.svg" width="22" height="22" alt=""> Account and sync (optional)
 
-Press **Account** to sign in with email, Google or GitHub (the last two once they are switched on for the service), reset a forgotten password, or reset the account. A new email account is confirmed by the mail's link on the same device, which signs you in; the eye in the password box shows what you type. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on Supabase; each account can read only its own rows.
+Press **Account** to sign in with email, Google or GitHub (the last two once they are switched on for the service), reset a forgotten password, or reset the account. A new email account is confirmed by the mail's link on the same device, which signs you in; the eye in the password box shows what you type. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on OpenView's own server (`server/`); each account can read only its own data.
 
 ## <img src="assets/icons/device-mobile.svg" width="22" height="22" alt=""> Android
 
@@ -314,7 +353,7 @@ On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (W
 
 ## <img src="assets/icons/target.svg" width="22" height="22" alt=""> Accuracy
 
-All 142 are checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 116 against public libraries (mostly TA-Lib and smartmoneyconcepts) and 26 against published formulas.
+All 181 are checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 155 against public libraries (mostly TA-Lib and smartmoneyconcepts) and 26 against published formulas.
 
 ## <img src="assets/icons/folder-open.svg" width="22" height="22" alt=""> Project layout
 

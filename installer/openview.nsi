@@ -38,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "Set up OpenView"
-!define MUI_WELCOMEPAGE_TEXT "Charts with 142 indicators, and trading through your MetaTrader 5.$\r$\n$\r$\nTrading is risky: you can lose money. Try a demo account first. The terms and privacy policy are in the app under Settings, Legal.$\r$\n$\r$\nNo admin rights are needed."
+!define MUI_WELCOMEPAGE_TEXT "Charts with 181 indicators, and trading through your MetaTrader 5.$\r$\n$\r$\nTrading is risky: you can lose money. Try a demo account first. The terms and privacy policy are in the app under Settings, Legal.$\r$\n$\r$\nNo admin rights are needed."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 !define MUI_COMPONENTSPAGE_SMALLDESC

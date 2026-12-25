@@ -23,7 +23,7 @@
 
 OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly data about half reached the first target before the stop.
 
-## All 142 indicators
+## All 181 indicators
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
@@ -169,3 +169,42 @@ OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly d
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
 | `pivots_woodie` | Pivot Points (Woodie) | none | Pivot that weights the close more. |
 | `pivots_dm` | Pivot Points (DeMark) | none | One high and low estimate from the previous bar shape. |
+| `sinwma` | Sine Weighted Moving Average | Length 14 | Weights follow a sine curve; the middle bars count most. |
+| `swma` | Symmetric Weighted Moving Average | Length 10 | Triangle weights; smooth, a little late. |
+| `pwma` | Pascal Weighted Moving Average | Length 10 | Weights from Pascal's triangle; very smooth. |
+| `fwma` | Fibonacci Weighted Moving Average | Length 10 | Fibonacci weights; recent bars count far more. |
+| `ssf` | Super Smoother (Ehlers) | Length 10 | Removes noise with little lag. |
+| `jma` | Jurik Moving Average | Length 7, Phase 0 | Smooth and fast; phase trades lag for overshoot. |
+| `mama` | MESA Adaptive Moving Average | Fast limit 0.5, Slow limit 0.05 | MAMA above FAMA: up. Crosses mark turns. |
+| `ht_trendline` | Hilbert Instantaneous Trendline | none | Trend line matched to the current cycle. |
+| `ht_trendmode` | Hilbert Trend or Cycle Mode | none | 1: trending. 0: moving in cycles. |
+| `ttm_trend` | TTM Trend | Length 6 | +1: close above the recent average price, -1: below. |
+| `avwap` | Anchored VWAP (calendar) | Months 1 | Average paid price since the month, quarter or year began. |
+| `kdj` | KDJ | Length 9, Smoothing 3 | Stochastic with a fast J line; over 80 hot, under 20 cold. |
+| `pgo` | Pretty Good Oscillator | Length 14 | Distance from average in ATRs; beyond 3 or -3 is strong. |
+| `inertia` | Inertia | Length 20, RVI length 14 | Over 50: upward drive, under 50: downward. |
+| `cg` | Center of Gravity | Length 10 | Early turning points. |
+| `cfo` | Forecast Oscillator | Length 9 | Price above (+) or below (-) its straight-line forecast. |
+| `cti` | Correlation Trend Indicator | Length 12 | +1: clean rise, -1: clean fall, near 0: no trend. |
+| `brar` | BRAR | Length 26 | Buying and selling pressure; 100 is balanced. |
+| `qstick` | Qstick | Length 10 | Average candle body; above 0: mostly rising candles. |
+| `rsx` | Jurik RSX | Length 14 | A much smoother RSI. |
+| `accbands` | Acceleration Bands | Length 20, Multiplier 4 | A close outside a band shows acceleration. |
+| `thermo` | Elder Thermometer | Length 20 | How far today reaches beyond yesterday. |
+| `pdist` | Price Distance | none | Distance price travelled in each bar. |
+| `pvol` | Price Volume | none | Price times volume per bar. |
+| `pvr` | Price Volume Rank | none | 1 both up, 4 both down. |
+| `aobv` | Archer On Balance Volume | Fast 4, Slow 12 | OBV with a fast and a slow average. |
+| `ht_dcperiod` | Hilbert Dominant Cycle Period | none | Length of the current price cycle in bars. |
+| `ht_dcphase` | Hilbert Dominant Cycle Phase | none | Where price is inside the cycle, in degrees. |
+| `ht_sine` | Hilbert Sine Wave | none | Crosses mark turns when price is cycling. |
+| `ht_phasor` | Hilbert Phasor | none | The two parts of the cycle signal. |
+| `kurtosis` | Kurtosis | Length 30 | High: rare large moves in the window. |
+| `skew` | Skew | Length 30 | Which side the outlying prices lie on. |
+| `mad` | Mean Absolute Deviation | Length 30 | Average distance from the mean. |
+| `rolling_median` | Rolling Median | Length 30 | Middle price of the window. |
+| `quantile` | Rolling Quantile | Length 30, Quantile 0.75 | Price below which that share of the window lies. |
+| `entropy` | Entropy | Length 10 | How evenly price is spread over the window. |
+| `log_return` | Log Return | Length 1 | Change as a logarithm. |
+| `pct_return` | Percent Return | Length 1 | Change in percent. |
+| `drawdown` | Drawdown | none | Percent below the highest close so far. |

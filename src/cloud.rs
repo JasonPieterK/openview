@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-/// The account server. Build with OPENVIEW_SERVER set to use another, such as the PHP one
-/// in `server/`; it answers the same requests.
+/// The account server: the PHP one in `server/`. Build with OPENVIEW_SERVER set to use
+/// another that answers the same requests.
 pub const URL: &str = match option_env!("OPENVIEW_SERVER") {
     Some(v) => v,
-    None => "https://ouowvdjtxsabldingqrf.supabase.co",
+    None => "https://openview.360framed.com/openview-api",
 };
 /// What `sign_in` answers when the account wants its two-step code as well.
 pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.";
