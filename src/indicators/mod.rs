@@ -1,6 +1,7 @@
 //! Indicator registry. Formulas follow TradingView / TA-Lib definitions.
 
 pub mod math;
+mod extra;
 mod library;
 mod structure;
 

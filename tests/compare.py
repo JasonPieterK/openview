@@ -50,6 +50,7 @@ def refs(df):
         except Exception as e:
             print(f"  ref failed {key}[{plot}] {lib}: {type(e).__name__}: {e}", file=sys.stderr)
 
+    global col
     col = lambda frame, prefix: frame[[k for k in frame.columns if str(k).startswith(prefix)][0]]
     S = lambda x: pd.Series(x)
     sma = lambda x, k: S(x).rolling(k).mean()
@@ -345,6 +346,7 @@ def refs(df):
         add("swings", "scipy", lambda: series.where(series.index.isin(argrelextrema(series.values, cmp, order=5)[0])), i)
     add("fractals", "Williams rule", lambda: fractal(L, -1), 1)
     add_talib(add, o, h, l, c, v, C)
+    add_extra(add, o, h, l, c, v, O, H, L, C, V, df)
     return R
 
 
@@ -379,6 +381,46 @@ def vervoort(h, l, c):
 def pivot_marks(h, l, side, k):
     flags = np.nan_to_num(T.FRACTAL(h, l, k, k)[side])
     return np.where(np.r_[flags[k:], np.zeros(k)] != 0, (h, l)[side], np.nan)
+
+
+def add_extra(add, o, h, l, c, v, O, H, L, C, V, df):
+    """The indicators added after the first 142."""
+    P1 = lambda name, **kw: (lambda: getattr(P, name)(C, talib=False, **kw))
+    for key, kw in [("sinwma", {"length": 14}), ("swma", {"length": 10}), ("pwma", {"length": 10}), ("fwma", {"length": 10}), ("ssf", {"length": 10}), ("jma", {"length": 7, "phase": 0}), ("cg", {"length": 10}), ("cfo", {"length": 9}), ("cti", {"length": 12}), ("rsx", {"length": 14})]:
+        add(key, "pandas-ta", P1(key, **kw))
+    for plot in range(2):
+        add("mama", "TA-Lib", lambda plot=plot: T.MAMA(c, 0.5, 0.05)[plot], plot)
+        add("ht_sine", "TA-Lib", lambda plot=plot: T.HT_SINE(c)[plot], plot)
+        add("ht_phasor", "TA-Lib", lambda plot=plot: T.HT_PHASOR(c)[plot], plot)
+    add("ht_trendline", "TA-Lib", lambda: T.HT_TRENDLINE(c))
+    add("ht_trendmode", "TA-Lib", lambda: T.HT_TRENDMODE(c))
+    add("ht_dcperiod", "TA-Lib", lambda: T.HT_DCPERIOD(c))
+    add("ht_dcphase", "TA-Lib", lambda: T.HT_DCPHASE(c))
+    add("ttm_trend", "pandas-ta", lambda: P.ttm_trend(H, L, C, length=6).iloc[:, 0])
+    dt = lambda x: pd.Series(x.values, index=df.index)
+    add("avwap", "pandas-ta", lambda: P.vwap(dt(H), dt(L), dt(C), dt(V), anchor="M"))
+    for plot in range(3):
+        add("kdj", "pandas-ta", lambda plot=plot: P.kdj(H, L, C, length=9, signal=3).iloc[:, plot], plot)
+    add("pgo", "pandas-ta", lambda: P.pgo(H, L, C, length=14, talib=False))
+    add("inertia", "pandas-ta", lambda: P.inertia(C, length=20, rvi_length=14, talib=False))
+    for plot, name in enumerate(["BR", "AR"]):
+        add("brar", "pandas-ta", lambda name=name: col(P.brar(O, H, L, C, length=26), name), plot)
+    add("qstick", "pandas-ta", lambda: P.qstick(O, C, length=10, talib=False))
+    for plot, name in enumerate(["ACCBU", "ACCBM", "ACCBL"]):
+        add("accbands", "pandas-ta", lambda name=name: col(P.accbands(H, L, C, length=20, c=4, talib=False), name), plot)
+    for plot in range(2):
+        add("thermo", "pandas-ta", lambda plot=plot: P.thermo(H, L, length=20, talib=False).iloc[:, plot], plot)
+    add("pdist", "pandas-ta", lambda: P.pdist(O, H, L, C))
+    add("pvol", "pandas-ta", lambda: P.pvol(C, V))
+    add("pvr", "pandas-ta", lambda: P.pvr(C, V))
+    for plot, name in enumerate(["OBV", "OBVe_4", "OBVe_12"]):
+        add("aobv", "pandas-ta", lambda name=name: col(P.aobv(C, V, fast=4, slow=12, talib=False), name), plot)
+    for key, kw in [("kurtosis", {"length": 30}), ("skew", {"length": 30}), ("mad", {"length": 30}), ("entropy", {"length": 10}), ("log_return", {"length": 1})]:
+        add(key, "pandas-ta", lambda key=key, kw=kw: getattr(P, key)(C, **kw))
+    add("rolling_median", "pandas-ta", lambda: P.median(C, length=30))
+    add("quantile", "pandas-ta", lambda: P.quantile(C, length=30, q=0.75))
+    add("pct_return", "pandas-ta", lambda: P.percent_return(C, length=1) * 100)
+    add("drawdown", "pandas-ta", lambda: -100 * P.drawdown(C).iloc[:, 1])
 
 
 def add_talib(add, o, h, l, c, v, C):

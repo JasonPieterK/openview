@@ -1,5 +1,5 @@
 use super::math::*;
-use super::structure;
+use super::{extra, structure};
 use super::{Indicator, Output, Plot, Style};
 use crate::core::Bar;
 
@@ -1054,6 +1054,54 @@ pub static ALL: &[Indicator] = &[
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),
     ind!("pivots_woodie", "Pivot Points (Woodie)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Woodie)),
     ind!("pivots_dm", "Pivot Points (DeMark)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::DeMark)),
+    ind!("sinwma", "Sine Weighted Moving Average", MA, true, [("Length", 14.0)], |b, p| extra::sinwma(b, n(p[0]))),
+    ind!("swma", "Symmetric Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::swma(b, n(p[0]))),
+    ind!("pwma", "Pascal Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::pwma(b, n(p[0]))),
+    ind!("fwma", "Fibonacci Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::fwma(b, n(p[0]))),
+    ind!("ssf", "Super Smoother (Ehlers)", MA, true, [("Length", 10.0)], |b, p| extra::ssf(b, n(p[0]))),
+    ind!("jma", "Jurik Moving Average", MA, true, [("Length", 7.0), ("Phase", 0.0)], |b, p| extra::jma(b, n(p[0]), p[1])),
+    ind!("mama", "MESA Adaptive Moving Average", MA, true, [("Fast limit", 0.5), ("Slow limit", 0.05)], |b, p| extra::mama(b, p[0], p[1])),
+    ind!("ht_trendline", "Hilbert Instantaneous Trendline", TR, true, [], |b, _| extra::ht_trendline(b)),
+    ind!("ht_trendmode", "Hilbert Trend or Cycle Mode", TR, false, [], |b, _| extra::ht_trendmode(b)),
+    ind!("ttm_trend", "TTM Trend", TR, false, [("Length", 6.0)], |b, p| extra::ttm_trend(b, n(p[0]))),
+    ind!("avwap", "Anchored VWAP (calendar)", TR, true, [("Months", 1.0)], |b, p| extra::avwap(b, n(p[0]))),
+    ind!("kdj", "KDJ", MO, false, [("Length", 9.0), ("Smoothing", 3.0)], |b, p| extra::kdj(b, n(p[0]), n(p[1]))),
+    ind!("pgo", "Pretty Good Oscillator", MO, false, [("Length", 14.0)], |b, p| extra::pgo(b, n(p[0]))),
+    ind!("cg", "Center of Gravity", MO, false, [("Length", 10.0)], |b, p| extra::cg(b, n(p[0]))),
+    ind!("inertia", "Inertia", MO, false, [("Length", 20.0), ("RVI length", 14.0)], |b, p| {
+        let c = px(b).c;
+        let len = n(p[1]);
+        let sd = map(&stdev(&c, len), |v| v * (len as f64 / (len.max(2) - 1) as f64).sqrt());
+        let d = change(&c, 1);
+        let up = ema(&zip(&d, &sd, |d, s| if d.is_nan() || s.is_nan() { NAN } else if d > 0.0 { s } else { 0.0 }), len);
+        let dn = ema(&zip(&d, &sd, |d, s| if d.is_nan() || s.is_nan() { NAN } else if d < 0.0 { s } else { 0.0 }), len);
+        let rvi = zip(&up, &dn, |u, d| if u + d == 0.0 { 50.0 } else { 100.0 * u / (u + d) });
+        lv(vec![line("Inertia", linreg(&rvi, n(p[0]), 0.0))], &[50.0])
+    }),
+    ind!("cfo", "Forecast Oscillator", MO, false, [("Length", 9.0)], |b, p| extra::cfo(b, n(p[0]))),
+    ind!("cti", "Correlation Trend Indicator", MO, false, [("Length", 12.0)], |b, p| extra::cti(b, n(p[0]))),
+    ind!("brar", "BRAR", MO, false, [("Length", 26.0)], |b, p| extra::brar(b, n(p[0]))),
+    ind!("qstick", "Qstick", MO, false, [("Length", 10.0)], |b, p| extra::qstick(b, n(p[0]))),
+    ind!("rsx", "Jurik RSX", MO, false, [("Length", 14.0)], |b, p| extra::rsx(b, n(p[0]))),
+    ind!("accbands", "Acceleration Bands", VT, true, [("Length", 20.0), ("Multiplier", 4.0)], |b, p| extra::accbands(b, n(p[0]), p[1])),
+    ind!("thermo", "Elder Thermometer", VT, false, [("Length", 20.0)], |b, p| extra::thermo(b, n(p[0]))),
+    ind!("pdist", "Price Distance", VT, false, [], |b, _| extra::pdist(b)),
+    ind!("pvol", "Price Volume", VO, false, [], |b, _| extra::pvol(b)),
+    ind!("pvr", "Price Volume Rank", VO, false, [], |b, _| extra::pvr(b)),
+    ind!("aobv", "Archer On Balance Volume", VO, false, [("Fast", 4.0), ("Slow", 12.0)], |b, p| extra::aobv(b, n(p[0]), n(p[1]))),
+    ind!("ht_dcperiod", "Hilbert Dominant Cycle Period", SS, false, [], |b, _| extra::ht_dcperiod(b)),
+    ind!("ht_dcphase", "Hilbert Dominant Cycle Phase", SS, false, [], |b, _| extra::ht_dcphase(b)),
+    ind!("ht_sine", "Hilbert Sine Wave", SS, false, [], |b, _| extra::ht_sine(b)),
+    ind!("ht_phasor", "Hilbert Phasor", SS, false, [], |b, _| extra::ht_phasor(b)),
+    ind!("kurtosis", "Kurtosis", SS, false, [("Length", 30.0)], |b, p| extra::kurtosis(b, n(p[0]))),
+    ind!("skew", "Skew", SS, false, [("Length", 30.0)], |b, p| extra::skew(b, n(p[0]))),
+    ind!("mad", "Mean Absolute Deviation", SS, false, [("Length", 30.0)], |b, p| extra::mad(b, n(p[0]))),
+    ind!("rolling_median", "Rolling Median", SS, true, [("Length", 30.0)], |b, p| extra::quantile(b, n(p[0]), 0.5, "Median")),
+    ind!("quantile", "Rolling Quantile", SS, true, [("Length", 30.0), ("Quantile", 0.75)], |b, p| extra::quantile(b, n(p[0]), p[1], "Quantile")),
+    ind!("entropy", "Entropy", SS, false, [("Length", 10.0)], |b, p| extra::entropy(b, n(p[0]))),
+    ind!("log_return", "Log Return", SS, false, [("Length", 1.0)], |b, p| extra::log_return(b, n(p[0]))),
+    ind!("pct_return", "Percent Return", SS, false, [("Length", 1.0)], |b, p| extra::percent_return(b, n(p[0]))),
+    ind!("drawdown", "Drawdown", SS, false, [], |b, _| extra::drawdown(b)),
 ];
 
 fn volume_index(b: &[Bar], signal: usize, rising: bool) -> Output {
