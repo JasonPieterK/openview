@@ -45,6 +45,8 @@ pub struct PlotStyle {
     pub color: Option<[u8; 3]>,
     pub width: Option<f32>,
     pub hidden: bool,
+    /// 0 solid, 1 dashed, 2 dotted.
+    pub dash: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -59,6 +61,8 @@ pub struct Study {
     pub styles: Vec<PlotStyle>,
     /// Guide levels typed by the person.
     pub levels: Option<Vec<f64>>,
+    /// How each guide level is drawn, in the same order.
+    pub level_styles: Vec<PlotStyle>,
     /// One bit per timeframe it is not shown on.
     pub hidden_tfs: u32,
     /// Switched off with the eye: kept, but not drawn.

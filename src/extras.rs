@@ -36,6 +36,27 @@ pub fn tags(painter: &egui::Painter, x: f32, mut list: Vec<Tag>) {
     }
 }
 
+/// A line through `points`: 0 solid, 1 dashed, 2 dotted.
+pub fn stroked(painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: Stroke, dash: u8) {
+    match dash {
+        1 => painter.extend(Shape::dashed_line(&points, stroke, 7.0, 5.0)),
+        2 => painter.extend(Shape::dashed_line(&points, stroke, stroke.width.max(1.0), 3.0)),
+        _ => {
+            painter.add(Shape::line(points, stroke));
+        }
+    }
+}
+
+/// The person's width, or the standard one.
+pub fn width(set: f32, standard: f32) -> f32 {
+    if set > 0.0 { set } else { standard }
+}
+
+/// A level line across `x`, styled.
+fn across(p: &egui::Painter, x: std::ops::RangeInclusive<f32>, y: f32, stroke: Stroke, dash: u8) {
+    stroked(p, vec![pos2(*x.start(), y), pos2(*x.end(), y)], stroke, dash);
+}
+
 pub fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
@@ -65,7 +86,7 @@ pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(I
         p.multiply_opacity(fade);
         let (high, low) = if r.bearish { ("Strong high", "Weak low") } else { ("Weak high", "Strong low") };
         for (name, at, above) in [(high, r.top, -1.0), (low, r.bottom, 1.0)] {
-            p.hline(x..=right, y(at), Stroke::new(1.2, rgb(item.color)));
+            across(&p, x..=right, y(at), Stroke::new(width(item.width, 1.2), rgb(item.color)), item.dash);
             if item.label {
                 p.text(pos2(right - 60.0, y(at) + 8.0 * above), Align2::CENTER_CENTER, name, mono(10.5), rgb(item.color));
             }
@@ -94,7 +115,7 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], price_at: impl Fn(f64) -> f64, levels
         if let Some(before) = prev {
             p.rect_filled(Rect::from_x_y_ranges(x..=right, before.min(at)..=before.max(at)), 0.0, color.gamma_multiply(0.14));
         }
-        p.hline(x..=right, at, Stroke::new(1.0, color));
+        across(&p, x..=right, at, Stroke::new(width(level.width, 1.0), color), level.dash);
         // A label that would sit on the one before is left out.
         if labels && !((at - written).abs() < 13.0) {
             p.text(pos2(x + 8.0, at - 1.0), Align2::LEFT_BOTTOM, format!("{}({})", level.ratio, price(v)), mono(10.5), color);
@@ -124,14 +145,14 @@ pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items:
         let mut p = a.painter.clone();
         p.multiply_opacity(fade);
         let color = rgb(item.color);
-        let line = Stroke::new(if k == 3 { 3.0 } else { 2.0 }, color);
+        let line = Stroke::new(width(item.width, if k == 3 { 3.0 } else { 2.0 }), color);
         if item.label {
             // The line breaks around its name.
             let g = p.layout_no_wrap(name.to_uppercase(), bold(14.0), color);
             let mid = a.main.left() + a.main.width() * 0.5;
             let half = g.size().x / 2.0 + 26.0;
-            p.hline(a.main.left()..=mid - half, at, line);
-            p.hline(mid + half..=a.main.right(), at, line);
+            across(&p, a.main.left()..=mid - half, at, line, item.dash);
+            across(&p, mid + half..=a.main.right(), at, line, item.dash);
             for side in [-1.0, 1.0] {
                 let c = pos2(mid + side * (g.size().x / 2.0 + 13.0), at);
                 let d = 4.0;
@@ -139,7 +160,7 @@ pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items:
             }
             p.galley(pos2(mid - g.size().x / 2.0, at - g.size().y / 2.0), g, color);
         } else {
-            p.hline(a.main.x_range(), at, line);
+            across(&p, a.main.left()..=a.main.right(), at, line, item.dash);
         }
         out.push(Tag { y: at, text: price(v), fill: color.gamma_multiply(fade), ink: Color32::WHITE });
     }
@@ -147,13 +168,19 @@ pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items:
 }
 
 /// A filled price box such as an order block, or a thin structure line.
-pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str) {
+pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str, line: (f32, u8)) {
     // An empty label draws the shape alone.
     if r.height() < 0.5 {
-        painter.line_segment([r.left_center(), r.right_center()], Stroke::new(1.0, color.gamma_multiply(0.8)));
+        across(painter, r.left()..=r.right(), r.center().y, Stroke::new(width(line.0, 1.0), color.gamma_multiply(0.8)), line.1);
         painter.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, label, mono(10.0), color);
     } else {
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.24));
+        // A box has a border only when one was asked for.
+        if line.0 > 0.0 || line.1 > 0 {
+            for (a, b) in [(r.left_top(), r.right_top()), (r.left_bottom(), r.right_bottom()), (r.left_top(), r.left_bottom()), (r.right_top(), r.right_bottom())] {
+                stroked(painter, vec![a, b], Stroke::new(width(line.0, 1.0), color), line.1);
+            }
+        }
         painter.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, label, mono(10.0), color);
     }
 }

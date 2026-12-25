@@ -8,6 +8,12 @@ pub struct Item {
     pub on: bool,
     pub label: bool,
     pub color: [u8; 3],
+    /// 0 keeps the standard line width.
+    #[serde(default)]
+    pub width: f32,
+    /// 0 solid, 1 dashed, 2 dotted.
+    #[serde(default)]
+    pub dash: u8,
 }
 
 /// One Fibonacci level: shared by the drawing tools and both automatic sets.
@@ -19,10 +25,14 @@ pub struct Level {
     pub on: bool,
     /// Shown on an extension.
     pub ext: bool,
+    #[serde(default)]
+    pub width: f32,
+    #[serde(default)]
+    pub dash: u8,
 }
 
 const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
-    Level { ratio, color, on, ext }
+    Level { ratio, color, on, ext, width: 0.0, dash: 0 }
 }
 
 /// TradingView's levels and colours.
@@ -60,7 +70,7 @@ macro_rules! items {
         impl Default for Smc {
             fn default() -> Self {
                 Smc {
-                    $($field: Item { on: false, label: true, color: $color },)*
+                    $($field: Item { on: false, label: true, color: $color, width: 0.0, dash: 0 },)*
                     bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS,
                 }
             }

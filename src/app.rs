@@ -223,6 +223,57 @@ fn help(ui: &mut egui::Ui, explain: &str) {
     ui.add(egui::Label::new(RichText::new(icon::QUESTION).size(15.0)).sense(Sense::hover())).on_hover_text(explain);
 }
 
+/// Solid, dashed or dotted, each drawn as it looks.
+fn dash_picker(ui: &mut egui::Ui, dash: &mut u8) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    for (k, name) in ["Solid", "Dashed", "Dotted"].into_iter().enumerate() {
+        let (rect, res) = ui.allocate_exact_size(vec2(30.0, ui.spacing().interact_size.y), Sense::click());
+        let chosen = usize::from(*dash) == k;
+        let visuals = ui.visuals();
+        let (back, ink) = if chosen { (visuals.selection.bg_fill, visuals.selection.stroke.color) } else { (visuals.widgets.inactive.bg_fill.gamma_multiply(0.5), visuals.text_color()) };
+        ui.painter().rect_filled(rect, 5.0, back);
+        let ends = vec![pos2(rect.left() + 5.0, rect.center().y), pos2(rect.right() - 5.0, rect.center().y)];
+        crate::extras::stroked(ui.painter(), ends, egui::Stroke::new(2.0, ink), k as u8);
+        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
+        if res.on_hover_text(name).clicked() {
+            *dash = k as u8;
+        }
+    }
+}
+
+/// Width (0: standard) and dash of a line kept as plain numbers.
+fn line_controls(ui: &mut egui::Ui, width: &mut f32, dash: &mut u8) {
+    let mut w = if *width > 0.0 { *width } else { 1.0 };
+    if ui.add(egui::DragValue::new(&mut w).range(0.5..=6.0).speed(0.05).suffix(" px")).on_hover_text("Line width").changed() {
+        *width = w;
+    }
+    dash_picker(ui, dash);
+}
+
+/// Shown, colour, width and dash of one line of an indicator.
+fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state::PlotStyle, standard: Color32, width: f32) {
+    ui.horizontal(|ui| {
+        let mut shown = !style.hidden;
+        let tick = egui::Checkbox::new(&mut shown, name.unwrap_or(""));
+        let changed = match name {
+            Some(_) => ui.add_sized([120.0, 22.0], tick).changed(),
+            None => ui.add(tick).on_hover_text("Show").changed(),
+        };
+        if changed {
+            style.hidden = !shown;
+        }
+        let mut c = style.color.unwrap_or([standard.r(), standard.g(), standard.b()]);
+        if ui.color_edit_button_srgb(&mut c).changed() {
+            style.color = Some(c);
+        }
+        let mut w = style.width.unwrap_or(width);
+        if ui.add(egui::DragValue::new(&mut w).range(0.5..=6.0).speed(0.05).suffix(" px")).on_hover_text("Line width").changed() {
+            style.width = Some(w);
+        }
+        dash_picker(ui, &mut style.dash);
+    });
+}
+
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let mut frame = egui::Frame::window(&ctx.global_style());
     // Where the press that opened it landed.
@@ -1100,6 +1151,7 @@ impl App {
         let custom = &self.state.custom;
         let plots: Vec<&str> = self.views[self.active].studies.get(i).map(|o| o.plots.iter().map(|p| p.name).collect()).unwrap_or_default();
         let guides: Vec<f64> = self.views[self.active].studies.get(i).map(|o| o.levels.clone()).unwrap_or_default();
+        let boxes = self.views[self.active].studies.get(i).is_some_and(|o| !o.zones.is_empty());
         let studies = &mut self.state.layout.panes[self.active].studies;
         let Some(study) = studies.get_mut(i) else {
             self.editing = None;
@@ -1129,7 +1181,7 @@ impl App {
             })
         });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(340.0);
+            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(400.0));
             ui.horizontal(|ui| {
                 for (k, (glyph, name)) in [(icon::SLIDERS_HORIZONTAL, "Inputs"), (icon::PAINT_BRUSH, "Style"), (icon::EYE, "Visibility")].into_iter().enumerate() {
                     ui.selectable_value(tab, k, format!("{glyph}  {name}"));
@@ -1192,47 +1244,42 @@ impl App {
                     });
                 }
                 1 => {
-                    for (j, name) in plots.iter().enumerate() {
+                    let zones: &[&str] = if boxes { &["Rising boxes", "Falling boxes"] } else { &[] };
+                    for (j, name) in plots.iter().copied().chain(zones.iter().copied()).enumerate() {
                         if study.styles.len() <= j {
                             study.styles.resize(j + 1, Default::default());
                         }
-                        let style = &mut study.styles[j];
-                        ui.horizontal(|ui| {
-                            let mut shown = !style.hidden;
-                            if ui.add_sized([150.0, 22.0], egui::Checkbox::new(&mut shown, *name)).changed() {
-                                style.hidden = !shown;
-                            }
-                            let now = pal.series[j % 6];
-                            let mut c = style.color.unwrap_or([now.r(), now.g(), now.b()]);
-                            if ui.color_edit_button_srgb(&mut c).changed() {
-                                style.color = Some(c);
-                            }
-                            let mut w = style.width.unwrap_or(1.4);
-                            if ui.add(egui::DragValue::new(&mut w).range(0.5..=6.0).speed(0.05).suffix(" px")).on_hover_text("Line width").changed() {
-                                style.width = Some(w);
-                            }
-                        });
+                        let standard = match j.checked_sub(plots.len()) {
+                            Some(0) => pal.up,
+                            Some(_) => pal.down,
+                            None => pal.series[j % 6],
+                        };
+                        let width = if j < plots.len() { 1.4 } else { 1.0 };
+                        style_row(ui, Some(name), &mut study.styles[j], standard, width);
                     }
                     if !guides.is_empty() || study.levels.is_some() {
                         ui.separator();
                         ui.label("Levels");
                         let mut levels = study.levels.clone().unwrap_or_else(|| guides.clone());
+                        study.level_styles.resize(levels.len(), Default::default());
                         let (mut changed, mut gone) = (false, None);
                         for (k, v) in levels.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                label(ui, &format!("Level {}", k + 1));
-                                changed |= ui.add(egui::DragValue::new(v).speed(0.5)).changed();
+                                changed |= ui.add(egui::DragValue::new(v).speed(0.5)).on_hover_text("Value").changed();
                                 if ui.small_button(icon::X).on_hover_text("Remove level").clicked() {
                                     gone = Some(k);
                                 }
+                                style_row(ui, None, &mut study.level_styles[k], pal.line, 1.0);
                             });
                         }
                         if let Some(k) = gone {
                             levels.remove(k);
+                            study.level_styles.remove(k);
                             changed = true;
                         }
                         if levels.len() < 8 && ui.button(format!("{}  Add level", icon::PLUS)).clicked() {
                             levels.push(0.0);
+                            study.level_styles.push(Default::default());
                             changed = true;
                         }
                         if changed {
@@ -1354,12 +1401,13 @@ impl App {
         dialog(ctx, "Structure and zones", "smc", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let tall = ui.ctx().content_rect().height() - 160.0;
             egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                egui::Grid::new("smc-items").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new("smc-items").num_columns(5).spacing([12.0, 6.0]).show(ui, |ui| {
                     for (name, explain, item) in smc.items() {
                         ui.checkbox(&mut item.on, name).on_hover_text(explain);
                         help(ui, explain);
                         ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
                         ui.checkbox(&mut item.label, format!("{}  Label", icon::TAG)).on_hover_text("Show its name on the chart");
+                        ui.horizontal(|ui| line_controls(ui, &mut item.width, &mut item.dash));
                         ui.end_row();
                     }
                 });
@@ -1381,8 +1429,8 @@ impl App {
                 row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                 row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
                 ui.label("Fibonacci levels").on_hover_text("Used by both automatic sets and the drawing tools");
-                egui::Grid::new("fib-levels").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for head in ["Level", "Colour", "Retracement", "Extension"] {
+                egui::Grid::new("fib-levels").num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for head in ["Level", "Colour", "Retracement", "Extension", "Line"] {
                         ui.label(head);
                     }
                     ui.end_row();
@@ -1391,6 +1439,7 @@ impl App {
                         ui.color_edit_button_srgb(&mut l.color);
                         ui.checkbox(&mut l.on, "");
                         ui.checkbox(&mut l.ext, "");
+                        ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
                         ui.end_row();
                     }
                 });

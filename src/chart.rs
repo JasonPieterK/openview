@@ -412,7 +412,7 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
 
 /// A plot whose colour changes from bar to bar.
 #[allow(clippy::too_many_arguments)]
-fn tinted(p: &egui::Painter, values: &[f64], colors: &[Option<[u8; 4]>], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, style: Style, half: f32, width: f32) {
+fn tinted(p: &egui::Painter, values: &[f64], colors: &[Option<[u8; 4]>], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, style: Style, half: f32, width: f32, dash: u8) {
     for i in from..to.min(values.len()).min(colors.len()) {
         let Some(c) = colors[i].map(rgba) else { continue };
         if !values[i].is_finite() {
@@ -425,7 +425,7 @@ fn tinted(p: &egui::Painter, values: &[f64], colors: &[Option<[u8; 4]>], from: u
                 p.rect_filled(Rect::from_x_y_ranges(x(i) - half..=x(i) + half, top.min(base)..=top.max(base)), 0.0, c);
             }
             Style::Line if i > 0 && values[i - 1].is_finite() => {
-                p.line_segment([pos2(x(i - 1), s.y(values[i - 1])), pos2(x(i), s.y(values[i]))], Stroke::new(width, c));
+                extras::stroked(p, vec![pos2(x(i - 1), s.y(values[i - 1])), pos2(x(i), s.y(values[i]))], Stroke::new(width, c), dash);
             }
             Style::Line => {}
             Style::Marks => {
@@ -511,7 +511,7 @@ fn tag(painter: &egui::Painter, at: Pos2, text: &str, fill: Color32, ink: Color3
 }
 
 #[allow(clippy::too_many_arguments)]
-fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, color: Color32, style: Style, half: f32, width: f32) {
+fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: impl Fn(usize) -> f32, s: Scale, color: Color32, style: Style, half: f32, width: f32, dash: u8) {
     match style {
         Style::Line => {
             let mut run: Vec<Pos2> = Vec::new();
@@ -519,13 +519,13 @@ fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: im
                 if values[i].is_finite() {
                     run.push(pos2(x(i), s.y(values[i])));
                 } else if run.len() > 1 {
-                    painter.add(Shape::line(std::mem::take(&mut run), Stroke::new(width, color)));
+                    extras::stroked(painter, std::mem::take(&mut run), Stroke::new(width, color), dash);
                 } else {
                     run.clear();
                 }
             }
             if run.len() > 1 {
-                painter.add(Shape::line(run, Stroke::new(width, color)));
+                extras::stroked(painter, run, Stroke::new(width, color), dash);
             }
         }
         Style::Histogram => {
@@ -878,7 +878,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         p.multiply_opacity(fade);
         for z in zones.iter().filter(|z| z.end < n) {
             let r = Rect::from_x_y_ranges(x(z.start as f32)..=end_x(z), scale.y(z.top)..=scale.y(z.bottom));
-            extras::zone(&p, r, extras::rgb(item.color), if item.label { z.label } else { "" });
+            extras::zone(&p, r, extras::rgb(item.color), if item.label { z.label } else { "" }, (item.width, item.dash));
         }
     }
     for ((item, fade), name) in breaks.into_iter().filter(|b| b.0 .1 > 0.0) {
@@ -887,7 +887,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         for z in view.breaks.iter().filter(|z| z.label == name && z.end < n) {
             let y = scale.y(z.top);
             let r = Rect::from_x_y_ranges(x(z.start as f32)..=x(z.end as f32), y..=y);
-            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" });
+            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" }, (item.width, item.dash));
         }
     }
     let (sw, sw_in) = show_of("swings", smc.swings);
@@ -909,10 +909,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             continue;
         }
         for z in &o.zones {
-            let color = if z.bullish { pal.up } else { pal.down };
+            let look = s.style(o.plots.len() + usize::from(!z.bullish));
+            if look.hidden {
+                continue;
+            }
+            let color = look.color.map_or(if z.bullish { pal.up } else { pal.down }, extras::rgb);
             // Zones that are still open run to the price axis.
             let (a, b) = (x(z.start as f32), if z.end + 1 >= n { plot_right } else { x(z.end as f32) });
-            extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, z.label);
+            extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, z.label, (look.width.unwrap_or(0.0), look.dash));
         }
     }
 
@@ -1005,11 +1009,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             // The crossover pair reads as on TradingView: thick red (fast) and yellow (slow).
             if cross && j < 2 {
                 let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
-                clip.add(Shape::line(run, Stroke::new(look.width.unwrap_or(2.4), look.color.map_or(pal.cross[j], extras::rgb))));
+                extras::stroked(&clip, run, Stroke::new(look.width.unwrap_or(2.4), look.color.map_or(pal.cross[j], extras::rgb)), look.dash);
             } else {
                 match tint(o, j).filter(|_| look.color.is_none()) {
-                    Some(colors) => tinted(&clip, &p.values, colors, from, to, |i| x(i as f32), scale, p.style, half, look.width.unwrap_or(1.4)),
-                    None => series(&clip, &p.values, from, to, |i| x(i as f32), scale, look.color.map_or(pal.series[ci % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4)),
+                    Some(colors) => tinted(&clip, &p.values, colors, from, to, |i| x(i as f32), scale, p.style, half, look.width.unwrap_or(1.4), look.dash),
+                    None => series(&clip, &p.values, from, to, |i| x(i as f32), scale, look.color.map_or(pal.series[ci % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4), look.dash),
                 }
             }
             ci += 1;
@@ -1029,7 +1033,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
     if !compare.is_empty() {
-        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4);
+        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4, 0);
     }
 
     // Signals: trailing stop, arrows and the newest trade's levels.
@@ -1228,8 +1232,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let pad = (b - a) * 0.1;
         let s = Scale { lo: a - pad, hi: b + pad, top: r.top() + 2.0, bottom: r.bottom() - 2.0, log: false };
         let c = painter.with_clip_rect(r);
-        for &level in &o.levels {
-            c.line_segment([pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(1.0, pal.line));
+        for (k, &level) in o.levels.iter().enumerate() {
+            let look = pane.studies[si].level_styles.get(k).copied().unwrap_or_default();
+            if look.hidden {
+                continue;
+            }
+            let ink = look.color.map_or(pal.line, extras::rgb);
+            extras::stroked(&c, vec![pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(look.width.unwrap_or(1.0), ink), look.dash);
             painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
         }
         paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
@@ -1252,9 +1261,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
                 }
             } else if let Some(colors) = tint(o, j).filter(|_| look.color.is_none()) {
-                tinted(&c, &p.values, colors, from, to, |i| x(i as f32), s, p.style, half, look.width.unwrap_or(1.4));
+                tinted(&c, &p.values, colors, from, to, |i| x(i as f32), s, p.style, half, look.width.unwrap_or(1.4), look.dash);
             } else {
-                series(&c, &p.values, from, to, |i| x(i as f32), s, look.color.map_or(pal.series[(j + si) % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4));
+                series(&c, &p.values, from, to, |i| x(i as f32), s, look.color.map_or(pal.series[(j + si) % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4), look.dash);
             }
         }
         paint_art(&c, &o.art, false, &|i| x(i as f32), &|v| s.y(v), half);
