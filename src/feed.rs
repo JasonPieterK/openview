@@ -20,6 +20,8 @@ pub struct Want {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     History(Key, Vec<Bar>),
+    /// How much of a chart's history has arrived, 0 to 1.
+    Loading(Key, f32),
     /// The source has no candles for this chart, and why.
     NoData(Key, String),
     Bar(Key, Bar),
@@ -135,8 +137,13 @@ fn latest(rx: &Receiver<Want>, want: &mut Want, wait: Duration) -> bool {
 // ---------------------------------------------------------------- Binance
 
 /// Public market data only: no key, no account.
-const REST: [&str; 2] = ["https://api.binance.com", "https://data-api.binance.vision"];
-const WS: [&str; 2] = ["wss://stream.binance.com:9443/ws", "wss://data-stream.binance.vision/ws"];
+// Binance's market-data-only addresses first: some networks never answer the others.
+const REST: [&str; 2] = ["https://data-api.binance.vision", "https://api.binance.com"];
+const WS: [&str; 2] = ["wss://data-stream.binance.vision/ws", "wss://stream.binance.com:9443/ws"];
+/// Candles asked for per chart.
+const BARS: usize = 1000;
+/// The address that answered last, tried first from then on.
+static GOOD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok()).filter(|x: &f64| x.is_finite())
@@ -196,13 +203,29 @@ pub fn trading_pairs(info: &Value) -> Vec<String> {
     info["symbols"].as_array().into_iter().flatten().filter(live).filter_map(|x| x["symbol"].as_str().map(String::from)).collect()
 }
 
-fn get_json(agent: &ureq::Agent, path: &str) -> Result<Value, String> {
+/// `rows` hears how many rows of a list of lists have arrived, as they arrive.
+fn get_json(agent: &ureq::Agent, path: &str, rows: &mut dyn FnMut(usize)) -> Result<Value, String> {
+    use std::sync::atomic::Ordering;
     let mut err = String::new();
-    for base in REST {
-        match agent.get(&format!("{base}{path}")).call() {
+    let test = std::env::var("OPENVIEW_TEST_REST").ok();
+    let bases: Vec<&str> = test.as_deref().map_or_else(|| REST.to_vec(), |t| t.split(',').collect());
+    let first = GOOD.load(Ordering::Relaxed);
+    for at in (first..first + bases.len()).map(|i| i % bases.len()) {
+        match agent.get(&format!("{}{path}", bases[at])).call() {
             Ok(mut r) => {
-                let text = r.body_mut().with_config().limit(32 << 20).read_to_string().map_err(|e| e.to_string())?;
-                return serde_json::from_str(&text).map_err(|e| e.to_string());
+                let mut body = r.body_mut().with_config().limit(32 << 20).reader();
+                let (mut text, mut chunk, mut ends) = (Vec::new(), [0u8; 8192], 0);
+                loop {
+                    let n = std::io::Read::read(&mut body, &mut chunk).map_err(|e| e.to_string())?;
+                    if n == 0 {
+                        break;
+                    }
+                    text.extend_from_slice(&chunk[..n]);
+                    ends += chunk[..n].iter().filter(|c| **c == b']').count();
+                    rows(ends);
+                }
+                GOOD.store(at, Ordering::Relaxed);
+                return serde_json::from_slice(&text).map_err(|e| e.to_string());
             }
             Err(e) => err = e.to_string(),
         }
@@ -212,10 +235,31 @@ fn get_json(agent: &ureq::Agent, path: &str) -> Result<Value, String> {
 
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
+        // An address that will not answer is given up on quickly.
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_recv_response(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(20)))
         .tls_config(tls())
         .build()
         .into()
+}
+
+/// The list of symbols for the search box. It is large, so it never holds up a chart.
+fn list_symbols(agent: ureq::Agent, out: Out) {
+    loop {
+        match get_json(&agent, "/api/v3/exchangeInfo?permissions=SPOT", &mut |_| ()) {
+            Ok(v) => {
+                out.send(Event::Symbols(Source::Binance, trading_pairs(&v)));
+                return;
+            }
+            Err(e) => {
+                if !out.send(Event::Status(Source::Binance, false, crate::errors::BINANCE_DOWN.report(&e))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        }
+    }
 }
 
 /// Desktop uses the operating system's certificates; Android the bundled Mozilla list.
@@ -267,11 +311,14 @@ fn streams(w: &Want) -> BTreeSet<String> {
 
 fn binance_loop(rx: Receiver<Want>, out: Out) {
     let agent = agent();
+    {
+        let (agent, out) = (agent.clone(), out.clone());
+        std::thread::spawn(move || list_symbols(agent, out));
+    }
     let mut want = Want::default();
     let mut ws: Option<Ws> = None;
     let mut subscribed: BTreeSet<String> = BTreeSet::new();
     let mut loaded: HashMap<Key, Instant> = HashMap::new();
-    let mut listed = false;
     let mut retry_at = Instant::now();
     let mut heard = Instant::now();
     let mut id = 0u64;
@@ -282,19 +329,6 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
             return;
         }
         let need = streams(&want);
-        if !listed && Instant::now() >= retry_at {
-            match get_json(&agent, "/api/v3/exchangeInfo?permissions=SPOT") {
-                Ok(v) => {
-                    let names = trading_pairs(&v);
-                    listed = true;
-                    out.send(Event::Symbols(Source::Binance, names));
-                }
-                Err(e) => {
-                    out.send(Event::Status(Source::Binance, false, crate::errors::BINANCE_DOWN.report(&e)));
-                    retry_at = Instant::now() + Duration::from_secs(5);
-                }
-            }
-        }
         // History for charts that are new, or that were loaded before a disconnect.
         loaded.retain(|k, _| want.charts.contains(k));
         if Instant::now() >= retry_at {
@@ -302,8 +336,18 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                 if loaded.contains_key(key) {
                     continue;
                 }
-                let path = format!("/api/v3/klines?symbol={}&interval={}&limit=1000", key.0.name, TIMEFRAMES[key.1].1);
-                match get_json(&agent, &path) {
+                let path = format!("/api/v3/klines?symbol={}&interval={}&limit={BARS}", key.0.name, TIMEFRAMES[key.1].1);
+                out.send(Event::Loading(key.clone(), 0.0));
+                let mut told = 0;
+                let mut progress = |rows: usize| {
+                    // Every 5% is enough to draw.
+                    let step = (rows * 20 / BARS).min(20);
+                    if step > told {
+                        told = step;
+                        out.send(Event::Loading(key.clone(), step as f32 / 20.0));
+                    }
+                };
+                match get_json(&agent, &path, &mut progress) {
                     Ok(v) => {
                         let bars = v.as_array().into_iter().flatten().filter_map(parse_kline).collect();
                         loaded.insert(key.clone(), Instant::now());
@@ -455,4 +499,28 @@ mod tests {
         assert_eq!(parse_stream(t), Some(Tick::Book("BNBUSDT".into(), 25.35, 25.36)));
     }
 
+}
+
+#[cfg(test)]
+mod load_time {
+    use super::*;
+
+    /// `cargo test --release load_time -- --ignored --nocapture` with tests' stand-in server.
+    #[test]
+    #[ignore]
+    fn first_candles() {
+        let (wtx, wrx) = channel();
+        let (tx, rx) = channel();
+        let out = Out { tx, wake: std::sync::Arc::new(|| ()) };
+        let start = Instant::now();
+        std::thread::spawn(move || binance_loop(wrx, out));
+        wtx.send(Want { charts: vec![(Symbol::new(Source::Binance, "ETHUSDT"), 0)], watch: Vec::new() }).unwrap();
+        for e in rx.iter() {
+            if matches!(e, Event::History(..)) {
+                println!("candles after {} ms", start.elapsed().as_millis());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(90), "no candles");
+        }
+    }
 }

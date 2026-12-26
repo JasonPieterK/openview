@@ -49,6 +49,8 @@ pub struct App {
     pine: Option<pine_editor::Editor>,
     /// Charts the source has nothing for.
     nodata: HashMap<openview::feed::Key, String>,
+    /// How far each waiting chart's history has come.
+    loading: HashMap<openview::feed::Key, f32>,
     /// Account reset was pressed once.
     wipe_armed: bool,
     /// Email and password as typed.
@@ -414,6 +416,7 @@ impl App {
             account_open: false,
             pine: None,
             nodata: HashMap::new(),
+            loading: HashMap::new(),
             wipe_armed: false,
             login: Default::default(),
             log: Vec::new(),
@@ -483,7 +486,11 @@ impl App {
                 Event::NoData(key, why) => {
                     self.nodata.insert(key, why);
                 }
+                Event::Loading(key, at) => {
+                    self.loading.insert(key, at);
+                }
                 Event::History(key, bars) => {
+                    self.loading.remove(&key);
                     self.bars.insert(key.clone(), bars);
                     self.touch(&key);
                 }
@@ -1848,6 +1855,7 @@ impl App {
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
                 nodata: self.nodata.get(&key).map(String::as_str),
+                loading: self.loading.get(&key).copied(),
                 trade: (key.0.src == Source::Mt5 && self.trade.account.is_some()).then(|| chart::Trade {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),

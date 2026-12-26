@@ -6,6 +6,10 @@ Made by `tests/learn.py`. No orders were sent. The app's rules are not changed.
 - Chosen: boosted trees, skipping about 75%. Walk forward 2018-2022: +0.089R per trade against -0.025R for all signals.
 - R is the amount risked. Costs counted; swap and slippage not.
 
+Result: the model helps a little on all three unseen sets, but on new markets the kept
+signals still only break even or lose, and on the 1 and 4 hour charts the gain is mostly
+within chance. The app keeps its rules.
+
 | Unseen data | Chart | Signals | Kept | Avg R all | Avg R kept | Win all | Win kept | Gain, 95% range |
 |---|---|---|---|---|---|---|---|---|
 | Same 4 markets, 2023-2026 | all | 6964 | 1769 | -0.017 | +0.071 | 34% | 38% | +0.032 to +0.143 |

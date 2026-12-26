@@ -62,13 +62,15 @@ pub struct View {
     pub notes: Vec<Note>,
     /// When this symbol and timeframe appeared, for the fade-in.
     pub born: std::time::Instant,
+    /// When the chart was last waiting for history, so the progress bar can fade out.
+    waiting: Option<std::time::Instant>,
     /// Time of the newest signal already announced.
     pub announced: Option<i64>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), announced: None, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, announced: None, hits: Vec::new(), grab: None }
     }
 }
 
@@ -194,6 +196,8 @@ pub struct Ctx<'a> {
     pub tool: Option<Tool>,
     pub magnet: bool,
     pub alerts: Vec<f64>,
+    /// How much of the history has arrived, 0 to 1, where the source says.
+    pub loading: Option<f32>,
     pub active: bool,
     pub index: usize,
     pub signals: &'a signals::Settings,
@@ -296,8 +300,12 @@ fn heikin(bars: &[Bar]) -> Vec<Bar> {
     out
 }
 
-/// Grey candles that pulse, and a moving bar, while history loads.
-fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette) {
+/// Candles in the progress bar.
+const STEPS: usize = 20;
+
+/// Grey candles that pulse, and a bar made of candles that fills as history arrives.
+/// `progress` is None where the source does not say how far it is.
+fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette, id: egui::Id, progress: Option<f32>) {
     let t = ui.input(|i| i.time) as f32;
     let count = ((rect.width() - 40.0) / 14.0).max(1.0) as usize;
     for i in 0..count {
@@ -309,11 +317,34 @@ fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette) {
         painter.rect_filled(body, 2.0, pal.line.gamma_multiply(glow + 0.3));
         painter.vline(body.center().x, body.top() - 8.0..=body.bottom() + 8.0, Stroke::new(1.0, pal.line.gamma_multiply(glow + 0.3)));
     }
-    let track = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 34.0), vec2(220.0, 4.0));
-    painter.rect_filled(track, 2.0, pal.panel2);
-    let at = track.left() + (t * 0.8).fract() * (track.width() + 70.0) - 70.0;
-    painter.rect_filled(Rect::from_x_y_ranges(at.max(track.left())..=(at + 70.0).min(track.right()), track.y_range()), 2.0, pal.accent);
-    painter.text(pos2(rect.center().x, track.top() - 14.0), Align2::CENTER_CENTER, "Loading candles", ui_font(12.0), pal.mute);
+    // Eases towards what has really arrived, so it never jumps.
+    let shown = ui.ctx().animate_value_with_time(id.with("loaded"), progress.unwrap_or(0.0), 0.25);
+    let base = rect.bottom() - 30.0;
+    for k in 0..STEPS {
+        let at = k as f32;
+        let x = rect.center().x + (at - (STEPS - 1) as f32 / 2.0) * 11.0;
+        let rise = |n: f32| n * 0.7 + (n * 1.3).sin() * 4.0;
+        let (open, close) = (base - rise(at), base - rise(at + 1.0) - 5.0);
+        let body = Rect::from_x_y_ranges(x - 3.5..=x + 3.5, open.min(close)..=open.max(close) + 4.0);
+        let fill = match progress {
+            Some(_) => (shown * STEPS as f32 - at).clamp(0.0, 1.0),
+            // Unknown: a soft wave runs along the empty candles.
+            None => (t * 2.5 - at * 0.3).sin().max(0.0) * 0.6,
+        };
+        painter.rect_filled(body, 1.5, pal.panel2);
+        if fill > 0.0 {
+            let color = if close < open { pal.up } else { pal.down };
+            // Each candle grows up from its foot.
+            let grown = Rect::from_x_y_ranges(body.x_range(), body.bottom() - body.height() * fill..=body.bottom());
+            painter.rect_filled(grown, 1.5, color.gamma_multiply(fill));
+            painter.vline(x, grown.top() - 3.0 * fill..=grown.bottom() + 3.0 * fill, Stroke::new(1.0, color.gamma_multiply(fill)));
+        }
+    }
+    let label = match progress {
+        Some(_) => format!("Loading candles  {:.0}%", shown * 100.0),
+        None => "Loading candles".to_string(),
+    };
+    painter.text(pos2(rect.center().x, base - 38.0), Align2::CENTER_CENTER, label, ui_font(12.0), pal.mute);
     ui.ctx().request_repaint();
 }
 
@@ -571,14 +602,23 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let tf = TIMEFRAMES[pane.tf].2;
     let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
     let raw = &cx.bars[..total];
-    if raw.is_empty() {
+    let load = ui.scope_id().with(("load", cx.index, &pane.symbol.name, pane.tf));
+    if !raw.is_empty() {
+        let gone = view.waiting.map_or(1.0, |t| t.elapsed().as_secs_f32() / 0.35);
+        if gone < 1.0 {
+            let mut fading = ui.painter_at(rect);
+            fading.multiply_opacity(1.0 - gone);
+            skeleton(ui, &fading, rect, pal, load, Some(1.0));
+        }
+    } else {
         view.born = std::time::Instant::now();
+        view.waiting = Some(view.born);
         match cx.nodata {
             Some(why) => {
                 painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "MetaTrader has no candles for this timeframe", bold(14.0), pal.ink);
                 painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("{why}. Try a smaller timeframe."), ui_font(12.0), pal.mute);
             }
-            None => skeleton(ui, &painter, rect, pal),
+            None => skeleton(ui, &ui.painter_at(rect), rect, pal, load, cx.loading),
         }
         painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
         if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
