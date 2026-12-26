@@ -1080,6 +1080,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 p.text(at + vec2(0.0, 18.0 * dir), Align2::CENTER_CENTER, text, bold(11.0), color);
             }
         }
+        // Where the text under the panel ends; the warning sits above it.
+        let mut floor = main.bottom() - 8.0;
         if cfg.score_panel {
             let q = r.score;
             let pct = |n: usize| if q.done == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * n as f64 / q.done as f64) };
@@ -1092,6 +1094,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             p.multiply_opacity(presence);
             p.rect(r, 4.0, pal.panel2, Stroke::new(1.0, pal.line), StrokeKind::Inside);
             p.galley(r.min + vec2(8.0, 6.0), g, pal.ink);
+            floor = r.top() - 6.0;
+        }
+        // In every test with costs, signals on charts under 1 hour lost money.
+        if TIMEFRAMES[pane.tf].2 < 3600 {
+            let mut p = painter.clone();
+            p.multiply_opacity(presence);
+            let g = p.layout(format!("{}  Under 1 hour, past tests of these signals lost money after costs.", icon::WARNING), bold(11.5), pal.down, (rect.width() - 100.0).max(160.0));
+            let r = Rect::from_min_size(pos2(rect.left() + 8.0, floor - g.size().y - 8.0), g.size() + vec2(16.0, 8.0));
+            p.rect_filled(r, 4.0, pal.panel2);
+            p.galley(r.min + vec2(8.0, 4.0), g, pal.down);
         }
     }
 
