@@ -521,6 +521,9 @@ impl App {
             for s in v.signals.signals.iter().rev().take(3) {
                 out += &format!("\nsignal {} {} entry {} stop {} targets {}", if s.buy { "BUY" } else { "SELL" }, stamp(s.t), price(s.entry), price(s.stop), s.tp.map(price).join("/"));
             }
+            if let Some(now) = v.signals.last {
+                out += &format!("\nnewest signal: stop now {} ({})", price(now.stop), if now.over { "closed" } else { "open" });
+            }
         }
         let alerts: Vec<String> = self.state.alerts.iter().filter(|x| x.symbol == p.symbol && !x.fired).map(|x| price(x.price)).collect();
         if !alerts.is_empty() {

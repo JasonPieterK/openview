@@ -21,7 +21,7 @@
 3. Call `get_chart`. State the value with symbol, timeframe and time.
 4. Say what the value is before what it may mean. Do not give buy or sell advice.
 
-OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly data about half reached the first target before the stop.
+OpenView Signals use closed candles only. In a test with costs on past data, 43 of 80 cases made money and 37 lost.
 
 ## All 181 indicators
 

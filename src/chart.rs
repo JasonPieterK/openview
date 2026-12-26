@@ -1054,13 +1054,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         if let Some(s) = r.signals.last().filter(|_| cfg.levels) {
             let from_x = x(s.index as f32);
-            for (label, price_at, color) in [("Entry", s.entry, pal.mute), ("SL", s.stop, if s.buy { sell } else { buy })]
+            // The stop is the one in force now, as the rule and the score use it.
+            let now = r.last.unwrap_or(signals::State { stop: s.stop, reached: 0, over: false });
+            let closed = if now.over { " (closed)" } else { "" };
+            for (label, price_at, color) in [("Entry", s.entry, pal.mute), ("SL", now.stop, if s.buy { sell } else { buy })]
                 .into_iter()
                 .chain(["TP1", "TP2", "TP3"].into_iter().zip(s.tp).map(|(l, p)| (l, p, if s.buy { buy } else { sell })))
             {
+                let color = if now.over { color.gamma_multiply(0.45) } else { color };
                 let y = scale.y(price_at);
                 over.line_segment([pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.6)));
-                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}", price(price_at)), mono(10.5), color);
+                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}{closed}", price(price_at)), mono(10.5), color);
             }
         }
         for s in r.signals.iter().filter(|s| s.index >= from && s.index < to && s.index < n) {
@@ -1079,7 +1083,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if cfg.score_panel {
             let q = r.score;
             let pct = |n: usize| if q.done == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * n as f64 / q.done as f64) };
-            let text = format!("Past signals  {}\nTP1 {}   TP2 {}   TP3 {}\nStopped first {}", q.done, pct(q.hit[0]), pct(q.hit[1]), pct(q.hit[2]), pct(q.stopped));
+            let text = format!("Past signals  {}, before costs\nTP1 {}   TP2 {}   TP3 {}\nStopped first {}", q.done, pct(q.hit[0]), pct(q.hit[1]), pct(q.hit[2]), pct(q.stopped));
             let g = painter.layout_no_wrap(text, mono(11.0), pal.ink);
             let size = g.size() + vec2(16.0, 12.0);
             // Bottom left, clear of the legend and the level labels.

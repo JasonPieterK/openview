@@ -263,7 +263,7 @@ Old marks can change as new bars confirm swings.
 
 ## <img src="assets/icons/bell.svg" width="22" height="22" alt=""> Signals with an honest score
 
-Buy and sell marks with a stop and three targets. Off by default, closed candles only, no repaint. The past score sits on the chart. On GOOG daily and EURUSD hourly data, about half reached the first target before the stop. It is not a way to win every time.
+Buy and sell marks with a stop and three targets. Off by default, closed candles only, no repaint. The past score sits on the chart. In [a test with costs](docs/signals-backtest.md) on gold, EUR/USD, GBP/USD and Bitcoin, 43 of 80 cases made money and 37 lost. Only Bitcoin on 1 hour and longer beat random entries clearly. It is not a way to win every time.
 
 <p align="center"><img src="assets/screenshots/signals.jpg" width="820" alt="Buy and sell signals"></p>
 
