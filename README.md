@@ -316,6 +316,7 @@ Not published yet. An APK builds from this source and has not been tried on a re
 |---|---|---|
 | Binance | Crypto, including gold-backed PAXG | Nothing. Public data, no key |
 | Bybit | Crypto, when Binance does not answer | Nothing. Public data, no key |
+| biquote.io | Economic calendar (News) | Nothing. No key |
 | MetaTrader 5 | Gold, forex, indices and stocks, as your broker lists them | MetaTrader 5 open and logged in. Nothing to install in it |
 
 ## <img src="assets/icons/question.svg" width="22" height="22" alt=""> Questions

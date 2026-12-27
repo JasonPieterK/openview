@@ -44,6 +44,10 @@ impl App {
                         self.home = !self.home;
                         ui.close();
                     }
+                    if item(ui, &format!("{}  {}", icon::NEWSPAPER, "News")) {
+                        self.news_open = true;
+                        ui.close();
+                    }
                     if item(ui, &format!("{}  {}", icon::GEAR_SIX, "Settings")) {
                         self.settings = Some(crate::app::settings::HOME);
                         ui.close();

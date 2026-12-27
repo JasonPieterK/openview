@@ -43,6 +43,10 @@ pub struct App {
     rank: (Option<Instant>, HashMap<Symbol, f64>),
     smc_open: bool,
     fib_open: bool,
+    news: news_view::News,
+    news_open: bool,
+    /// The side panel shows the news in place of the market watch.
+    side_news: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
     colours_open: bool,
@@ -148,6 +152,8 @@ mod pine_editor;
 pub(crate) mod trade;
 #[path = "phone.rs"]
 mod phone;
+#[path = "news_view.rs"]
+mod news_view;
 
 /// "15" is minutes, as on TradingView; "1h", "4H", "1d", "1w" and "1M" also work.
 fn timeframe(typed: &str) -> Option<usize> {
@@ -445,6 +451,9 @@ impl App {
             rank: (None, HashMap::new()),
             smc_open: false,
             fib_open: false,
+            news: Default::default(),
+            news_open: false,
+            side_news: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
             agent: {
@@ -772,6 +781,9 @@ impl App {
             if self.state.layout.panes[i].kind != kind {
                 self.views[i].born = Instant::now();
             }
+            if ui.button(label(icon::NEWSPAPER, "News")).on_hover_text("Economic news: coming and past").clicked() {
+                self.news_open = !self.news_open;
+            }
             if ui.button(label(icon::FUNCTION, "Indicators")).on_hover_text("Indicators").clicked() {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
@@ -985,8 +997,11 @@ impl App {
         }
         ui.horizontal(|ui| {
             self.grip(ui, pal, dock::Part::Watch);
-            ui.label(RichText::new("Market watch").font(bold(12.5)).color(pal.mute));
+            kit::seg(ui, &mut self.side_news, &[(false, "Watch"), (true, "News")]);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.side_news {
+                    return;
+                }
                 if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
                     self.picking = Some(Picking::Watch);
                     self.query.clear();
@@ -996,6 +1011,10 @@ impl App {
                 }
             });
         });
+        if self.side_news {
+            self.news_list(ui, pal);
+            return;
+        }
         let mut pick = None;
         let mut remove = None;
         let mut moved: Option<(Symbol, Symbol)> = None;
@@ -2428,6 +2447,7 @@ impl eframe::App for App {
         self.levels_window(&ctx);
         self.update_window(&ctx);
         self.fib_window(&ctx);
+        self.news_window(&ctx, pal);
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);

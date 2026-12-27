@@ -11,6 +11,7 @@ pub mod feed;
 pub mod indicators;
 pub mod look;
 pub mod mt5;
+pub mod news;
 pub mod oauth;
 pub mod overlays;
 pub mod pine;

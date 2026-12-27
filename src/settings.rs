@@ -167,7 +167,7 @@ impl App {
                 });
             }
         });
-        ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once.").size(12.0));
+        ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. News comes from biquote.io and is fetched only while News is open.").size(12.0));
         self.update_settings(ui);
     }
 
