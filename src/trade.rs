@@ -295,10 +295,9 @@ fn money(v: f64) -> String {
     if v >= 0.005 { format!("+{text}") } else { text }
 }
 
-const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
-const VIOLET: Color32 = Color32::from_rgb(139, 92, 246);
+/// Decorative tiles: neutral, readable on light and dark.
+const GRAY: Color32 = Color32::from_rgb(115, 115, 115);
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const TEAL: Color32 = Color32::from_rgb(20, 184, 166);
 
 /// One account figure as a small tile: icon, name, value.
 fn stat(ui: &mut egui::Ui, pal: Palette, glyph: &str, name: &str, value: &str, color: Color32, main: bool) {
@@ -1125,8 +1124,8 @@ impl App {
                 }
             };
             group(ui, pal, icon::SHIELD, "PROTECT", |ui| {
-                act(ui, Bulk::Stops, "Set SL / TP", false, BLUE, "No open positions");
-                act(ui, Bulk::Breakeven, "Breakeven", true, TEAL, "No position is in profit yet");
+                act(ui, Bulk::Stops, "Set SL / TP", false, GRAY, "No open positions");
+                act(ui, Bulk::Breakeven, "Breakeven", true, GRAY, "No position is in profit yet");
             });
             group(ui, pal, icon::X_CIRCLE, "CLOSE", |ui| {
                 act(ui, Bulk::CloseProfit, "Winners", true, pal.up, "No position is winning right now");
@@ -1135,7 +1134,7 @@ impl App {
                 act(ui, Bulk::CloseAll, "Close all", true, pal.down, "No open positions");
             });
             group(ui, pal, icon::DOTS_THREE_CIRCLE, "MORE", |ui| {
-                act(ui, Bulk::Reverse, "Reverse", false, VIOLET, "No open positions");
+                act(ui, Bulk::Reverse, "Reverse", false, GRAY, "No open positions");
                 let armed = self.trade.rules_on() && (self.trade.prefs.loss_limit > 0.0 || self.trade.prefs.profit_target > 0.0);
                 let label = if self.trade.locked() { "Locked today" } else if armed { "Auto close on" } else { "Auto close" };
                 let color = if armed { pal.up } else { AMBER };
@@ -1175,15 +1174,15 @@ impl App {
                 ui.label(RichText::new("MetaTrader 5 not connected").color(pal.mute));
                 return;
             };
-            let (glyph, kind, color) = if a.demo { (icon::GRADUATION_CAP, "DEMO", BLUE) } else { (icon::SEAL_WARNING, "REAL MONEY", pal.down) };
+            let (glyph, kind, color) = if a.demo { (icon::GRADUATION_CAP, "DEMO", GRAY) } else { (icon::SEAL_WARNING, "REAL MONEY", pal.down) };
             super::home::pill(ui, glyph, kind, color, !a.demo).on_hover_text(format!("{} on {}", a.login, a.server));
             let room = ui.available_width() - 150.0;
             let tone = if a.profit.abs() < 0.005 { pal.mute } else if a.profit > 0.0 { pal.up } else { pal.down };
             stat(ui, pal, icon::PULSE, "Profit", &format!("{} {}", money(a.profit), a.currency), tone, true);
-            stat(ui, pal, icon::SCALES, "Equity", &openview::core::money(a.equity), BLUE, false);
+            stat(ui, pal, icon::SCALES, "Equity", &openview::core::money(a.equity), GRAY, false);
             if room > 520.0 {
-                stat(ui, pal, icon::WALLET, "Balance", &openview::core::money(a.balance), TEAL, false);
-                stat(ui, pal, icon::PIGGY_BANK, "Free", &openview::core::money(a.free), VIOLET, false);
+                stat(ui, pal, icon::WALLET, "Balance", &openview::core::money(a.balance), GRAY, false);
+                stat(ui, pal, icon::PIGGY_BANK, "Free", &openview::core::money(a.free), GRAY, false);
             }
             if room > 660.0 && a.ping > 0.0 {
                 let speed = if a.ping < 250.0 { pal.up } else { AMBER };

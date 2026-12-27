@@ -26,8 +26,8 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
 ; Ledger: graphite panels, light ink.
-!define MUI_BGCOLOR "171B21"
-!define MUI_TEXTCOLOR "E3E7EC"
+!define MUI_BGCOLOR "111111"
+!define MUI_TEXTCOLOR "E6E6E6"
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "side.bmp"
@@ -225,8 +225,8 @@ Function FinishShow
   ; Windows themes ignore checkbox text colours; unthemed boxes stay readable on graphite.
   System::Call 'uxtheme::SetWindowTheme(p $mui.FinishPage.Run, w " ", w " ")'
   System::Call 'uxtheme::SetWindowTheme(p $mui.FinishPage.ShowReadme, w " ", w " ")'
-  SetCtlColors $mui.FinishPage.Run "E3E7EC" "171B21"
-  SetCtlColors $mui.FinishPage.ShowReadme "E3E7EC" "171B21"
+  SetCtlColors $mui.FinishPage.Run "E6E6E6" "111111"
+  SetCtlColors $mui.FinishPage.ShowReadme "E6E6E6" "111111"
   ; Hide the MetaTrader option when the bridge was not installed.
   IfFileExists "$INSTDIR\openview-mt5\README.txt" +2
     ShowWindow $mui.FinishPage.ShowReadme 0

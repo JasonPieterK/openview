@@ -4,7 +4,7 @@ import cairosvg
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BG, LINE, INK, MUTE, UP, DOWN = "#171B21", "#2A313B", "#E3E7EC", "#8C96A3", "#3FA97C", "#D8655C"
+BG, LINE, INK, MUTE, UP, DOWN = "#111111", "#2B2B2B", "#E6E6E6", "#969696", "#3FA97C", "#D8655C"
 semi = lambda s: ImageFont.truetype(str(ROOT / "assets/fonts/IBMPlexSans-SemiBold.ttf"), s)
 regular = lambda s: ImageFont.truetype(str(ROOT / "assets/fonts/IBMPlexSans-Regular.ttf"), s)
 

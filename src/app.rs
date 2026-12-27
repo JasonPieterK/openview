@@ -292,13 +292,13 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
 /// One colour per group, readable on light and dark.
 fn group_colour(group: &str) -> Color32 {
     let (r, g, b) = match group {
-        "Moving averages" => (66, 135, 245),
+        "Moving averages" => (170, 170, 170),
         "Trend" => (20, 160, 130),
         "Momentum" => (217, 130, 20),
         "Volatility" => (160, 100, 220),
         "Volume" => (60, 160, 70),
         "Statistics" => (215, 80, 130),
-        _ => (120, 130, 150),
+        _ => (128, 128, 128),
     };
     Color32::from_rgb(r, g, b)
 }

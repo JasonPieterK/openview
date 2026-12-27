@@ -71,51 +71,53 @@ pub const BUY: Color32 = rgb(0x2962FF);
 pub const SELL: Color32 = rgb(0xF23645);
 
 pub const DARK: Palette = Palette {
-    bg: rgb(0x111418),
-    panel: rgb(0x171B21),
-    panel2: rgb(0x1F242C),
-    line: rgb(0x2A313B),
-    ink: rgb(0xE3E7EC),
-    mute: rgb(0x8C96A3),
-    accent: rgb(0x5B8DEF),
-    on: rgb(0x0B1220),
+    bg: rgb(0x0A0A0A),
+    panel: rgb(0x111111),
+    panel2: rgb(0x1B1B1B),
+    line: rgb(0x2B2B2B),
+    ink: rgb(0xE6E6E6),
+    mute: rgb(0x969696),
+    accent: rgb(0xD4D4D4),
+    on: rgb(0x0A0A0A),
     up: rgb(0x3FA97C),
     down: rgb(0xD8655C),
     candle: [[rgb(0x3FA97C); 3], [rgb(0xD8655C); 3]],
     cross: [rgb(0xF23645), rgb(0xFBC02D)],
-    series: [rgb(0xD9A441), rgb(0x9B8CF0), rgb(0x45B5C4), rgb(0xD97FB0), rgb(0x8FB35A), rgb(0x5B8DEF)],
+    series: [rgb(0xD9A441), rgb(0x9B8CF0), rgb(0xB8B8B8), rgb(0xD97FB0), rgb(0x8FB35A), rgb(0xA3A3A3)],
 };
 
 pub const LIGHT: Palette = Palette {
-    bg: rgb(0xD5DAE2),
+    bg: rgb(0xDADADA),
     panel: rgb(0xFFFFFF),
-    panel2: rgb(0xEDF1F7),
-    line: rgb(0xD5DAE2),
-    ink: rgb(0x17202E),
-    mute: rgb(0x5C6779),
-    accent: rgb(0x2457C5),
+    panel2: rgb(0xF1F1F1),
+    line: rgb(0xDADADA),
+    ink: rgb(0x171717),
+    mute: rgb(0x666666),
+    accent: rgb(0x1F1F1F),
     on: rgb(0xFFFFFF),
     up: rgb(0x0F7A55),
     down: rgb(0xC0362C),
     candle: [[rgb(0x0F7A55); 3], [rgb(0xC0362C); 3]],
     cross: [rgb(0xF23645), rgb(0xFBC02D)],
-    series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
+    series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x5F5F5F), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x525252)],
 };
 
-pub const FAMILIES: [&str; 4] = ["Blue", "Black and yellow", "Green", "Violet"];
+pub const FAMILIES: [&str; 4] = ["Gray", "Black and yellow", "Green", "Violet"];
 
 /// The soft gradient of the theme in use: its two ends and the ink that reads on it.
 /// Only for popup icons, loading bars, the account card and the fill under an area chart.
 pub fn soft(light: f32) -> ([Color32; 2], Color32) {
     // (dark from, dark to, light from, light to), one row per theme.
     const SOFT: [[u32; 4]; 4] = [
-        [0x7393D6, 0x6FB5C9, 0xB9CEF5, 0xB8E2EB],
+        [0x4A4A4A, 0x6E6E6E, 0xD6D6D6, 0xEDEDED],
         [0xD9BC6A, 0xDB9A72, 0xF1DFA6, 0xF3C9AC],
         [0x72BE9B, 0x6FB8B2, 0xBCE5D0, 0xB4E2DE],
         [0x9F92D6, 0xCF93B8, 0xD3CBF2, 0xF2CBE0],
     ];
     let [a, b, c, d] = SOFT[usize::from(FAMILY.load(std::sync::atomic::Ordering::Relaxed)) % 4].map(rgb);
-    ([a.lerp_to_gamma(c, light), b.lerp_to_gamma(d, light)], rgb(0x0B1220).lerp_to_gamma(rgb(0x17202E), light))
+    // The grays are dark enough to need light ink in the dark theme; the colours need dark ink.
+    let dark_ink = if FAMILY.load(std::sync::atomic::Ordering::Relaxed) == 0 { rgb(0xF2F2F2) } else { rgb(0x111111) };
+    ([a.lerp_to_gamma(c, light), b.lerp_to_gamma(d, light)], dark_ink.lerp_to_gamma(rgb(0x171717), light))
 }
 
 /// The theme in use, read by `blend`.
@@ -124,8 +126,8 @@ pub static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// Rising bar, falling bar, then the six indicator lines, per theme: dark, light.
 #[rustfmt::skip]
 const INKS: [[[u32; 8]; 2]; 4] = [
-    [[0x5B8DEF, 0xD8655C, 0x5B8DEF, 0x93C5FD, 0x38BDF8, 0x818CF8, 0x2DD4BF, 0xC7D2FE],
-     [0x2457C5, 0xC0362C, 0x2457C5, 0x0369A1, 0x4338CA, 0x0F766E, 0x1E3A8A, 0x3B82F6]],
+    [[0xBDBDBD, 0xD8655C, 0xE5E5E5, 0xD9A441, 0x8F8F8F, 0xD97FB0, 0x8FB35A, 0xC7C7C7],
+     [0x454545, 0xC0362C, 0x262626, 0xB45309, 0x7A7A7A, 0xA8326F, 0x4A6B12, 0x525252]],
     [[0xFFD60A, 0x8A8A8A, 0xFFD60A, 0xFFF3B0, 0xFFA630, 0xBFA640, 0xE5E5E5, 0xFF8C42],
      [0x8A6A00, 0x5F6368, 0x8A6A00, 0x3F3F46, 0xB45309, 0x5C4A00, 0x78716C, 0xA16207]],
     [[0x3DD68C, 0xD8655C, 0x3DD68C, 0xA7F3C8, 0x2DD4BF, 0xA3E635, 0x5EEAD4, 0xD9F99D],

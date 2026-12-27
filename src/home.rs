@@ -5,11 +5,9 @@ use super::*;
 /// Timeframe of the little price lines (1 hour).
 pub(super) const SPARK_TF: usize = 5;
 
-const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
-const VIOLET: Color32 = Color32::from_rgb(139, 92, 246);
+/// Decorative tiles: neutral, readable on light and dark.
+const GRAY: Color32 = Color32::from_rgb(115, 115, 115);
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-const TEAL: Color32 = Color32::from_rgb(20, 184, 166);
-const PINK: Color32 = Color32::from_rgb(236, 72, 153);
 
 /// A round tinted spot with an icon in it.
 pub(super) fn icon_spot(p: &egui::Painter, center: egui::Pos2, radius: f32, glyph: &str, color: Color32) {
@@ -105,7 +103,7 @@ impl App {
                     ui.columns(if narrow { 1 } else { 2 }, |cols| {
                         let n = cols.len();
                         let symbols = self.home_symbols();
-                        card(&mut cols[0], pal, icon::FIRE, "Biggest moves today", PINK, |ui| {
+                        card(&mut cols[0], pal, icon::FIRE, "Biggest moves today", GRAY, |ui| {
                             let mut movers: Vec<(&Symbol, f64)> = symbols.iter().filter_map(|s| Some((s, self.quotes.get(s)?.1))).collect();
                             movers.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
                             let top = movers.first().map_or(1.0, |m| m.1.abs().max(0.01));
@@ -127,7 +125,7 @@ impl App {
                         if n == 1 {
                             cols[0].add_space(12.0);
                         }
-                        card(&mut cols[n - 1], pal, icon::SQUARES_FOUR, "Saved layouts", VIOLET, |ui| {
+                        card(&mut cols[n - 1], pal, icon::SQUARES_FOUR, "Saved layouts", GRAY, |ui| {
                             if self.state.saved.is_empty() {
                                 ui.label(RichText::new("Save one from the layout button above the chart.").color(pal.mute));
                             }
@@ -157,13 +155,13 @@ impl App {
     /// Balance first and biggest, with a badge saying whose money it is.
     fn account_hero(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let Some(a) = self.trade.account.clone() else {
-            card(ui, pal, icon::PLUGS, "Your account", BLUE, |ui| {
+            card(ui, pal, icon::PLUGS, "Your account", GRAY, |ui| {
                 let why = if cfg!(target_os = "android") { "Charts and alerts work here. Trading is on the computer." } else { "Open MetaTrader 5 and log in to see your account here." };
                 ui.label(RichText::new(why).color(pal.mute));
             });
             return;
         };
-        let (color, glyph, kind) = if a.demo { (BLUE, icon::GRADUATION_CAP, "DEMO ACCOUNT") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
+        let (color, glyph, kind) = if a.demo { (GRAY, icon::GRADUATION_CAP, "DEMO ACCOUNT") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
         let (pair, ink) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
         let behind = ui.painter().add(egui::Shape::Noop);
         let hero = egui::Frame::new().inner_margin(20).show(ui, |ui| {
@@ -191,10 +189,10 @@ impl App {
         ui.add_space(10.0);
         let tone = |v: f64| if v.abs() < 0.005 { pal.mute } else if v > 0.0 { pal.up } else { pal.down };
         let tiles = [
-            (icon::SCALES, "Equity", openview::core::money(a.equity), pal.ink, BLUE),
-            (icon::PULSE, "Open profit", signed(a.profit), tone(a.profit), TEAL),
+            (icon::SCALES, "Equity", openview::core::money(a.equity), pal.ink, GRAY),
+            (icon::PULSE, "Open profit", signed(a.profit), tone(a.profit), GRAY),
             (icon::CALENDAR_CHECK, "Closed today", signed(a.day_closed), tone(a.day_closed), AMBER),
-            (icon::PIGGY_BANK, "Free margin", openview::core::money(a.free), pal.ink, VIOLET),
+            (icon::PIGGY_BANK, "Free margin", openview::core::money(a.free), pal.ink, GRAY),
         ];
         let per = if ui.available_width() < 640.0 { 2 } else { 4 };
         for row in tiles.chunks(per) {
@@ -216,11 +214,11 @@ impl App {
 
     fn quick_actions(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let actions = [
-            (icon::CHART_LINE_UP, "Chart", BLUE),
-            (icon::FUNCTION, "Indicators", VIOLET),
-            (icon::PLUS_CIRCLE, "Add symbol", TEAL),
+            (icon::CHART_LINE_UP, "Chart", GRAY),
+            (icon::FUNCTION, "Indicators", GRAY),
+            (icon::PLUS_CIRCLE, "Add symbol", GRAY),
             (icon::BELL_RINGING, "Price alert", AMBER),
-            (icon::GEAR_SIX, "Settings", PINK),
+            (icon::GEAR_SIX, "Settings", GRAY),
         ];
         let per = if ui.available_width() < 640.0 { 3 } else { 5 };
         let mut pressed = None;
@@ -313,7 +311,7 @@ impl App {
 
     fn positions_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let title = format!("Open positions ({})", self.trade.positions.len());
-        card(ui, pal, icon::BRIEFCASE, &title, BLUE, |ui| {
+        card(ui, pal, icon::BRIEFCASE, &title, GRAY, |ui| {
             if self.trade.positions.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(icon::COFFEE).size(30.0).color(pal.mute));
@@ -335,7 +333,7 @@ impl App {
     }
 
     fn closed_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        card(ui, pal, icon::CLOCK_COUNTER_CLOCKWISE, "Recent closed trades", TEAL, |ui| {
+        card(ui, pal, icon::CLOCK_COUNTER_CLOCKWISE, "Recent closed trades", GRAY, |ui| {
             let results: Vec<f64> = self.trade.deals.iter().filter(|d| !d.entry).map(|d| d.profit + d.commission + d.swap).collect();
             if results.is_empty() {
                 ui.label(RichText::new("No closed trades in this period.").color(pal.mute));
@@ -345,7 +343,7 @@ impl App {
             let net: f64 = results.iter().sum();
             ui.horizontal_wrapped(|ui| {
                 pill(ui, icon::TROPHY, &format!("{}% won", won * 100 / results.len()), AMBER, false);
-                pill(ui, icon::LIST_CHECKS, &format!("{} trades", results.len()), BLUE, false);
+                pill(ui, icon::LIST_CHECKS, &format!("{} trades", results.len()), GRAY, false);
                 pill(ui, icon::COINS, &signed(net), if net >= 0.0 { pal.up } else { pal.down }, false);
             });
             ui.add_space(4.0);
