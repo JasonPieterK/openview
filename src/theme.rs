@@ -195,21 +195,22 @@ pub fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
-pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::look::Look) {
+pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::look::Look, compact: bool, corners: u8) {
+    let round = [16u8, 9, 2][usize::from(corners.min(2))];
     let p = blend(light).with(look);
     let dark = light < 0.5;
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(round.min(10));
     v.panel_fill = p.panel;
     v.window_fill = p.panel2;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.panel2;
     v.window_stroke = Stroke::NONE;
-    v.window_corner_radius = CornerRadius::same(14);
+    v.window_corner_radius = CornerRadius::same(round);
     v.window_shadow = egui::Shadow { offset: [0, 14], blur: 34, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 45 }) };
     v.popup_shadow = egui::Shadow { offset: [0, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 38 }) };
-    v.menu_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(round.min(12));
     v.selection.bg_fill = p.accent.gamma_multiply(0.22);
     // No borders anywhere: the colour is still used for selected text.
     v.selection.stroke = Stroke::new(0.0, p.accent);
@@ -239,9 +240,10 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         s.animation_time = if motion { 0.22 } else { 0.0 };
-        s.spacing.item_spacing = egui::vec2(6.0, 4.0);
+        s.spacing.item_spacing = egui::vec2(6.0, if compact { 3.0 } else { 6.0 });
         s.spacing.button_padding = egui::vec2(8.0, 5.0);
-        s.spacing.interact_size.y = 28.0;
+        let finger = if cfg!(target_os = "android") { 8.0 } else { 0.0 };
+        s.spacing.interact_size.y = if compact { 24.0 } else { 28.0 } + finger;
         s.text_styles.insert(egui::TextStyle::Body, ui_font(13.5));
         s.text_styles.insert(egui::TextStyle::Button, ui_font(13.5));
         s.text_styles.insert(egui::TextStyle::Small, ui_font(11.5));

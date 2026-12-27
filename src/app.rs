@@ -1,6 +1,7 @@
 //! Window layout: toolbar, drawing tools, watchlist, panels and dialogs.
 
 use crate::blur;
+use crate::kit;
 use crate::cue::{self, Cue};
 use crate::motion;
 use crate::chart::{self, price, Action, Ctx, View};
@@ -37,6 +38,7 @@ pub struct App {
     books: HashMap<Symbol, (f64, f64)>,
     trade: trade::Trading,
     levels_open: bool,
+    updates: settings::Updates,
     smc_open: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
@@ -295,20 +297,6 @@ fn group_colour(group: &str) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// An on/off switch whose knob slides across.
-fn switch(ui: &mut egui::Ui, on: &mut bool, pal: Palette) -> egui::Response {
-    let (rect, mut res) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
-    if res.clicked() {
-        *on = !*on;
-        res.mark_changed();
-    }
-    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, "On"));
-    let at = ui.ctx().animate_bool_responsive(res.id, *on);
-    ui.painter().rect_filled(rect, 10.0, pal.line.lerp_to_gamma(pal.accent, at));
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, at);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0, Color32::WHITE);
-    res
-}
 
 /// The icon for what an indicator draws, in its group's colour.
 fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
@@ -323,7 +311,9 @@ fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
 }
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
-    let mut frame = egui::Frame::window(&ctx.global_style());
+    let phone = kit::phone(ctx);
+    let mut frame = egui::Frame::window(&ctx.global_style()).inner_margin(16);
+    frame.fill = ctx.global_style().visuals.panel_fill;
     // Where the press that opened it landed.
     let origin_id = egui::Id::unique((id, "origin"));
     let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
@@ -335,9 +325,14 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         d.get_temp::<egui::Pos2>(origin_id).unwrap_or(pressed)
     });
     // A circle-like blob that squares off as it grows.
-    frame.corner_radius = egui::CornerRadius::same((14.0 + 14.0 * (1.0 - t)) as u8);
+    let round = ctx.global_style().visuals.window_corner_radius.nw;
+    frame.corner_radius = egui::CornerRadius::same(round + (14.0 * (1.0 - t)) as u8);
     let radius = frame.corner_radius.nw;
-    if blur::ready(ctx) {
+    if phone {
+        frame.corner_radius.sw = 0;
+        frame.corner_radius.se = 0;
+    }
+    if blur::ready(ctx) && blur_on(ctx) {
         frame.fill = frame.fill.gamma_multiply(0.82);
     }
     let frame = frame.multiply_with_opacity(t);
@@ -349,9 +344,13 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         *was = t;
         closing
     });
+    let (glyph, sub) = kit::about(id);
+    let screen = ctx.content_rect().size();
+    // A sheet rises from the bottom; a box keeps its place.
+    let (anchor, y) = if phone { (Align2::CENTER_BOTTOM, (1.0 - t) * 80.0) } else { (anchor, y) };
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
-        .open(open)
+        .title_bar(false)
         .frame(frame)
         .fade_in(false)
         .fade_out(false)
@@ -363,7 +362,14 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             if let Some(size) = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id)).filter(|_| closing) {
                 ui.set_min_size(size);
             }
-            body(ui);
+            if phone {
+                ui.set_width(screen.x - 32.0);
+            }
+            if kit::header(ui, glyph, title, sub, None) {
+                *open = false;
+            }
+            // Taller content than the screen scrolls under the header.
+            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(screen.y - 130.0).show(ui, body);
             if !closing {
                 let size = ui.min_size();
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
@@ -371,11 +377,18 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         });
     if let Some(window) = shown {
         // Grows from a little toward the press, and never past its own size.
-        let grow = if ctx.global_style().animation_time > 0.0 { 0.9 + 0.1 * t } else { 1.0 };
+        let grow = if ctx.global_style().animation_time > 0.0 && !phone { 0.9 + 0.1 * t } else { 1.0 };
         let shift = origin.to_vec2() * (1.0 - grow);
         ctx.set_transform_layer(window.response.layer_id, egui::emath::TSTransform::new(shift, grow));
-        blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);
+        if blur_on(ctx) {
+            blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);
+        }
     }
+}
+
+/// The blur choice, kept where the popup shell can read it without the app.
+fn blur_on(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("blur-on"))).unwrap_or(true)
 }
 
 impl App {
@@ -385,7 +398,12 @@ impl App {
         let path = std::env::var_os("OPENVIEW_STATE").map(PathBuf::from).unwrap_or_else(State::path);
         let state = State::load(&path);
         let light = if state.dark { 0.0 } else { 1.0 };
-        theme::apply(&cc.egui_ctx, light, state.motion, &state.look);
+        let mut state = state;
+        let start_home = state.start_home;
+        if let Some(tf) = state.opening_tf {
+            state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
+        }
+        theme::apply(&cc.egui_ctx, light, state.motion, &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(8)));
         let saved = serde_json::to_string(&state).unwrap_or_default();
@@ -402,6 +420,7 @@ impl App {
             quotes: HashMap::new(),
             books: HashMap::new(),
             levels_open: false,
+            updates: Default::default(),
             smc_open: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
@@ -440,7 +459,7 @@ impl App {
             settings_page: 0,
             drawing_open: false,
             dragging: None,
-            home: std::env::var_os("OPENVIEW_HOME").is_some(),
+            home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
             query: String::new(),
@@ -964,7 +983,9 @@ impl App {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
                         p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(motion::follow(ui.ctx(), egui::Id::unique(("quote", s)), last, 12.0)), mono(12.5 * grow), pal.ink);
-                        p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0 * grow), color);
+                        if self.state.watch_change {
+                            p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0 * grow), color);
+                        }
                     }
                     None => {
                         p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "no data", theme::ui_font(11.0), pal.mute);
@@ -1005,6 +1026,7 @@ impl App {
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
+            self.update_chip(ui);
             for (src, (ok, text)) in &self.status {
                 let name = if *src == src_id(Source::Binance) { "Binance" } else { "MT5" };
                 let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
@@ -1222,7 +1244,7 @@ impl App {
             for (on, name) in [(&mut *fib, "Auto Fib Retracement"), (&mut *ext, "Auto Fib Extension")] {
                 if *on {
                     ui.horizontal(|ui| {
-                        changed |= switch(ui, on, pal).on_hover_text("Turn off").changed();
+                        changed |= kit::switch(ui, on).on_hover_text("Turn off").changed();
                         ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
                         ui.label(name);
                     });
@@ -1232,7 +1254,7 @@ impl App {
                 let Some(ind) = by_id(&s.id) else { continue };
                 ui.horizontal(|ui| {
                     let mut on = !s.off;
-                    if switch(ui, &mut on, pal).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
+                    if kit::switch(ui, &mut on).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
                         s.off = !on;
                         changed = true;
                     }
@@ -1308,13 +1330,10 @@ impl App {
             })
         });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(400.0));
-            ui.horizontal(|ui| {
-                for (k, (glyph, name)) in [(icon::SLIDERS_HORIZONTAL, "Inputs"), (icon::PAINT_BRUSH, "Style"), (icon::EYE, "Visibility")].into_iter().enumerate() {
-                    ui.selectable_value(tab, k, format!("{glyph}  {name}"));
-                }
-            });
-            ui.separator();
+            kit::width(ui, 420.0);
+            let tabs = [format!("{}  Inputs", icon::SLIDERS_HORIZONTAL), format!("{}  Style", icon::PAINT_BRUSH), format!("{}  Visibility", icon::EYE)];
+            kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
+            ui.add_space(8.0);
             let label = |ui: &mut egui::Ui, name: &str| {
                 ui.add_sized([150.0, 22.0], egui::Label::new(name));
             };
@@ -1448,17 +1467,29 @@ impl App {
         let last = self.quotes.get(&symbol).map(|q| q.0).or_else(|| self.bars.get(&self.key(self.active)).and_then(|b| b.last()).map(|b| b.c));
         let mut open = true;
         let mut done = false;
-        dialog(ctx, &format!("Alert on {}", symbol.name), "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.label("Tell me when the price reaches");
-            ui.add(egui::TextEdit::singleline(&mut self.alert_price).desired_width(220.0));
+        dialog(ctx, "New alert", "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            kit::width(ui, 360.0);
             let value = self.alert_price.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
-            if ui.add_enabled(value.is_some() && last.is_some(), egui::Button::new(format!("{}  Create alert", icon::BELL_RINGING))).clicked() {
+            kit::card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    let now = last.map(|l| format!("{}, now {}", symbol.name, price(l))).unwrap_or_else(|| symbol.name.clone());
+                    ui.label(RichText::new(now).size(12.0).color(ui.visuals().weak_text_color()));
+                    ui.label(RichText::new("Tell me when price reaches").font(bold(14.0)));
+                    ui.add(egui::TextEdit::singleline(&mut self.alert_price).font(mono(28.0)).align(egui::Align2::CENTER_CENTER).desired_width(220.0));
+                    if let (Some(v), Some(l)) = (value, last) {
+                        ui.label(RichText::new(format!("{}{} from now", if v >= l { "+" } else { "-" }, price((v - l).abs()))).size(12.0));
+                    }
+                    ui.add_space(6.0);
+                });
+            });
+            ui.add_space(8.0);
+            if kit::primary(ui, value.is_some() && last.is_some(), &format!("{}  Set alert", icon::BELL_RINGING)) {
                 if let (Some(v), Some(l)) = (value, last) {
                     self.state.alerts.push(Alert::new(symbol.clone(), v, l));
                     done = true;
                 }
             }
-            ui.label(RichText::new("Alerts work while OpenView is open.").size(11.0));
         });
         self.alert_open &= open && !done;
     }
@@ -1472,41 +1503,38 @@ impl App {
         let before = self.state.signals.clone();
         let s = &mut self.state.signals;
         dialog(ctx, "OpenView Signals", "signal-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(300.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut s.on, format!("{}  Show buy and sell signals", icon::SIGNPOST)).on_hover_text("Marks on the chart, from closed candles only");
-                help(ui, "A line follows price at a distance. When price closes across it you get a Buy or Sell mark, with a stop on the line and three targets. It does not predict the market.");
+            kit::width(ui, 420.0);
+            kit::card(ui, |ui| {
+                kit::toggle(ui, icon::SIGNPOST, "Buy and sell signals", "A line follows price; a close across it marks Buy or Sell", &mut s.on);
+                kit::toggle(ui, icon::FUNNEL, "Trend filter", "Buy above the EMA, sell below", &mut s.ema_filter);
             });
-            ui.separator();
-            let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
-                ui.horizontal(|ui| {
-                    ui.add_sized([150.0, 22.0], egui::Label::new(name));
-                    ui.add(w).on_hover_text("Drag, or double-click to type");
-                    help(ui, explain);
-                });
-            };
-            row(ui, "ATR length", "Candles used to measure the usual price swing (average true range).", egui::DragValue::new(&mut s.atr_len).range(1..=500));
-            row(ui, "ATR multiplier", "Distance of the line from price, in usual swings. Bigger gives fewer signals.", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
-            ui.checkbox(&mut s.ema_filter, format!("{}  Trend filter: buy above the EMA, sell below", icon::FUNNEL));
-            row(ui, "EMA length", "The moving average used to judge the trend.", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
-            for (k, tp) in s.tp.iter_mut().enumerate() {
-                row(ui, &format!("TP{} (times the risk)", k + 1), "Target distance, as a multiple of the distance to the stop.", egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
-            }
-            ui.separator();
-            for (name, color) in [("Buy colour", &mut s.buy_color), ("Sell colour", &mut s.sell_color)] {
-                ui.horizontal(|ui| {
-                    ui.add_sized([150.0, 22.0], egui::Label::new(name));
-                    ui.color_edit_button_srgb(color);
-                });
-            }
-            ui.checkbox(&mut s.labels, format!("{}  Buy and Sell labels", icon::TAG));
-            ui.checkbox(&mut s.levels, format!("{}  Entry, stop and target lines", icon::TARGET));
-            ui.checkbox(&mut s.score_panel, format!("{}  Past-signal score panel", icon::CHART_BAR));
-            ui.checkbox(&mut s.alerts, format!("{}  Alert me on a new signal", icon::BELL));
-            if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+            kit::group(ui, "Sizes", |ui| {
+                let number = |ui: &mut egui::Ui, glyph: &str, name: &str, explain: &str, w: egui::DragValue| {
+                    kit::row(ui, glyph, name, explain, |ui| {
+                        ui.add(w).on_hover_text("Drag, or double-click to type");
+                    });
+                };
+                number(ui, icon::RULER, "ATR length", "Candles that measure the usual swing", egui::DragValue::new(&mut s.atr_len).range(1..=500));
+                number(ui, icon::ARROWS_OUT_LINE_VERTICAL, "ATR multiplier", "Bigger gives fewer signals", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
+                number(ui, icon::WAVE_SINE, "EMA length", "Average that judges the trend", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
+                for (k, tp) in s.tp.iter_mut().enumerate() {
+                    number(ui, icon::TARGET, &format!("Target {}", k + 1), "Times the distance to the stop", egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
+                }
+            });
+            kit::group(ui, "On the chart", |ui| {
+                for (glyph, name, color) in [(icon::ARROW_UP, "Buy colour", &mut s.buy_color), (icon::ARROW_DOWN, "Sell colour", &mut s.sell_color)] {
+                    kit::row(ui, glyph, name, "", |ui| ui.color_edit_button_srgb(color));
+                }
+                kit::toggle(ui, icon::TAG, "Buy and Sell labels", "", &mut s.labels);
+                kit::toggle(ui, icon::TARGET, "Entry, stop and target lines", "", &mut s.levels);
+                kit::toggle(ui, icon::CHART_BAR, "Past-signal score", "", &mut s.score_panel);
+                kit::toggle(ui, icon::BELL, "Alert on a new signal", "", &mut s.alerts);
+            });
+            ui.add_space(8.0);
+            if kit::secondary(ui, true, &format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)) {
                 *s = signals::Settings { on: s.on, ..Default::default() };
             }
-            ui.label(RichText::new("Signals use closed candles only and do not move.\nNo signal wins every time. Not financial advice.").size(11.0));
+            ui.label(RichText::new("No signal wins every time. Not financial advice.").size(12.0));
         });
         if *s != before {
             self.views.iter_mut().for_each(|v| {
@@ -1658,18 +1686,22 @@ impl App {
         let mut open = true;
         let mut changed = false;
         dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
-                ui.horizontal(|ui| {
-                    ui.add_sized([120.0, 22.0], egui::Label::new(*name));
-                    let hint = auto.map(|v| format!("auto {}", price(v))).unwrap_or_else(|| "auto".into());
-                    changed |= ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(120.0)).changed();
-                });
-            }
-            if ui.button(format!("{}  All automatic", icon::MAGIC_WAND)).clicked() {
+            kit::width(ui, 360.0);
+            kit::card(ui, |ui| {
+                for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
+                    let glyph = if name.starts_with('R') { icon::ARROW_LINE_UP } else if name.starts_with('S') { icon::ARROW_LINE_DOWN } else { icon::DOT_OUTLINE };
+                    kit::row(ui, glyph, name, "", |ui| {
+                        let hint = auto.map(|v| format!("auto {}", price(v))).unwrap_or_else(|| "auto".into());
+                        changed |= ui.add(egui::TextEdit::singleline(text).hint_text(hint).font(mono(13.0)).desired_width(130.0)).changed();
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            if kit::secondary(ui, true, &format!("{}  All automatic", icon::MAGIC_WAND)) {
                 self.level_text = Default::default();
                 changed = true;
             }
-            ui.label(RichText::new("Empty boxes follow yesterday's pivot points.").size(11.0));
+            ui.label(RichText::new("Empty boxes follow yesterday's pivot points.").size(12.0));
         });
         if changed {
             let set = self.level_text.clone().map(|t| t.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0));
@@ -1852,6 +1884,7 @@ impl App {
                 smc: &self.state.smc,
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
+                grid: self.state.grid,
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
                 nodata: self.nodata.get(&key).map(String::as_str),
@@ -1939,7 +1972,7 @@ impl App {
                             self.toast = Some((format!("Alert on {} at {}", pane.symbol.name, price(level)), Instant::now()));
                         }
                     }
-                    Action::OpenSettings => self.settings = Some(0),
+                    Action::OpenSettings => self.settings = Some(settings::HOME),
                     Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {
                         let _ = self.request(ask);
@@ -2187,9 +2220,14 @@ impl eframe::App for App {
         self.keys(&ctx);
         self.replay_step(&ctx);
         let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
-        let look = format!("{:?}", self.state.look) + &self.state.theme.to_string();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("blur-on"), self.state.blur));
+        let zoom = [1.0, 0.9, 1.12][usize::from(self.state.size.min(2))];
+        if ctx.zoom_factor() != zoom {
+            ctx.set_zoom_factor(zoom);
+        }
+        let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
         if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
-            theme::apply(&ctx, light, self.state.motion, &self.state.look);
+            theme::apply(&ctx, light, self.state.motion, &self.state.look, self.state.compact, self.state.corners);
             self.styled = (light, self.state.motion, look);
         }
         let pal = theme::blend(light).with(&self.state.look);
@@ -2237,6 +2275,7 @@ impl eframe::App for App {
         self.settings_window(&ctx);
         self.alert_window(&ctx);
         self.levels_window(&ctx);
+        self.update_window(&ctx);
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);

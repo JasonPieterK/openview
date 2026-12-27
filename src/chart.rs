@@ -205,6 +205,8 @@ pub struct Ctx<'a> {
     pub custom: &'a [Custom],
     /// Hand-set key levels; 0 keeps the automatic one.
     pub levels: [f64; 6],
+    /// Draw the grid lines.
+    pub grid: bool,
     pub bid_ask: Option<(f64, f64)>,
     /// Change since the day (or 24 h) open, in percent.
     pub change: Option<f64>,
@@ -862,7 +864,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     });
 
     // Grid and price axis.
-    let grid = Stroke::new(1.0, pal.line.gamma_multiply(0.55));
+    let grid = Stroke::new(1.0, pal.line.gamma_multiply(if cx.grid { 0.55 } else { 0.0 }));
     let base_close = bars[from.min(n - 1)].c;
     for v in scale.ticks((main.height() / 48.0) as usize) {
         let y = scale.y(v);

@@ -39,7 +39,7 @@ impl App {
                         ui.close();
                     }
                     if item(ui, &format!("{}  {}", icon::GEAR_SIX, "Settings")) {
-                        self.settings = Some(0);
+                        self.settings = Some(crate::app::settings::HOME);
                         ui.close();
                     }
                     if item(ui, &format!("{}  {}", icon::MAGIC_WAND, "Apply my daily setup")) {

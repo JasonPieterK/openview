@@ -1,0 +1,225 @@
+//! The parts every popup is built from: header, grouped cards, rows, switches, pickers
+//! and buttons. Colours, corners and density come from the style that `theme::apply` set.
+
+use crate::theme::{bold, ui_font};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui};
+use egui_phosphor::regular as icon;
+
+/// Narrow screens get a sheet from the bottom instead of a box in the middle.
+pub const PHONE: f32 = 700.0;
+
+pub fn phone(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < PHONE
+}
+
+/// The icon and the line under the title, by popup.
+pub fn about(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "app-settings" => (icon::GEAR_SIX, "OpenView"),
+        "indicators" => (icon::FUNCTION, "Add to the active chart"),
+        "settings" => (icon::SLIDERS_HORIZONTAL, "Inputs, style, visibility"),
+        "alert" => (icon::BELL_RINGING, "Works while OpenView is open"),
+        "signal-settings" => (icon::SIGNPOST, "Closed candles only"),
+        "smc" => (icon::STACK, "Structure, zones, Fibonacci"),
+        "colours" => (icon::PALETTE, "Candles, lines and background"),
+        "levels" => (icon::RULER, "Support, pivot, resistance"),
+        "symbols" => (icon::MAGNIFYING_GLASS, "Search every market"),
+        "drawing" => (icon::PENCIL_SIMPLE, "Style and text"),
+        "pine" => (icon::CODE, "Write your own indicator"),
+        "agent" => (icon::ROBOT, "A local program that drives the app"),
+        "one-click" => (icon::LIGHTNING, "Orders without a question"),
+        "bulk" => (icon::STACK_SIMPLE, "Many positions at once"),
+        "guards" => (icon::SHIELD_CHECK, "Closes everything at a limit"),
+        "split" => (icon::ARROWS_SPLIT, "Three targets, a third each"),
+        "ticket" => (icon::RECEIPT, "New order"),
+        "update" => (icon::DOWNLOAD_SIMPLE, "OpenView"),
+        _ => (icon::INFO, ""),
+    }
+}
+
+pub fn accent(ui: &Ui) -> Color32 {
+    ui.visuals().selection.stroke.color
+}
+
+fn radius(ui: &Ui) -> CornerRadius {
+    ui.visuals().window_corner_radius
+}
+
+/// A rounded square holding an icon, tinted with `color`.
+pub fn tile(ui: &mut Ui, glyph: &str, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+    let round = CornerRadius::same(radius(ui).nw.min(11));
+    ui.painter().rect_filled(r, round, color.gamma_multiply(0.16));
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, ui_font(19.0), color);
+}
+
+/// Icon, title, subtitle and the close button. True when closing was asked for.
+pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mut bool>) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        match back {
+            Some(back) => {
+                if ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))).on_hover_text("Back").clicked() {
+                    *back = true;
+                }
+            }
+            None => tile(ui, glyph, accent(ui)),
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            close = ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::X).size(18.0))).on_hover_text("Close").clicked();
+            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(egui::Label::new(RichText::new(title).font(bold(20.0))).truncate());
+                ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).truncate());
+            });
+        });
+    });
+    ui.add_space(8.0);
+    close
+}
+
+/// The small heading over a card.
+pub fn heading(ui: &mut Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title.to_uppercase()).font(bold(11.0)).color(ui.visuals().weak_text_color()));
+}
+
+/// A rounded card as wide as its popup.
+pub fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let frame = egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(radius(ui)).inner_margin(egui::Margin::symmetric(12, 6));
+    frame
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        })
+        .inner
+}
+
+/// A heading and its card.
+pub fn group<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R {
+    heading(ui, title);
+    card(ui, body)
+}
+
+fn row_height(ui: &Ui) -> f32 {
+    // Roomy rows are 52 tall, compact ones 40; see `theme::apply`.
+    (ui.spacing().interact_size.y * 1.85).max(40.0)
+}
+
+/// An icon, a name with a line of help, and a control at the right.
+pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let width = ui.available_width();
+    let height = row_height(ui);
+    ui.allocate_ui_with_layout(vec2(width, height), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(height);
+        ui.spacing_mut().item_spacing.x = 12.0;
+        tile(ui, glyph, accent(ui));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let out = control(ui);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(title).font(bold(14.0)));
+                    if !sub.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).wrap());
+                    }
+                });
+            });
+            out
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The on/off switch: the knob slides and the track fills.
+pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut res) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    if res.clicked() {
+        *on = !*on;
+        res.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(res.id, *on);
+    let faded = if ui.is_enabled() { 1.0 } else { 0.4 };
+    let track = ui.visuals().widgets.inactive.bg_fill.lerp_to_gamma(accent(ui), t).gamma_multiply(faded);
+    ui.painter().rect_filled(rect, 12.0, track);
+    let knob = pos2(egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t), rect.center().y);
+    ui.painter().circle_filled(knob, 9.0, Color32::WHITE.gamma_multiply((0.65 + 0.35 * t) * faded));
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, ""));
+    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A row that switches something on or off; true when it changed.
+pub fn toggle(ui: &mut Ui, glyph: &str, title: &str, sub: &str, on: &mut bool) -> bool {
+    row(ui, glyph, title, sub, |ui| switch(ui, on).changed())
+}
+
+/// A row that goes somewhere; true when pressed.
+pub fn link(ui: &mut Ui, glyph: &str, title: &str, sub: &str) -> bool {
+    let at = ui.cursor().min;
+    let width = ui.available_width();
+    let area = Rect::from_min_size(at, vec2(width, row_height(ui)));
+    let res = ui.interact(area, ui.scope_id().with(("link", title)), Sense::click());
+    let lift = ui.ctx().animate_bool(res.id.with("hover"), res.hovered());
+    ui.painter().rect_filled(area.expand2(vec2(6.0, 0.0)), radius(ui), ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.5 * lift));
+    row(ui, glyph, title, sub, |ui| {
+        ui.label(RichText::new(icon::CARET_RIGHT).color(ui.visuals().weak_text_color()));
+    });
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    res.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// One of a few, side by side in a track; true when it changed.
+pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    let track = egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(radius(ui)).inner_margin(3);
+    track.show(ui, |ui| {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+            for &(value, name) in choices {
+                if ui.selectable_label(*now == value, name).clicked() && *now != value {
+                    *now = value;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+/// The one main button of a popup, as wide as the popup.
+pub fn primary(ui: &mut Ui, enabled: bool, label: &str) -> bool {
+    let fill = accent(ui);
+    let on = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };
+    wide(ui, enabled, egui::Button::new(RichText::new(label).font(bold(14.0)).color(on)).fill(fill))
+}
+
+/// Any other button that takes the whole line.
+pub fn secondary(ui: &mut Ui, enabled: bool, label: &str) -> bool {
+    let fill = ui.visuals().faint_bg_color;
+    wide(ui, enabled, egui::Button::new(label).fill(fill))
+}
+
+fn wide(ui: &mut Ui, enabled: bool, button: egui::Button) -> bool {
+    let size = vec2(ui.available_width(), row_height(ui) - 6.0);
+    let button = button.corner_radius(radius(ui)).stroke(Stroke::NONE).min_size(size);
+    ui.add_enabled(enabled, button).clicked()
+}
+
+/// Content width of a popup: `want` on a desktop, the whole sheet on a phone.
+pub fn width(ui: &mut Ui, want: f32) {
+    let screen = ui.ctx().content_rect().width();
+    ui.set_width(if screen < PHONE { screen - 32.0 } else { want.min(screen - 64.0) });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_popup_has_an_icon() {
+        for id in ["app-settings", "indicators", "settings", "alert", "signal-settings", "smc", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "update"] {
+            assert_ne!(super::about(id).0, egui_phosphor::regular::INFO, "{id}");
+        }
+    }
+}

@@ -127,6 +127,32 @@ fn class<'a>(env: &mut jni::JNIEnv<'a>, activity: &jni::objects::JObject, name: 
     Ok(JClass::from(env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?))
 }
 
+/// Give a checked APK to Android's installer. The error says what the person has to do.
+pub fn install(apk: &str) -> Result<(), String> {
+    use jni::objects::{JObject, JString, JValue};
+    let app = running().ok_or("not running")?;
+    // SAFETY: both pointers belong to `app`, which is held until this returns.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let done = (|| -> jni::errors::Result<String> {
+        let class = class(&mut env, &activity, "Updater")?;
+        let path = env.new_string(apk)?;
+        let said = env
+            .call_static_method(&class, "install", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&activity), JValue::Object(&path)])?
+            .l()?;
+        Ok(env.get_string(&JString::from(said))?.into())
+    })();
+    match done {
+        Ok(said) if said.is_empty() => Ok(()),
+        Ok(said) => Err(said),
+        Err(e) => {
+            let _ = env.exception_clear();
+            Err(e.to_string())
+        }
+    }
+}
+
 /// The system's text box; `None` when it is cancelled or cannot be shown.
 pub fn prompt(current: String, password: bool) -> std::sync::mpsc::Receiver<Option<String>> {
     let (tx, rx) = std::sync::mpsc::channel();

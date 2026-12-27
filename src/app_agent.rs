@@ -544,7 +544,7 @@ impl App {
         dialog(ctx, "Agent control", "agent", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.state.agent_control, format!("{}  Let my local agent control this app", icon::ROBOT));
+                kit::card(ui, |ui| kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control));
                 help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
             if !cfg!(target_os = "android") {

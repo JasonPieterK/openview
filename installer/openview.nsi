@@ -4,6 +4,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "Sections.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !ifndef VERSION
   !define VERSION "0.1.0"
 !endif
@@ -66,6 +67,17 @@ InstType "Minimal"
 
 ; A running program cannot be replaced, so ask for it to be closed first.
 Function CloseFirst
+  ${If} ${Silent}
+    ${For} $1 1 40
+      ClearErrors
+      FileOpen $0 "$INSTDIR\OpenView.exe" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ${ExitFor}
+      ${EndIf}
+      Sleep 250
+    ${Next}
+  ${EndIf}
   ${Do}
     IfFileExists "$INSTDIR\OpenView.exe" 0 free
     ClearErrors
@@ -162,6 +174,11 @@ SectionEnd
 
 Section "MetaTrader 5 link" SecMt5
   SectionIn 1
+  ; A silent update keeps what was chosen at install time.
+  ${If} ${Silent}
+    IfFileExists "$INSTDIR\openview-mt5\*.*" +2
+    Return
+  ${EndIf}
   SetOutPath "$INSTDIR\openview-mt5"
   File "..\mt5\openview_mt5.py"
   File "..\mt5\README.txt"
@@ -179,6 +196,10 @@ SectionEnd
 
 Section "Desktop shortcut" SecDesk
   SectionIn 1
+  ${If} ${Silent}
+    IfFileExists "$DESKTOP\OpenView.lnk" +2
+    Return
+  ${EndIf}
   SetOutPath "$INSTDIR"
   CreateShortcut "$DESKTOP\OpenView.lnk" "$INSTDIR\OpenView.exe"
 SectionEnd
@@ -189,6 +210,16 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStart} "OpenView in the Start menu."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesk} "OpenView on the desktop."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; An update runs silently with /R: open the app again when the files are in.
+Function .onInstSuccess
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/R" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\OpenView.exe"'
+  ${EndIf}
+FunctionEnd
 
 Function FinishShow
   ; Windows themes ignore checkbox text colours; unthemed boxes stay readable on graphite.

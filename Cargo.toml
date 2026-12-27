@@ -10,6 +10,8 @@ egui-phosphor = "0.15"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Checking updates: signature and hash.
+ed25519-dalek = "2"
 sha2 = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
@@ -46,6 +48,10 @@ name = "android.permission.INTERNET"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.VIBRATE"
+
+# To install a newer version of itself; Android still asks every time.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.REQUEST_INSTALL_PACKAGES"
 
 [package.metadata.android.application]
 label = "OpenView"

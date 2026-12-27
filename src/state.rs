@@ -175,6 +175,19 @@ pub struct State {
     pub agent_control: bool,
     /// Send gold and forex to the phone signed in to the same account.
     pub phone_relay: bool,
+    /// App size: 0 medium, 1 small, 2 large.
+    pub size: u8,
+    pub compact: bool,
+    /// 0 round, 1 soft, 2 square.
+    pub corners: u8,
+    pub blur: bool,
+    pub grid: bool,
+    /// Timeframe the charts open on; `None` keeps the last one.
+    pub opening_tf: Option<usize>,
+    pub start_home: bool,
+    /// The day's move under each price in the watchlist.
+    pub watch_change: bool,
+    pub check_updates: bool,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
     /// Starred indicator ids.
@@ -263,6 +276,15 @@ impl Default for State {
             custom: Vec::new(),
             agent_control: false,
             phone_relay: false,
+            size: 0,
+            compact: false,
+            corners: 0,
+            blur: true,
+            grid: true,
+            opening_tf: None,
+            start_home: false,
+            watch_change: true,
+            check_updates: true,
             levels: BTreeMap::new(),
             favorites: Vec::new(),
             sound: true,
@@ -284,6 +306,7 @@ impl State {
     /// Clamp anything a hand-edited or old file could get wrong.
     pub fn sanitize(&mut self) {
         self.smc.sanitize();
+        self.opening_tf = self.opening_tf.filter(|k| *k < crate::core::TIMEFRAMES.len());
         let l = &mut self.layout;
         if ![1, 2, 4].contains(&l.count) {
             l.count = 1;

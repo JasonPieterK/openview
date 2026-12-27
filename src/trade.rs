@@ -620,15 +620,21 @@ impl App {
         let demo = self.trade.account.as_ref().is_some_and(|a| a.demo);
         let (mut open, mut yes, mut no) = (true, false, false);
         dialog(ctx, "Turn on one-click trading?", "one-click", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(380.0));
-            let kind = if demo { "Demo account" } else { "REAL ACCOUNT: real money" };
-            ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if demo { pal.mute } else { pal.down }).font(bold(12.0)));
-            ui.label("Buy, sell, close and dragged stops go to your broker on one press, with no confirmation and no undo. So do buttons that close many positions, and orders from an agent you allowed to trade.");
-            ui.label("The price can move before your broker fills. You are responsible for every order.");
-            ui.horizontal(|ui| {
-                yes = ui.add(egui::Button::new(RichText::new("I understand, turn on").color(pal.on)).fill(pal.accent)).clicked();
-                no = ui.button("Cancel").clicked();
+            kit::width(ui, 360.0);
+            let (kind, color) = if demo { ("Demo account", pal.mute) } else { ("REAL ACCOUNT: real money", pal.down) };
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(color).font(bold(13.0)));
             });
+            ui.add_space(6.0);
+            kit::card(ui, |ui| {
+                kit::row(ui, icon::CURSOR_CLICK, "One press sends it", "Buy, sell, close and dragged stops go to your broker", |_| ());
+                kit::row(ui, icon::ARROW_U_UP_LEFT, "No confirmation, no undo", "Also close-many buttons and orders from an agent you allowed to trade", |_| ());
+                kit::row(ui, icon::ARROWS_DOWN_UP, "The price can move", "Before your broker fills", |_| ());
+            });
+            ui.vertical_centered(|ui| ui.label(RichText::new("You are responsible for every order.").size(12.0)));
+            ui.add_space(6.0);
+            yes = kit::primary(ui, true, "I understand, turn on");
+            no = kit::secondary(ui, true, "Cancel");
         });
         if yes {
             self.trade.set_one_click(true);
@@ -841,20 +847,20 @@ impl App {
                 ("Daily loss limit", "When today's closed and open result together lose this much, every position is closed and no new trade can be opened until the broker's next day.", first),
                 ("Profit target", "When the open positions together gain this much, every position is closed. It fires once.", second),
             ] {
-                ui.horizontal(|ui| {
-                    ui.add_sized([120.0, 22.0], egui::Label::new(name));
-                    ui.add(egui::TextEdit::singleline(text).hint_text("off").desired_width(120.0));
-                    ui.label(account.currency.as_str());
-                    help(ui, explain);
+                kit::card(ui, |ui| {
+                    let glyph = if name.starts_with("Daily") { icon::TREND_DOWN } else { icon::TREND_UP };
+                    kit::row(ui, glyph, name, account.currency.as_str(), |ui| {
+                        help(ui, explain);
+                        ui.add(egui::TextEdit::singleline(text).hint_text("off").font(mono(14.0)).desired_width(110.0));
+                    });
                 });
             }
             let now = |v: f64| if on && v > 0.0 { openview::core::money(v) } else { "off".into() };
             ui.label(RichText::new(format!("Now: loss limit {}, profit target {}{}", now(loss), now(target), if locked { ". Locked for today." } else { "" })).size(11.5));
             let ok = amount(&typed[0]).is_some() && amount(&typed[1]).is_some() && account.login != 0 && !locked;
-            ui.horizontal(|ui| {
-                set = ui.add_enabled(ok, egui::Button::new(RichText::new("Turn on").color(pal.on)).fill(pal.accent)).clicked();
-                off = ui.add_enabled(!locked && on, egui::Button::new(format!("{}  Turn off", icon::POWER))).clicked();
-            });
+            ui.add_space(6.0);
+            set = kit::primary(ui, ok, "Turn on");
+            off = kit::secondary(ui, !locked && on, &format!("{}  Turn off", icon::POWER));
         });
         if set {
             self.trade.prefs.rules_login = account.login;
@@ -880,13 +886,14 @@ impl App {
         let (mut open, mut set, mut off) = (true, false, false);
         let mut levels = Vec::new();
         dialog(ctx, &format!("Split take profit on {}", p.symbol), "split", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(320.0);
+            kit::width(ui, 360.0);
             ui.label(RichText::new(format!("{}  Works only while OpenView is open.", icon::WARNING)).color(pal.down).size(11.5));
             ui.label(RichText::new(format!("{} {} lots, price now {}. Each level closes a third; the last closes the rest.", if p.buy { "Buy" } else { "Sell" }, p.volume, price(p.now))).size(11.5));
             for (k, text) in text.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_sized([60.0, 22.0], egui::Label::new(format!("TP{}", k + 1)));
-                    ui.add(egui::TextEdit::singleline(text).hint_text("price").desired_width(150.0));
+                kit::card(ui, |ui| {
+                    kit::row(ui, icon::TARGET, &format!("Target {}", k + 1), "Closes a third", |ui| {
+                        ui.add(egui::TextEdit::singleline(text).hint_text("price").font(mono(14.0)).desired_width(130.0));
+                    });
                 });
             }
             levels = text.iter().filter(|t| !t.trim().is_empty()).map(|t| level(t).unwrap_or(0.0)).collect();
@@ -896,10 +903,9 @@ impl App {
             if armed > 0 {
                 ui.label(RichText::new(format!("On now with {armed} level(s) left.")).size(11.5));
             }
-            ui.horizontal(|ui| {
-                set = ui.add_enabled(ok, egui::Button::new(RichText::new("Turn on").color(pal.on)).fill(pal.accent)).clicked();
-                off = ui.add_enabled(armed > 0, egui::Button::new(format!("{}  Turn off", icon::POWER))).clicked();
-            });
+            ui.add_space(6.0);
+            set = kit::primary(ui, ok, "Turn on");
+            off = kit::secondary(ui, armed > 0, &format!("{}  Turn off", icon::POWER));
         });
         if set {
             let login = self.trade.account.as_ref().map_or(0, |a| a.login);

@@ -370,7 +370,7 @@ impl App {
         ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
         if cfg!(not(target_os = "android")) {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.state.phone_relay, format!("{}  Send prices to my phone", icon::DEVICE_MOBILE));
+                kit::toggle(ui, icon::DEVICE_MOBILE, "Send prices to my phone", "Gold and forex, while this PC is on", &mut self.state.phone_relay);
                 help(ui, "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.");
             });
         }

@@ -21,6 +21,8 @@ pub mod study;
 
 mod app;
 mod blur;
+mod kit;
+pub mod update;
 mod chart;
 mod cue;
 mod extras;

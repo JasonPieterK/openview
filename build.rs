@@ -17,7 +17,7 @@ fn main() {
 }
 
 fn java() {
-    let sources = ["GoogleSignIn", "TextPrompt"].map(|c| format!("android/java/com/jasonpieterk/openview/{c}.java"));
+    let sources = ["GoogleSignIn", "TextPrompt", "Updater"].map(|c| format!("android/java/com/jasonpieterk/openview/{c}.java"));
     for source in &sources {
         println!("cargo:rerun-if-changed={source}");
     }
@@ -34,5 +34,5 @@ fn java() {
     run(std::process::Command::new(newest("build-tools").join("d8"))
         .args(["--min-api", "26", "--output", &out, "--lib"])
         .arg(&jar)
-        .args(["GoogleSignIn", "TextPrompt"].map(|c| format!("{out}/com/jasonpieterk/openview/{c}.class"))));
+        .args(["GoogleSignIn", "TextPrompt", "Updater"].map(|c| format!("{out}/com/jasonpieterk/openview/{c}.class"))));
 }
