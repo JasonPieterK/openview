@@ -5,7 +5,7 @@ use crate::theme::{bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke};
 use openview::core::Bar;
 use openview::overlays::{Range, LEVEL_NAMES};
-use openview::smc::{Item, Level};
+use openview::smc::{FibStyle, Item, Level};
 
 pub struct Area<'a> {
     pub painter: &'a egui::Painter,
@@ -98,12 +98,12 @@ pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(I
 /// Fibonacci as TradingView draws it: a solid line per level with a tinted band
 /// below it, `ratio(price)` on each line, and a dashed line through the swing
 /// points. Levels run from the first swing point to the price axis.
-pub fn fib(a: &Area, swing: &[egui::Pos2], price_at: impl Fn(f64) -> f64, levels: &[Level], y: impl Fn(f64) -> f32, labels: bool, fade: f32) {
+pub fn fib(a: &Area, swing: &[egui::Pos2], end: f32, price_at: impl Fn(f64) -> f64, levels: &[Level], y: impl Fn(f64) -> f32, style: &FibStyle, labels: bool, fade: f32) {
     let Some(first) = swing.first() else { return };
     let mut p = a.painter.clone();
     p.multiply_opacity(fade);
-    let x = first.x.max(a.main.left());
-    let right = a.main.right();
+    let x = if style.extend_left { a.main.left() } else { first.x.max(a.main.left()) };
+    let right = if style.extend_right { a.main.right() } else { end.clamp(x, a.main.right()) };
     let mut prev: Option<f32> = None;
     let mut written = f32::NAN;
     for level in levels {
@@ -113,18 +113,19 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], price_at: impl Fn(f64) -> f64, levels
             return;
         }
         let color = rgb(level.color);
-        if let Some(before) = prev {
+        if let (Some(before), true) = (prev, style.fill) {
             p.rect_filled(Rect::from_x_y_ranges(x..=right, before.min(at)..=before.max(at)), 0.0, color.gamma_multiply(0.14));
         }
         across(&p, x..=right, at, Stroke::new(width(level.width, 1.0), color), level.dash);
         // A label that would sit on the one before is left out.
         if labels && !((at - written).abs() < 13.0) {
-            p.text(pos2(x + 8.0, at - 1.0), Align2::LEFT_BOTTOM, format!("{}({})", level.ratio, price(v)), mono(10.5), color);
+            let (spot, side) = if style.left { (x + 8.0, Align2::LEFT_BOTTOM) } else { (right - 6.0, Align2::RIGHT_BOTTOM) };
+            p.text(pos2(spot, at - 1.0), side, style.label(level.ratio, &price(v)), mono(10.5), color);
             written = at;
         }
         prev = Some(at);
     }
-    for w in swing.windows(2) {
+    for w in swing.windows(2).filter(|_| style.trend) {
         p.extend(Shape::dashed_line(w, Stroke::new(1.0, rgb([120, 123, 134])), 5.0, 4.0));
     }
 }

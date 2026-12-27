@@ -1,6 +1,6 @@
 //! Drawing tools: anchors in (time, price), geometry in screen pixels.
 
-use crate::smc::Level;
+use crate::smc::{FibStyle, Level};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,22 +129,26 @@ pub enum Prim {
     /// Tinted band between two Fibonacci levels.
     Band([P; 4], usize),
     /// A level's caption, ending at the point, in the level's colour.
-    Tag(P, String, usize),
+    /// A level's words; the flag puts them to the left of the point, not the right.
+    Tag(P, String, usize, bool),
 }
 
 /// Lines, bands and captions for one set of levels between `x0` and `x1`.
-fn levels(o: &mut Vec<Prim>, table: &[Level; 11], extension: bool, x0: f32, x1: f32, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+fn levels(o: &mut Vec<Prim>, table: &[Level; 11], extension: bool, style: &FibStyle, (x0, x1): (f32, f32), area: Area, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+    let x0 = if style.extend_left { area.0 } else { x0 };
+    let x1 = if style.extend_right { area.2 } else { x1 };
     let mut order: Vec<usize> = (0..table.len()).filter(|&i| if extension { table[i].ext } else { table[i].on }).collect();
     order.sort_by(|&a, &b| table[a].ratio.total_cmp(&table[b].ratio));
     let mut before: Option<f32> = None;
     for i in order {
         let p = price_at(table[i].ratio);
         let yy = y(p);
-        if let Some(b) = before {
+        if let (Some(b), true) = (before, style.fill) {
             o.push(Prim::Band([(x0, b), (x1, b), (x1, yy), (x0, yy)], i));
         }
         o.push(Prim::Level((x0, yy), (x1, yy), i));
-        o.push(Prim::Tag((x0, yy), format!("{}({})", table[i].ratio, num(p)), i));
+        let at = if style.left { (x0.max(area.0), yy) } else { (x1.min(area.2), yy) };
+        o.push(Prim::Tag(at, style.label(table[i].ratio, &num(p)), i, !style.left));
         before = Some(yy);
     }
 }
@@ -176,7 +180,7 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 }
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
-pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &[Level; 11], y: impl Fn(f64) -> f32) -> Vec<Prim> {
+pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &[Level; 11], style: &FibStyle, y: impl Fn(f64) -> f32) -> Vec<Prim> {
     use Prim::{Label, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();
@@ -232,15 +236,15 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &[Level; 11], y: im
         Tool::FibRetracement => {
             o.push(Line(a, z));
             // 0 sits at the second anchor, 1 at the first, as on TradingView.
-            let at = |k: f64| price(1) + (price(0) - price(1)) * k;
-            levels(&mut o, table, false, a.0.min(z.0), a.0.max(z.0), at, &y);
+            let (from, to) = if style.reverse { (price(1), price(0)) } else { (price(0), price(1)) };
+            levels(&mut o, table, false, style, (a.0.min(z.0), a.0.max(z.0)), area, |k| to + (from - to) * k, &y);
         }
         Tool::FibExtension => {
             o.push(Line(a, z));
             if pts.len() > 2 {
                 o.push(Line(z, w));
-                let at = |k: f64| price(2) + (price(1) - price(0)) * k;
-                levels(&mut o, table, true, w.0, w.0 + (z.0 - a.0).abs().max(120.0), at, &y);
+                let step = if style.reverse { price(0) - price(1) } else { price(1) - price(0) };
+                levels(&mut o, table, true, style, (w.0, w.0 + (z.0 - a.0).abs().max(120.0)), area, |k| price(2) + step * k, &y);
             }
         }
         Tool::FibFan => {
@@ -344,7 +348,11 @@ pub fn hit(prims: &[Prim], p: P) -> bool {
         Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
         Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.5 * t.lines().map(str::len).max().unwrap_or(0) as f32 && p.1 >= a.1 - 18.0 * t.lines().count().max(1) as f32 && p.1 <= a.1 + 9.0,
-        Prim::Tag(a, t, _) => p.0 <= a.0 && p.0 >= a.0 - 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 7.0,
+        Prim::Tag(a, t, _, before) => {
+            let wide = 7.0 * t.len() as f32;
+            let from = if *before { a.0 - wide - 8.0 } else { a.0 };
+            p.0 >= from && p.0 <= from + wide + 8.0 && (p.1 - a.1 + 7.0).abs() <= 9.0
+        }
         Prim::Fill(q) | Prim::Band(q, _) => inside(p, q),
     })
 }
@@ -360,13 +368,13 @@ mod tests {
             let at: Vec<Anchor> = (0..n).map(|i| Anchor { t: 60 * i as i64, p: 100.0 + i as f64 }).collect();
             let d = Drawing { tool, at, text: "note".into(), look: Default::default() };
             let pts: Vec<P> = (0..n).map(|i| (100.0 + 50.0 * i as f32, 200.0 - 20.0 * i as f32 * i as f32)).collect();
-            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), &crate::smc::LEVELS, |p| (500.0 - p * 3.0) as f32);
+            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), &crate::smc::LEVELS, &FibStyle::drawn(), |p| (500.0 - p * 3.0) as f32);
             assert!(!prims.is_empty(), "{tool:?}");
             let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_) | Prim::Band(..))).unwrap() {
                 Prim::Line(a, b) | Prim::Level(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
                 Prim::Path(v) => v[0],
                 Prim::Label(a, _) => *a,
-                Prim::Tag(a, _, _) => (a.0 - 2.0, a.1),
+                Prim::Tag(a, _, _, before) => (if *before { a.0 - 12.0 } else { a.0 + 12.0 }, a.1 - 6.0),
                 Prim::Fill(_) | Prim::Band(..) => unreachable!(),
             };
             assert!(hit(&prims, on), "{tool:?}");
@@ -376,8 +384,12 @@ mod tests {
     #[test]
     fn fib_levels_run_from_second_anchor_to_first() {
         let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new(), look: Default::default() };
-        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, |p| (200.0 - p) as f32);
-        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Tag(_, s, _) = p { Some(s.as_str()) } else { None }).collect();
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, &FibStyle::drawn(), |p| (200.0 - p) as f32);
+        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Tag(_, s, _, _) = p { Some(s.as_str()) } else { None }).collect();
         assert!(labels.contains(&"0.618(138.200)"), "{labels:?}");
+        let flipped = FibStyle { reverse: true, fill: false, ratio: false, ..FibStyle::drawn() };
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, &flipped, |p| (200.0 - p) as f32);
+        assert!(prims.iter().any(|p| matches!(p, Prim::Tag(at, s, _, true) if s == "161.800" && at.0 == 60.0)));
+        assert!(!prims.iter().any(|p| matches!(p, Prim::Band(..))));
     }
 }

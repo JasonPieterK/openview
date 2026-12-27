@@ -43,6 +43,12 @@ impl App {
         // A trend line's alert is set at its latest end.
         let level = d.at.last().map(|a| a.p);
         strip(ctx, "selected-drawing", pos2(chart.center().x, chart.top() + 30.0), chart, pal, |ui| {
+            if matches!(d.tool, Tool::FibRetracement | Tool::FibExtension) {
+                let fill = &mut self.state.smc.fib_drawn.fill;
+                if ui.selectable_label(*fill, RichText::new(icon::PAINT_BUCKET).size(18.0)).on_hover_text("Fill on or off").clicked() {
+                    *fill ^= true;
+                }
+            }
             ui.menu_button(RichText::new(icon::SQUARES_FOUR).size(18.0), |ui| {
                 if ui.button(format!("{}  Save as template", icon::FLOPPY_DISK)).clicked() && templates.len() < 20 {
                     let name = format!("{} {}", d.tool.name(), templates.len() + 1);
@@ -145,6 +151,12 @@ impl App {
                     ui.selectable_value(&mut page, k as u8, format!("{glyph}  {name}"));
                 }
             });
+            if matches!(d.tool, Tool::FibRetracement | Tool::FibExtension) && ui.button(format!("{}  Fibonacci levels and layout", icon::STAIRS)).clicked() {
+                ui.ctx().data_mut(|m| {
+                    m.insert_temp(egui::Id::unique("fib-page"), true);
+                    m.insert_temp(egui::Id::unique("fib-ask"), true);
+                });
+            }
             let look = &mut d.look;
             match page {
                 0 => {
@@ -189,6 +201,8 @@ impl App {
             }
         });
         ctx.data_mut(|m| m.insert_temp(page_id, page));
-        self.drawing_open = open;
+        let ask = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique("fib-ask"))).is_some();
+        self.fib_open |= ask;
+        self.drawing_open = open && !ask;
     }
 }

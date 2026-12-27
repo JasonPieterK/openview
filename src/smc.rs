@@ -43,6 +43,45 @@ pub const LEVELS: [Level; 11] = [
     level(2.618, [242, 54, 69], true, true), level(4.236, [233, 30, 99], true, true),
 ];
 
+/// How Fibonacci levels are laid out: one for the automatic sets, one for drawn ones.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FibStyle {
+    /// Labels at the left end; off puts them at the right.
+    pub left: bool,
+    pub ratio: bool,
+    pub value: bool,
+    pub fill: bool,
+    /// Count 0 from the other end.
+    pub reverse: bool,
+    pub extend_left: bool,
+    pub extend_right: bool,
+    /// The dashed line through the swing points.
+    pub trend: bool,
+}
+
+impl Default for FibStyle {
+    fn default() -> Self {
+        FibStyle { left: false, ratio: true, value: true, fill: true, reverse: false, extend_left: false, extend_right: true, trend: true }
+    }
+}
+
+impl FibStyle {
+    /// Drawn ones stop at their own points unless extended.
+    pub fn drawn() -> Self {
+        FibStyle { extend_right: false, ..Default::default() }
+    }
+
+    pub fn label(&self, ratio: f64, price: &str) -> String {
+        match (self.ratio, self.value) {
+            (true, true) => format!("{ratio}({price})"),
+            (true, false) => ratio.to_string(),
+            (false, true) => price.to_string(),
+            (false, false) => String::new(),
+        }
+    }
+}
+
 /// The levels switched on for one kind, smallest first.
 pub fn shown(levels: &[Level; 11], extension: bool) -> Vec<Level> {
     let mut v: Vec<Level> = levels.iter().copied().filter(|l| if extension { l.ext } else { l.on }).collect();
@@ -65,13 +104,15 @@ macro_rules! items {
             pub fib_deviation: f64,
             pub fib_depth: usize,
             pub fib_levels: [Level; 11],
+            pub fib_style: FibStyle,
+            pub fib_drawn: FibStyle,
         }
 
         impl Default for Smc {
             fn default() -> Self {
                 Smc {
                     $($field: Item { on: false, label: true, color: $color, width: 0.0, dash: 0 },)*
-                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS,
+                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
                 }
             }
         }

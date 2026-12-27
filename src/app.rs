@@ -42,6 +42,7 @@ pub struct App {
     /// Today's move per symbol, and when it was last read, for the watch order.
     rank: (Option<Instant>, HashMap<Symbol, f64>),
     smc_open: bool,
+    fib_open: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
     colours_open: bool,
@@ -289,6 +290,20 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
     });
 }
 
+/// The layout switches for one kind of Fibonacci.
+fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
+    kit::group(ui, "Layout", |ui| {
+        kit::row(ui, icon::TEXT_ALIGN_RIGHT, "Labels", "", |ui| kit::seg(ui, &mut style.left, &[(true, "Left"), (false, "Right")]));
+        kit::toggle(ui, icon::PAINT_BUCKET, "Fill", "Colour between the lines", &mut style.fill);
+        kit::toggle(ui, icon::ARROWS_DOWN_UP, "Reverse", "Count 0 from the other end", &mut style.reverse);
+        kit::toggle(ui, icon::ARROW_LINE_LEFT, "Extend left", "", &mut style.extend_left);
+        kit::toggle(ui, icon::ARROW_LINE_RIGHT, "Extend right", "", &mut style.extend_right);
+        kit::toggle(ui, icon::PERCENT, "Level numbers", "Such as 0.618", &mut style.ratio);
+        kit::toggle(ui, icon::TAG, "Prices", "", &mut style.value);
+        kit::toggle(ui, icon::LINE_SEGMENT, "Swing line", "Dashed line through the swing points", &mut style.trend);
+    });
+}
+
 /// One colour per group, readable on light and dark.
 fn group_colour(group: &str) -> Color32 {
     let (r, g, b) = match group {
@@ -429,6 +444,7 @@ impl App {
             updates: Default::default(),
             rank: (None, HashMap::new()),
             smc_open: false,
+            fib_open: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
             agent: {
@@ -1662,6 +1678,41 @@ impl App {
                     row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                     row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
                 });
+                if ui.button(format!("{}  Fibonacci levels and layout", icon::STAIRS)).clicked() {
+                    self.fib_open = true;
+                }
+                if ui.button(format!("{}  Reset colours and sizes", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                    let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
+                    *smc = Default::default();
+                    for ((_, _, item), on) in smc.items().into_iter().zip(on) {
+                        item.on = on;
+                    }
+                }
+            });
+        });
+        if *smc != before {
+            self.views.iter_mut().for_each(|v| v.dirty = true);
+        }
+        self.smc_open &= open;
+    }
+
+    fn fib_window(&mut self, ctx: &egui::Context) {
+        let t = motion::presence(ctx, egui::Id::unique("fib-t"), self.fib_open);
+        if t <= 0.0 {
+            return;
+        }
+        let mut open = true;
+        let before = self.state.smc.clone();
+        let smc = &mut self.state.smc;
+        let page_id = egui::Id::unique("fib-page");
+        let mut drawn: bool = ctx.data(|m| m.get_temp(page_id)).unwrap_or(false);
+        dialog(ctx, "Fibonacci", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            let tall = ui.ctx().content_rect().height() - 160.0;
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
+                kit::width(ui, 520.0);
+                kit::seg(ui, &mut drawn, &[(false, "Automatic"), (true, "Drawn by you")]);
+                ui.add_space(6.0);
+                fib_controls(ui, if drawn { &mut smc.fib_drawn } else { &mut smc.fib_style });
                 kit::heading(ui, "Fibonacci levels");
                 egui::ScrollArea::horizontal().id_salt("fib").show(ui, |ui| {
                 egui::Grid::new("fib-levels").num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -1679,19 +1730,19 @@ impl App {
                     }
                 });
                 });
-                if ui.button(format!("{}  Reset colours and sizes", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
-                    let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
-                    *smc = Default::default();
-                    for ((_, _, item), on) in smc.items().into_iter().zip(on) {
-                        item.on = on;
-                    }
+                if ui.button(format!("{}  Reset Fibonacci", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                    let fresh = openview::smc::Smc::default();
+                    (smc.fib_levels, smc.fib_style, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_style, fresh.fib_drawn);
                 }
             });
         });
+        ctx.data_mut(|m| m.insert_temp(page_id, drawn));
         if *smc != before {
             self.views.iter_mut().for_each(|v| v.dirty = true);
         }
-        self.smc_open &= open;
+        self.fib_open &= open;
+        // One sheet at a time: this one takes over from Structure and zones.
+        self.smc_open &= !self.fib_open;
     }
 
     fn colours_window(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -2063,7 +2114,8 @@ impl App {
                             self.state.smc.fib.on = false;
                         }
                     }
-                    Action::OpenStructure => self.smc_open = true,
+                    Action::OpenFib => self.fib_open = true,
+                    Action::FibFill => self.state.smc.fib_style.fill ^= true,
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2375,6 +2427,7 @@ impl eframe::App for App {
         self.alert_window(&ctx);
         self.levels_window(&ctx);
         self.update_window(&ctx);
+        self.fib_window(&ctx);
         self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);

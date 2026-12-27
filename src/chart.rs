@@ -171,7 +171,8 @@ pub enum Action {
     Trade(crate::app::trade::Ask),
     ToggleStudy(usize),
     HideFib(bool),
-    OpenStructure,
+    OpenFib,
+    FibFill,
 }
 
 /// What a MetaTrader chart can trade.
@@ -903,17 +904,23 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let (fib, fib_in) = show_of("fib", smc.fib);
     if let Some((i, j, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
         let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b))];
-        extras::fib(&area, &swing, |r| b + (a - b) * r, &openview::smc::shown(&smc.fib_levels, false), |v| scale.y(v), fib.label, fib_in);
+        let style = &smc.fib_style;
+        let (from, to) = if style.reverse { (b, a) } else { (a, b) };
+        extras::fib(&area, &swing, swing[1].x, |r| to + (from - to) * r, &openview::smc::shown(&smc.fib_levels, false), |v| scale.y(v), style, fib.label, fib_in);
     }
     let (ext, ext_in) = show_of("fib-ext", smc.fib_ext);
     if let Some(([i, j, k], a, b, c)) = view.ext.filter(|_| ext_in > 0.0) {
         let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b)), pos2(x(k as f32), scale.y(c))];
         // Extension levels start at the third point.
         let from = [pos2(swing[2].x, swing[2].y)];
-        extras::fib(&area, &from, |r| c + (b - a) * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), ext.label, ext_in);
+        let step = if smc.fib_style.reverse { a - b } else { b - a };
+        let end = swing[2].x + (swing[1].x - swing[0].x).abs().max(120.0);
+        extras::fib(&area, &from, end, |r| c + step * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), &smc.fib_style, ext.label, ext_in);
         let mut p = clip.clone();
         p.multiply_opacity(ext_in);
-        p.extend(Shape::dashed_line(&swing, Stroke::new(1.0, pal.mute), 5.0, 4.0));
+        if smc.fib_style.trend {
+            p.extend(Shape::dashed_line(&swing, Stroke::new(1.0, pal.mute), 5.0, 4.0));
+        }
     }
     // Structure: order blocks, gaps, breaks and swing names.
     let end_x = |z: &Zone| if z.end + 1 >= n { plot_right } else { x(z.end as f32) };
@@ -1448,7 +1455,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut hit = None;
     for (i, (d, selected)) in shapes.iter().enumerate() {
         let pts: Vec<(f32, f32)> = d.at.iter().map(to_px).collect();
-        let prims = draw::primitives(d, &pts, area, &cx.smc.fib_levels, |p| scale.y(p));
+        let prims = draw::primitives(d, &pts, area, &cx.smc.fib_levels, &cx.smc.fib_drawn, |p| scale.y(p));
         if cx.tool.is_none() && resp.clicked() && pointer.is_some_and(|p| draw::hit(&prims, (p.x, p.y))) {
             hit = Some(i);
         }
@@ -1477,9 +1484,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 Prim::Band(q, k) => {
                     clip.add(Shape::convex_polygon(q.iter().map(pt).collect(), extras::rgb(cx.smc.fib_levels[*k].color).gamma_multiply(0.14), Stroke::NONE));
                 }
-                Prim::Tag(a, t, k) => {
-                    let at = pos2(a.0.max(main.left()) + 8.0, a.1 - 1.0);
-                    clip.text(at, Align2::LEFT_BOTTOM, t, mono(10.5), look.text.map_or(extras::rgb(cx.smc.fib_levels[*k].color), rgba));
+                Prim::Tag(a, t, k, before) => {
+                    let (at, side) = if *before { (pos2(a.0 - 6.0, a.1 - 1.0), Align2::RIGHT_BOTTOM) } else { (pos2(a.0 + 8.0, a.1 - 1.0), Align2::LEFT_BOTTOM) };
+                    clip.text(at, side, t, mono(10.5), look.text.map_or(extras::rgb(cx.smc.fib_levels[*k].color), rgba));
                 }
                 Prim::Path(v) => {
                     stroke(&v.iter().map(pt).collect::<Vec<_>>(), line);
@@ -1669,7 +1676,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if on && !cx.hide_tags && !full(pos) {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
             if edit {
-                actions.push(Action::OpenStructure);
+                actions.push(Action::OpenFib);
+            }
+            // One press leaves only the lines; it stays in view, past the hover buttons.
+            let wide = painter.layout_no_wrap(name.to_string(), mono(11.0), pal.ink).size().x;
+            let at = Rect::from_min_size(pos2(pos.x + wide + 48.0, pos.y), vec2(58.0, 17.0));
+            let res = ui.interact(at, ui.scope_id().with((cx.index, "fib-fill", ext)), Sense::click()).on_hover_text("Turn the colour between the lines on or off");
+            painter.rect_filled(at, 8.0, pal.panel2);
+            let (glyph, ink) = if smc.fib_style.fill { (icon::PAINT_BUCKET, pal.ink) } else { (icon::LINE_SEGMENTS, pal.mute) };
+            painter.text(at.center(), Align2::CENTER_CENTER, format!("{glyph} {}", if smc.fib_style.fill { "Fill" } else { "Lines" }), ui_font(10.5), ink);
+            if res.clicked() {
+                actions.push(Action::FibFill);
             }
             if remove {
                 actions.push(Action::HideFib(ext));
