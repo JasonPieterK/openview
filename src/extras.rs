@@ -3,6 +3,7 @@
 use crate::chart::price;
 use crate::theme::{bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke};
+use openview::core::Bar;
 use openview::overlays::{Range, LEVEL_NAMES};
 use openview::smc::{Item, Level};
 
@@ -129,7 +130,7 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], price_at: impl Fn(f64) -> f64, levels
 }
 
 /// Named support and resistance lines; returns their axis tags.
-pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items: [(Item, f32); 3]) -> Vec<Tag> {
+pub fn levels(a: &Area, values: [Option<f64>; 7], y: impl Fn(f64) -> f32, items: [(Item, f32); 3]) -> Vec<Tag> {
     let mut out = Vec::new();
     for (k, (name, v)) in LEVEL_NAMES.iter().zip(values).enumerate() {
         let (item, fade) = items[match k {
@@ -165,6 +166,30 @@ pub fn levels(a: &Area, values: [Option<f64>; 6], y: impl Fn(f64) -> f32, items:
         out.push(Tag { y: at, text: price(v), fill: color.gamma_multiply(fade), ink: Color32::WHITE });
     }
     out
+}
+
+/// Yesterday's prices and every level, the way a hand-kept sheet lists them.
+pub fn pivot_table(a: &Area, d: Bar, values: [Option<f64>; 7], fade: f32) {
+    let pal = a.pal;
+    let day = [("Open", d.o), ("High", d.h), ("Low", d.l), ("Close", d.c)].map(|(n, v)| (n, Some(v), pal.ink));
+    let names = ["R3", "R2", "R1", "PP", "S1", "S2", "S3"];
+    let rows = day.into_iter().chain(names.into_iter().zip(values).map(|(n, v)| (n, v, if n == "PP" { pal.accent } else if n.starts_with('R') { pal.down } else { pal.up })));
+    let (w, h) = (138.0, 15.0);
+    let size = vec2(w, h * 12.0 + 12.0);
+    // A small chart has no room for it.
+    if a.main.width() < w * 2.0 || a.main.height() < size.y + 40.0 {
+        return;
+    }
+    let mut p = a.painter.clone();
+    p.multiply_opacity(fade);
+    let r = Rect::from_min_size(pos2(a.main.right() - w - 8.0, a.main.top() + 8.0), size);
+    p.rect_filled(r, 6.0, pal.panel2.gamma_multiply(0.92));
+    p.text(r.min + vec2(8.0, 6.0), Align2::LEFT_TOP, "YESTERDAY", bold(10.5), pal.mute);
+    for (i, (name, v, color)) in rows.enumerate() {
+        let y = r.top() + 6.0 + h * (i as f32 + 1.0);
+        p.text(pos2(r.left() + 8.0, y), Align2::LEFT_TOP, name, bold(11.0), color);
+        p.text(pos2(r.right() - 8.0, y), Align2::RIGHT_TOP, v.map(price).unwrap_or_default(), mono(11.0), pal.ink);
+    }
 }
 
 /// A filled price box such as an order block, or a thin structure line.

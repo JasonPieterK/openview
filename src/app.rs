@@ -39,6 +39,8 @@ pub struct App {
     trade: trade::Trading,
     levels_open: bool,
     updates: settings::Updates,
+    /// Today's move per symbol, and when it was last read, for the watch order.
+    rank: (Option<Instant>, HashMap<Symbol, f64>),
     smc_open: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
@@ -161,11 +163,15 @@ fn timeframe(typed: &str) -> Option<usize> {
     TIMEFRAMES.iter().position(|t| t.2 == seconds)
 }
 
+/// The hourly timeframe in `TIMEFRAMES`.
+const H1: usize = 5;
+
 fn src_id(s: Source) -> u8 {
     s as u8
 }
 fn src_name(s: Source) -> &'static str {
     match s {
+        Source::Binance if openview::feed::on_backup() => "Bybit",
         Source::Binance => "Binance",
         Source::Mt5 => "MetaTrader 5",
     }
@@ -421,6 +427,7 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             updates: Default::default(),
+            rank: (None, HashMap::new()),
             smc_open: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
@@ -584,6 +591,24 @@ impl App {
         }
     }
 
+    fn levels_on(&self) -> bool {
+        let smc = &self.state.smc;
+        smc.resistance.on || smc.pivot.on || smc.support.on
+    }
+
+    /// Yesterday for pane `i`: from hourly candles, since a short chart does not hold a whole day.
+    fn pivot_bar(&self, i: usize, key: &Key) -> Option<Bar> {
+        let pane = self.bars.get(key)?;
+        let upto = self.views[i].replay.unwrap_or(pane.len()).min(pane.len());
+        let last = pane.get(upto.checked_sub(1)?)?.t;
+        let daily = TIMEFRAMES[key.1].2 >= 86400;
+        let bars = if daily { &pane[..upto] } else { self.bars.get(&(key.0.clone(), H1))? };
+        let end = bars.partition_point(|b| b.t <= last);
+        // MetaTrader's times are already the broker's clock.
+        let ahead = if key.0.src == Source::Binance { i64::from(self.state.pivot_day) * 3600 } else { 0 };
+        openview::overlays::yesterday(&bars[..end], ahead)
+    }
+
     fn wishes(&mut self) {
         let mut charts: Vec<Key> = Vec::new();
         for p in self.state.layout.panes.iter().take(self.state.layout.count) {
@@ -594,7 +619,16 @@ impl App {
                 }
             }
         }
+        if self.levels_on() {
+            for p in self.state.layout.panes.iter().take(self.state.layout.count) {
+                let key = (p.symbol.clone(), H1);
+                if TIMEFRAMES[p.tf].2 < 86400 && !charts.contains(&key) {
+                    charts.push(key);
+                }
+            }
+        }
         let mut watch = self.state.watch.clone();
+        watch.extend(self.locked().into_iter().filter(|s| !self.state.watch.contains(s)));
         for a in self.state.alerts.iter().filter(|a| !a.fired) {
             if !watch.contains(&a.symbol) {
                 watch.push(a.symbol.clone());
@@ -907,7 +941,29 @@ impl App {
         }
     }
 
+    /// Gold, bitcoin and oil, under the names this broker gives them.
+    pub(super) fn locked(&self) -> Vec<Symbol> {
+        let mut mt5: Vec<&str> = self.symbols.get(&src_id(Source::Mt5)).into_iter().flatten().map(String::as_str).collect();
+        mt5.extend(self.trade.specs.keys().map(String::as_str));
+        openview::core::locked(&mt5, true)
+    }
+
+    /// The market watch as listed: the locked three, then the rest by today's move.
+    pub(super) fn watch_rows(&self) -> Vec<Symbol> {
+        let mut rows = self.locked();
+        let mut rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
+        if self.state.trending {
+            rest.sort_by(|a, b| self.rank.1.get(b).unwrap_or(&-1.0).total_cmp(self.rank.1.get(a).unwrap_or(&-1.0)));
+        }
+        rows.extend(rest);
+        rows
+    }
+
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        // Ranked every few seconds, not on every price, so rows can be tapped.
+        if self.rank.0.is_none_or(|t| t.elapsed().as_secs() >= 5) && !self.quotes.is_empty() {
+            self.rank = (Some(Instant::now()), self.quotes.iter().map(|(s, q)| (s.clone(), q.1.abs())).collect());
+        }
         ui.horizontal(|ui| {
             self.grip(ui, pal, dock::Part::Watch);
             ui.label(RichText::new("Market watch").font(bold(12.5)).color(pal.mute));
@@ -916,32 +972,39 @@ impl App {
                     self.picking = Some(Picking::Watch);
                     self.query.clear();
                 }
+                if tool_button(ui, pal, icon::FIRE, "Sort by today's biggest move", self.state.trending) {
+                    self.state.trending = !self.state.trending;
+                }
             });
         });
         let mut pick = None;
         let mut remove = None;
-        let mut moved: Option<(Symbol, usize)> = None;
+        let mut moved: Option<(Symbol, Symbol)> = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let shown: Vec<bool> = self.state.watch.iter().map(|s| self.available(s)).collect();
-            let paths: Vec<String> = self.state.watch.iter().map(|s| self.path_of(s).to_string()).collect();
-            for (i, s) in self.state.watch.iter().enumerate() {
+            let locked = self.locked();
+            let rows = self.watch_rows();
+            let shown: Vec<bool> = rows.iter().map(|s| self.available(s)).collect();
+            let paths: Vec<String> = rows.iter().map(|s| self.path_of(s).to_string()).collect();
+            for (i, s) in rows.iter().enumerate() {
+                // Bitcoin is locked before its first price arrives.
                 if !shown[i] {
                     continue;
                 }
                 let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::TIME));
                 if closing >= 1.0 {
-                    remove = Some(i);
+                    remove = Some(s.clone());
                 }
                 let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click_and_drag());
-                if res.drag_started() {
+                let fixed = locked.contains(s);
+                if res.drag_started() && !fixed && !self.state.trending {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
                 }
                 let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
                 if let Some(held) = &held {
                     // The row under the pointer is where the held one goes.
-                    if held != s && ui.rect_contains_pointer(slot) {
-                        moved = Some((held.clone(), i));
+                    if held != s && !fixed && ui.rect_contains_pointer(slot) {
+                        moved = Some((held.clone(), s.clone()));
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -978,7 +1041,8 @@ impl App {
                 }
                 self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
                 p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0 * grow), pal.ink);
-                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, src_name(s.src), theme::ui_font(10.5 * grow), pal.mute);
+                let under = if fixed { format!("{}  {}", icon::LOCK_SIMPLE, src_name(s.src)) } else { src_name(s.src).to_string() };
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(10.5 * grow), pal.mute);
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
@@ -993,24 +1057,27 @@ impl App {
                 }
                 if me {
                     p.rect_stroke(rect, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                } else if res.hovered() {
+                } else if res.hovered() && !fixed && !self.state.trending {
                     p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
                 if res.clicked() {
                     pick = Some(s.clone());
                 }
-                res.context_menu(|ui| {
-                    if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
-                        self.leaving = Some((s.clone(), Instant::now()));
-                    }
-                });
+                if !fixed {
+                    res.context_menu(|ui| {
+                        if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
+                            self.leaving = Some((s.clone(), Instant::now()));
+                        }
+                    });
+                }
             }
         });
         if let Some(s) = pick {
             self.set_symbol(s);
         }
-        if let Some((held, to)) = moved {
-            if let Some(from) = self.state.watch.iter().position(|s| *s == held) {
+        if let Some((held, over)) = moved {
+            let at = |s: &Symbol| self.state.watch.iter().position(|x| x == s);
+            if let (Some(from), Some(to)) = (at(&held), at(&over)) {
                 let row = self.state.watch.remove(from);
                 self.state.watch.insert(to.min(self.state.watch.len()), row);
             }
@@ -1018,8 +1085,8 @@ impl App {
         if ui.input(|i| !i.pointer.any_down()) {
             ui.ctx().data_mut(|d| d.remove::<Symbol>(egui::Id::unique("watch-drag")));
         }
-        if let Some(i) = remove {
-            self.state.watch.remove(i);
+        if let Some(gone) = remove {
+            self.state.watch.retain(|s| *s != gone);
             self.leaving = None;
         }
     }
@@ -1028,7 +1095,7 @@ impl App {
         ui.horizontal(|ui| {
             self.update_chip(ui);
             for (src, (ok, text)) in &self.status {
-                let name = if *src == src_id(Source::Binance) { "Binance" } else { "MT5" };
+                let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
                 let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
                 // Long errors show what happened and the code; hovering gives the fix.
                 let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
@@ -1702,6 +1769,12 @@ impl App {
                 changed = true;
             }
             ui.label(RichText::new("Empty boxes follow yesterday's pivot points.").size(12.0));
+            kit::group(ui, "Pivots", |ui| {
+                kit::toggle(ui, icon::TABLE, "Table on the chart", "Yesterday and every level", &mut self.state.pivot_table);
+                kit::row(ui, icon::CLOCK, "Crypto day starts", "MetaTrader uses UTC+2 or 3", |ui| {
+                    kit::seg(ui, &mut self.state.pivot_day, &[(0, "UTC"), (3, "+3"), (2, "+2")]);
+                });
+            });
         });
         if changed {
             let set = self.level_text.clone().map(|t| t.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0));
@@ -1858,6 +1931,9 @@ impl App {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
+            let day = self.pivot_bar(i, &key);
+            self.views[i].day = day;
+            self.views[i].levels = day.map_or([None; 7], |d| openview::overlays::floor_levels(d).map(Some));
             let mut pane = self.state.layout.panes[i].clone();
             let compare = pane.compare.clone().and_then(|s| self.bars.get(&(s, pane.tf)));
             let drawings = self.state.drawings.entry(dkey.clone()).or_default();
@@ -1885,6 +1961,7 @@ impl App {
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 grid: self.state.grid,
+                table: self.state.pivot_table,
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
                 nodata: self.nodata.get(&key).map(String::as_str),

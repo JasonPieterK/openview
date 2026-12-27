@@ -46,6 +46,17 @@ pub const TIMEFRAMES: [(&str, &str, i64); 13] = [
     ("1M", "1M", 2592000),
 ];
 
+/// The three markets that stay on top of the watch list: gold, bitcoin, US oil. Brokers name
+/// them differently (XAUUSDm, GOLD, XTIUSD), so they are picked from what is on offer.
+pub fn locked(mt5: &[&str], crypto_btc: bool) -> Vec<Symbol> {
+    // The first family that is offered, and its plainest name.
+    let pick = |families: &[&str]| {
+        families.iter().find_map(|f| mt5.iter().filter(|n| n.to_uppercase().starts_with(f)).min_by_key(|n| (n.len(), **n)).map(|n| Symbol::new(Source::Mt5, n)))
+    };
+    let btc = pick(&["BTCUSD"]).or_else(|| crypto_btc.then(|| Symbol::new(Source::Binance, "BTCUSDT")));
+    [pick(&["XAUUSD", "GOLD"]), btc, pick(&["USOIL", "XTIUSD", "WTI", "USCRUDE"])].into_iter().flatten().collect()
+}
+
 /// Insert or update the newest bar, keeping the series sorted by time.
 pub fn merge(bars: &mut Vec<Bar>, b: Bar) {
     match bars.last() {

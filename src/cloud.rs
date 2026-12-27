@@ -338,6 +338,9 @@ pub fn merged(local: &crate::state::State, remote: &Value) -> Option<crate::stat
 /// What a phone asks the PC for through the account.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Live {
+    /// Gold, bitcoin and oil as the PC's broker names them.
+    #[serde(default)]
+    names: Vec<String>,
     bars: Vec<(Key, Vec<Bar>)>,
     quotes: Vec<(Symbol, f64, f64)>,
 }
@@ -361,12 +364,16 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
     }
     want.charts.retain(|k| k.0.src == Source::Mt5);
     want.watch.retain(|s| s.src == Source::Mt5);
-    want.charts.truncate(4);
+    // Up to four charts, and the hourly candles their pivots come from.
+    want.charts.truncate(8);
     want.watch.truncate(30);
+    let mine: Vec<&str> = quotes.keys().filter(|s| s.src == Source::Mt5).map(|s| s.name.as_str()).collect();
+    let locked: Vec<String> = crate::core::locked(&mine, false).into_iter().map(|s| s.name).collect();
     let tail = |k: &Key, n: usize| bars.get(k).map(|b| (k.clone(), b[b.len().saturating_sub(n)..].to_vec()));
     let have: Vec<Key> = want.charts.iter().filter(|k| bars.contains_key(*k)).cloned().collect();
     let mut up = json!({
         "live": Live {
+            names: locked.clone(),
             bars: have.iter().filter_map(|k| tail(k, 3)).collect(),
             quotes: want.watch.iter().filter_map(|s| quotes.get(s).map(|q| (s.clone(), q.0, q.1))).collect(),
         },
@@ -405,6 +412,9 @@ pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl F
         for b in bars {
             emit(Event::Bar(k.clone(), b));
         }
+    }
+    if !live.names.is_empty() {
+        emit(Event::Symbols(Source::Mt5, live.names));
     }
     for (s, last, change) in live.quotes {
         emit(Event::Quote(s, last, change));

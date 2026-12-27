@@ -2,7 +2,6 @@
 //! key levels, RSI divergence and crossover marks. Written from the textbook concepts.
 
 use crate::core::Bar;
-use crate::indicators::by_id;
 use crate::indicators::math::rma;
 
 /// Bars that are the extreme of `k` neighbours on each side: (index, is high).
@@ -154,17 +153,33 @@ pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<([usize; 3],
     (n >= 3).then(|| ([legs[n - 3].0, legs[n - 2].0, legs[n - 1].0], legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
 }
 
-pub const LEVEL_NAMES: [&str; 6] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2"];
+pub const LEVEL_NAMES: [&str; 7] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2", "Support #3"];
 
-/// Floor pivots from the previous day (week on daily charts), in `LEVEL_NAMES` order.
-pub fn key_levels(b: &[Bar]) -> [Option<f64>; 6] {
-    let Some(ind) = by_id("pivots") else { return [None; 6] };
-    let out = ind.run(b, &[]);
-    // Plots are P, R1, S1, R2, S2, R3, S3.
-    [5, 3, 1, 0, 2, 4].map(|k| {
-        let v = *out.plots.get(k)?.values.last()?;
-        v.is_finite().then(|| if v.abs() >= 100.0 { v.round() } else { v })
-    })
+/// The finished day before the newest bar's day (the week, for daily bars and above).
+/// `ahead` is how many seconds the day's clock runs ahead of the bars' times.
+pub fn yesterday(b: &[Bar], ahead: i64) -> Option<Bar> {
+    let weekly = b.len() > 1 && b[b.len() - 1].t - b[b.len() - 2].t >= 86400;
+    // 3 days shifts the week to start on Monday.
+    let key = |t: i64| if weekly { (t + 3 * 86400).div_euclid(604800) } else { (t + ahead).div_euclid(86400) };
+    let now = key(b.last()?.t);
+    let end = b.iter().rposition(|x| key(x.t) != now)?;
+    let day = key(b[end].t);
+    let start = b[..=end].iter().rposition(|x| key(x.t) != day).map(|i| i + 1);
+    // Without an older bar the day may be cut short.
+    let part = &b[start?..=end];
+    let mut d = part[0];
+    for x in &part[1..] {
+        (d.h, d.l, d.c) = (d.h.max(x.h), d.l.min(x.l), x.c);
+    }
+    Some(d)
+}
+
+/// Floor pivots in `LEVEL_NAMES` order, rounded the way a hand-kept sheet does it:
+/// the pivot to 2 decimals first, then every level from that.
+pub fn floor_levels(d: Bar) -> [f64; 7] {
+    let round = |v: f64| if d.c.abs() >= 100.0 { (v * 100.0).round() / 100.0 } else { v };
+    let (h, l, p) = (d.h, d.l, round((d.h + d.l + d.c) / 3.0));
+    [h + 2.0 * (p - l), p + (h - l), 2.0 * p - l, p, 2.0 * p - h, p - (h - l), l - 2.0 * (h - p)].map(round)
 }
 
 #[cfg(test)]
@@ -210,9 +225,15 @@ mod tests {
     }
 
     #[test]
-    fn levels_are_ordered() {
-        let b = crate::core::synthetic(200, 3600, 1_700_000_000, 3600.0, 5);
-        let v: Vec<f64> = key_levels(&b).into_iter().map(Option::unwrap).collect();
-        assert!(v.windows(2).all(|w| w[0] >= w[1]), "{v:?}");
+    fn yesterday_and_its_levels() {
+        // Hourly bars over three days; the day is counted 2 hours ahead of the bars.
+        let b: Vec<Bar> = (0..72).map(|i| { let c = 100.0 + i as f64; Bar { t: i * 3600, o: c, h: c + 1.0, l: c - 1.0, c, v: 1.0 } }).collect();
+        // Newest bar 71h is day 3 (73h); yesterday runs from hour 46 to hour 69.
+        let d = yesterday(&b, 7200).unwrap();
+        assert_eq!((d.o, d.h, d.l, d.c), (146.0, 170.0, 145.0, 169.0));
+        // A day with nothing older in hand may be cut short, so it is not used.
+        assert_eq!(yesterday(&b[50..], 7200), None);
+        let made_up = Bar { t: 0, o: 0.0, h: 2100.0, l: 2000.0, c: 2050.55, v: 0.0 };
+        assert_eq!(floor_levels(made_up), [2200.36, 2150.18, 2100.36, 2050.18, 2000.36, 1950.18, 1900.36]);
     }
 }

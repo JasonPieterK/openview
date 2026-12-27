@@ -188,6 +188,12 @@ pub struct State {
     /// The day's move under each price in the watchlist.
     pub watch_change: bool,
     pub check_updates: bool,
+    /// Hours ahead of UTC at which crypto's day is counted for pivots. MetaTrader brokers use 2 or 3.
+    pub pivot_day: u8,
+    /// Yesterday's prices and the pivot levels in a small table on the chart.
+    pub pivot_table: bool,
+    /// Sort the market watch by today's biggest move.
+    pub trending: bool,
     /// Hand-set key levels by `drawing_key`; 0 keeps the automatic one.
     pub levels: BTreeMap<String, [f64; 6]>,
     /// Starred indicator ids.
@@ -285,6 +291,9 @@ impl Default for State {
             start_home: false,
             watch_change: true,
             check_updates: true,
+            pivot_day: 2,
+            pivot_table: true,
+            trending: true,
             levels: BTreeMap::new(),
             favorites: Vec::new(),
             sound: true,

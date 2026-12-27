@@ -77,7 +77,7 @@ fn signed(v: f64) -> String {
 impl App {
     /// Symbols the dashboard draws, so that their history is asked for.
     pub(super) fn home_symbols(&self) -> Vec<Symbol> {
-        self.state.watch.iter().filter(|s| self.available(s)).take(16).cloned().collect()
+        self.watch_rows().into_iter().filter(|s| self.available(s)).take(16).collect()
     }
 
     pub(super) fn home_page(&mut self, ui: &mut egui::Ui, pal: Palette) {

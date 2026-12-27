@@ -508,7 +508,7 @@ impl App {
                 3 => smc.pivot.on,
                 _ => smc.support.on,
             })
-            .filter_map(|(k, n)| Some(format!("{n}={}", price(Some(set[k]).filter(|x| *x > 0.0).or(v.levels[k])?))))
+            .filter_map(|(k, n)| Some(format!("{n}={}", price(set.get(k).copied().filter(|x| *x > 0.0).or(v.levels[k])?))))
             .collect();
         if !shown.is_empty() {
             out += &format!("\nlevels: {}", shown.join(", "));

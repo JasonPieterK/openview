@@ -5,6 +5,7 @@ use crate::mt5::{Account, Deal, Msg, Order, Position, Spec};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
@@ -142,8 +143,89 @@ const REST: [&str; 2] = ["https://data-api.binance.vision", "https://api.binance
 const WS: [&str; 2] = ["wss://data-stream.binance.vision/ws", "wss://stream.binance.com:9443/ws"];
 /// Candles asked for per chart.
 const BARS: usize = 1000;
-/// The address that answered last, tried first from then on.
-static GOOD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Where crypto prices come from when Binance does not answer.
+const BYBIT: &[&str] = &["https://api.bybit.com"];
+const BYBIT_WS: &str = "wss://stream.bybit.com/v5/public/spot";
+/// The Binance address that answered last, tried first from then on.
+static GOOD: AtomicUsize = AtomicUsize::new(0);
+// shortcut: once on Bybit it stays there until Bybit fails or a restart; probe Binance again if that annoys.
+static BACKUP: AtomicBool = AtomicBool::new(false);
+
+/// Whether crypto prices are coming from Bybit instead of Binance.
+pub fn on_backup() -> bool {
+    BACKUP.load(Ordering::Relaxed)
+}
+
+fn bases(bybit: bool) -> Vec<String> {
+    let (test, real) = if bybit { ("OPENVIEW_TEST_BYBIT", BYBIT) } else { ("OPENVIEW_TEST_REST", &REST[..]) };
+    std::env::var(test).map_or_else(|_| real.iter().map(|s| s.to_string()).collect(), |t| t.split(',').map(String::from).collect())
+}
+
+/// Bybit's name for a timeframe.
+fn bybit_interval(tf: usize) -> String {
+    match TIMEFRAMES[tf].2 {
+        86400 => "D".into(),
+        604800 => "W".into(),
+        2592000 => "M".into(),
+        s => (s / 60).to_string(),
+    }
+}
+
+/// Bybit lists candles newest first: [start ms, open, high, low, close, volume, turnover].
+pub fn parse_bybit_klines(v: &Value) -> Vec<Bar> {
+    let row = |r: &Value| Some(Bar { t: r.get(0)?.as_str()?.parse::<i64>().ok()? / 1000, o: num(r.get(1)?)?, h: num(r.get(2)?)?, l: num(r.get(3)?)?, c: num(r.get(4)?)?, v: num(r.get(5)?)? });
+    let mut bars: Vec<Bar> = v["result"]["list"].as_array().into_iter().flatten().filter_map(row).collect();
+    bars.reverse();
+    bars
+}
+
+/// One Bybit websocket message.
+pub fn parse_bybit_stream(text: &str) -> Option<Tick> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let topic = v.get("topic")?.as_str()?;
+    let (kind, rest) = topic.split_once('.')?;
+    let (mid, symbol) = rest.rsplit_once('.').unwrap_or(("", rest));
+    let d = &v["data"];
+    match kind {
+        "kline" => {
+            let k = d.get(0)?;
+            let bar = Bar { t: k["start"].as_i64()? / 1000, o: num(&k["open"])?, h: num(&k["high"])?, l: num(&k["low"])?, c: num(&k["close"])?, v: num(&k["volume"])? };
+            let tf = (0..TIMEFRAMES.len()).find(|&i| bybit_interval(i) == mid)?;
+            Some(Tick::Kline(symbol.into(), TIMEFRAMES[tf].1.into(), bar))
+        }
+        "tickers" => Some(Tick::Mini(symbol.into(), num(&d["lastPrice"])?, num(&d["price24hPcnt"])? * 100.0)),
+        // A later message may carry one side only; wait for one with both.
+        "orderbook" => Some(Tick::Book(symbol.into(), num(d["b"].get(0)?.get(0)?)?, num(d["a"].get(0)?.get(0)?)?)),
+        _ => None,
+    }
+}
+
+/// Candles from whichever exchange answers: the one in use first, then the other.
+fn history(agent: &ureq::Agent, symbol: &str, tf: usize, progress: &mut dyn FnMut(usize)) -> Result<Vec<Bar>, String> {
+    let mut err = String::new();
+    let now = on_backup();
+    for bybit in [now, !now] {
+        let path = if bybit {
+            format!("/v5/market/kline?category=spot&symbol={symbol}&interval={}&limit={BARS}", bybit_interval(tf))
+        } else {
+            format!("/api/v3/klines?symbol={symbol}&interval={}&limit={BARS}", TIMEFRAMES[tf].1)
+        };
+        match get_json(agent, bybit, &path, progress) {
+            Ok(v) => {
+                let bars: Vec<Bar> = if bybit { parse_bybit_klines(&v) } else { v.as_array().into_iter().flatten().filter_map(parse_kline).collect() };
+                if !bars.is_empty() {
+                    BACKUP.store(bybit, Ordering::Relaxed);
+                    return Ok(bars);
+                }
+                if err.is_empty() {
+                    err = format!("no candles for {symbol}");
+                }
+            }
+            Err(e) => err = e,
+        }
+    }
+    Err(err)
+}
 
 fn num(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok()).filter(|x: &f64| x.is_finite())
@@ -204,12 +286,10 @@ pub fn trading_pairs(info: &Value) -> Vec<String> {
 }
 
 /// `rows` hears how many rows of a list of lists have arrived, as they arrive.
-fn get_json(agent: &ureq::Agent, path: &str, rows: &mut dyn FnMut(usize)) -> Result<Value, String> {
-    use std::sync::atomic::Ordering;
+fn get_json(agent: &ureq::Agent, bybit: bool, path: &str, rows: &mut dyn FnMut(usize)) -> Result<Value, String> {
     let mut err = String::new();
-    let test = std::env::var("OPENVIEW_TEST_REST").ok();
-    let bases: Vec<&str> = test.as_deref().map_or_else(|| REST.to_vec(), |t| t.split(',').collect());
-    let first = GOOD.load(Ordering::Relaxed);
+    let bases = bases(bybit);
+    let first = if bybit { 0 } else { GOOD.load(Ordering::Relaxed) };
     for at in (first..first + bases.len()).map(|i| i % bases.len()) {
         match agent.get(&format!("{}{path}", bases[at])).call() {
             Ok(mut r) => {
@@ -224,7 +304,9 @@ fn get_json(agent: &ureq::Agent, path: &str, rows: &mut dyn FnMut(usize)) -> Res
                     ends += chunk[..n].iter().filter(|c| **c == b']').count();
                     rows(ends);
                 }
-                GOOD.store(at, Ordering::Relaxed);
+                if !bybit {
+                    GOOD.store(at, Ordering::Relaxed);
+                }
                 return serde_json::from_slice(&text).map_err(|e| e.to_string());
             }
             Err(e) => err = e.to_string(),
@@ -247,9 +329,14 @@ fn agent() -> ureq::Agent {
 /// The list of symbols for the search box. It is large, so it never holds up a chart.
 fn list_symbols(agent: ureq::Agent, out: Out) {
     loop {
-        match get_json(&agent, "/api/v3/exchangeInfo?permissions=SPOT", &mut |_| ()) {
-            Ok(v) => {
-                out.send(Event::Symbols(Source::Binance, trading_pairs(&v)));
+        let pairs = get_json(&agent, false, "/api/v3/exchangeInfo?permissions=SPOT", &mut |_| ()).map(|v| trading_pairs(&v)).or_else(|e| {
+            let v = get_json(&agent, true, "/v5/market/instruments-info?category=spot", &mut |_| ()).map_err(|_| e)?;
+            let live = |x: &&Value| x["status"] == "Trading";
+            Ok::<_, String>(v["result"]["list"].as_array().into_iter().flatten().filter(live).filter_map(|x| x["symbol"].as_str().map(String::from)).collect())
+        });
+        match pairs {
+            Ok(pairs) => {
+                out.send(Event::Symbols(Source::Binance, pairs));
                 return;
             }
             Err(e) => {
@@ -273,8 +360,9 @@ pub(crate) fn tls() -> ureq::tls::TlsConfig {
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
 
-fn connect() -> Option<Ws> {
-    for url in WS {
+fn connect(bybit: bool) -> Option<Ws> {
+    let urls: &[&str] = if bybit { &[BYBIT_WS] } else { &WS };
+    for &url in urls {
         if let Ok((ws, _)) = tungstenite::connect(url) {
             let tcp = match ws.get_ref() {
                 MaybeTlsStream::Plain(s) => Some(s),
@@ -293,17 +381,22 @@ fn connect() -> Option<Ws> {
     None
 }
 
-fn streams(w: &Want) -> BTreeSet<String> {
+fn streams(w: &Want, bybit: bool) -> BTreeSet<String> {
     let mut s = BTreeSet::new();
     for (sym, tf) in &w.charts {
         if sym.src == Source::Binance {
+            if bybit {
+                s.insert(format!("kline.{}.{}", bybit_interval(*tf), sym.name));
+                s.insert(format!("orderbook.1.{}", sym.name));
+                continue;
+            }
             s.insert(format!("{}@kline_{}", sym.name.to_lowercase(), TIMEFRAMES[*tf].1));
             s.insert(format!("{}@bookTicker", sym.name.to_lowercase()));
         }
     }
     for sym in w.watch.iter().chain(w.charts.iter().map(|c| &c.0)) {
         if sym.src == Source::Binance {
-            s.insert(format!("{}@miniTicker", sym.name.to_lowercase()));
+            s.insert(if bybit { format!("tickers.{}", sym.name) } else { format!("{}@miniTicker", sym.name.to_lowercase()) });
         }
     }
     s
@@ -317,6 +410,8 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
     }
     let mut want = Want::default();
     let mut ws: Option<Ws> = None;
+    let mut bybit = false;
+    let mut pinged = Instant::now();
     let mut subscribed: BTreeSet<String> = BTreeSet::new();
     let mut loaded: HashMap<Key, Instant> = HashMap::new();
     let mut retry_at = Instant::now();
@@ -328,7 +423,6 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
         if !latest(&rx, &mut want, wait) {
             return;
         }
-        let need = streams(&want);
         // History for charts that are new, or that were loaded before a disconnect.
         loaded.retain(|k, _| want.charts.contains(k));
         if Instant::now() >= retry_at {
@@ -336,7 +430,6 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                 if loaded.contains_key(key) {
                     continue;
                 }
-                let path = format!("/api/v3/klines?symbol={}&interval={}&limit={BARS}", key.0.name, TIMEFRAMES[key.1].1);
                 out.send(Event::Loading(key.clone(), 0.0));
                 let mut told = 0;
                 let mut progress = |rows: usize| {
@@ -347,9 +440,8 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                         out.send(Event::Loading(key.clone(), step as f32 / 20.0));
                     }
                 };
-                match get_json(&agent, &path, &mut progress) {
-                    Ok(v) => {
-                        let bars = v.as_array().into_iter().flatten().filter_map(parse_kline).collect();
+                match history(&agent, &key.0.name, key.1, &mut progress) {
+                    Ok(bars) => {
                         loaded.insert(key.clone(), Instant::now());
                         out.send(Event::History(key.clone(), bars));
                     }
@@ -361,8 +453,21 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
                 }
             }
         }
+        if ws.is_some() && bybit != on_backup() {
+            ws = None;
+        }
+        let mut need = streams(&want, on_backup());
         if ws.is_none() && !need.is_empty() && Instant::now() >= retry_at {
-            ws = connect();
+            bybit = on_backup();
+            ws = connect(bybit);
+            if ws.is_none() {
+                ws = connect(!bybit);
+                if ws.is_some() {
+                    bybit = !bybit;
+                    BACKUP.store(bybit, Ordering::Relaxed);
+                    need = streams(&want, bybit);
+                }
+            }
             subscribed.clear();
             heard = Instant::now();
             if ws.is_none() {
@@ -377,20 +482,32 @@ fn binance_loop(rx: Receiver<Want>, out: Out) {
             ("SUBSCRIBE", need.difference(&subscribed).cloned().collect::<Vec<_>>()),
         ] {
             if !set.is_empty() {
-                id += 1;
-                let msg = serde_json::json!({"method": method, "params": set, "id": id}).to_string();
-                dead |= sock.send(Message::text(msg)).is_err();
+                if bybit {
+                    // One each: Bybit refuses a whole request for one symbol it does not list.
+                    let op = method.to_lowercase();
+                    for topic in set {
+                        dead |= sock.send(Message::text(serde_json::json!({"op": op, "args": [topic]}).to_string())).is_err();
+                    }
+                } else {
+                    id += 1;
+                    let msg = serde_json::json!({"method": method, "params": set, "id": id}).to_string();
+                    dead |= sock.send(Message::text(msg)).is_err();
+                }
             }
         }
         subscribed = need;
+        if bybit && pinged.elapsed() > Duration::from_secs(20) {
+            pinged = Instant::now();
+            dead |= sock.send(Message::text(r#"{"op":"ping"}"#)).is_err();
+        }
         match sock.read() {
             Ok(Message::Text(t)) => {
                 heard = Instant::now();
-                match parse_stream(&t) {
+                match if bybit { parse_bybit_stream(&t) } else { parse_stream(&t) } {
                     Some(Tick::Kline(s, i, bar)) => {
                         if let Some(tf) = TIMEFRAMES.iter().position(|x| x.1 == i) {
                             out.send(Event::Bar((Symbol::new(Source::Binance, &s), tf), bar));
-                            out.send(Event::Status(Source::Binance, true, "Live".into()));
+                            out.send(Event::Status(Source::Binance, true, if bybit { "Live from Bybit".into() } else { "Live".into() }));
                         }
                     }
                     // Books change hundreds of times a second; four a second is plenty.
@@ -497,6 +614,20 @@ mod tests {
         assert_eq!(parse_stream(r#"{"result":null,"id":1}"#), None);
         let t = r#"{"u":1,"s":"BNBUSDT","b":"25.35","B":"31","a":"25.36","A":"40"}"#;
         assert_eq!(parse_stream(t), Some(Tick::Book("BNBUSDT".into(), 25.35, 25.36)));
+    }
+
+    #[test]
+    fn parses_bybit_messages() {
+        let v = serde_json::json!({"retCode": 0, "result": {"list": [["120000","2","3","1","2.5","7","0"], ["60000","1","2","0.5","2","5","0"]]}});
+        let bars = parse_bybit_klines(&v);
+        assert_eq!((bars[0].t, bars[1].t, bars[1].h), (60, 120, 3.0));
+        let k = r#"{"topic":"kline.60.BTCUSDT","data":[{"start":60000,"open":"1","close":"2","high":"3","low":"0.5","volume":"4"}]}"#;
+        assert!(matches!(parse_bybit_stream(k), Some(Tick::Kline(s, i, b)) if s == "BTCUSDT" && i == "1h" && b.c == 2.0));
+        let m = r#"{"topic":"tickers.ETHUSDT","data":{"lastPrice":"110","price24hPcnt":"0.1"}}"#;
+        assert_eq!(parse_bybit_stream(m), Some(Tick::Mini("ETHUSDT".into(), 110.0, 10.0)));
+        let o = r#"{"topic":"orderbook.1.BNBUSDT","data":{"s":"BNBUSDT","b":[["25","1"]],"a":[["26","1"]]}}"#;
+        assert_eq!(parse_bybit_stream(o), Some(Tick::Book("BNBUSDT".into(), 25.0, 26.0)));
+        assert_eq!(parse_bybit_stream(r#"{"success":true,"op":"ping"}"#), None);
     }
 
 }

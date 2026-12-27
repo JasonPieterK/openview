@@ -52,7 +52,9 @@ pub struct View {
     pub range: Option<Range>,
     pub fib: Option<(usize, usize, f64, f64)>,
     pub ext: Option<([usize; 3], f64, f64, f64)>,
-    pub levels: [Option<f64>; 6],
+    pub levels: [Option<f64>; 7],
+    /// The day those came from.
+    pub day: Option<Bar>,
     /// Breaks of structure, order blocks and gaps, and named swing points.
     pub breaks: Vec<Zone>,
     pub blocks: Vec<Zone>,
@@ -70,7 +72,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 6], ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, announced: None, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, announced: None, hits: Vec::new(), grab: None }
     }
 }
 
@@ -117,7 +119,6 @@ impl View {
         if smc.swings.on {
             self.swings = overlays::swing_labels(shown, smc.swing_len);
         }
-        self.levels = overlays::key_levels(shown);
         self.notes = pane.studies.iter().zip(&self.studies).map(|(s, o)| Note::of(&s.id, o, shown)).collect();
         let closed = signals::closed(shown.len(), bars.len());
         // Switched off: keep the old marks so they can fade out.
@@ -207,6 +208,8 @@ pub struct Ctx<'a> {
     pub levels: [f64; 6],
     /// Draw the grid lines.
     pub grid: bool,
+    /// Show the pivot table.
+    pub table: bool,
     pub bid_ask: Option<(f64, f64)>,
     /// Change since the day (or 24 h) open, in percent.
     pub change: Option<f64>,
@@ -1160,8 +1163,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Key levels, then every price label on the axis, last price included.
     let level_items = [show_of("resistance", smc.resistance), show_of("pivot", smc.pivot), show_of("support", smc.support)];
-    let values = std::array::from_fn(|k| Some(cx.levels[k]).filter(|v| *v > 0.0).or(view.levels[k]));
+    let values: [Option<f64>; 7] = std::array::from_fn(|k| cx.levels.get(k).copied().filter(|v| *v > 0.0).or(view.levels[k]));
     let mut list = extras::levels(&area, values, |v| scale.y(v), level_items);
+    let table = cx.table && smc.pivot.on && view.day.is_some();
+    let shown = motion::presence(ui.ctx(), egui::Id::unique(("pivot-table", cx.index)), table);
+    if let Some(d) = view.day.filter(|_| shown > 0.0) {
+        extras::pivot_table(&area, d, values, shown);
+    }
     let inside = |v: f64| scale.y(v) > main.top() && scale.y(v) < main.bottom();
     if smc.extremes.on {
         if let Some((lo_, hi_)) = range(visible.clone()) {
