@@ -886,6 +886,11 @@ impl App {
         let mut levels = Vec::new();
         dialog(ctx, &format!("Split take profit on {}", p.symbol), "split", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 360.0);
+            ui.horizontal(|ui| {
+                let path = self.trade.specs.get(&p.symbol).map_or("", |x| x.path.as_str());
+                self.marks.inline(ui, &Symbol::new(Source::Mt5, &p.symbol), path);
+                ui.label(RichText::new(&p.symbol).font(bold(14.0)));
+            });
             ui.label(RichText::new(format!("{}  Works only while OpenView is open.", icon::WARNING)).color(pal.down).size(11.5));
             ui.label(RichText::new(format!("{} {} lots, price now {}. Each level closes a third; the last closes the rest.", if p.buy { "Buy" } else { "Sell" }, p.volume, price(p.now))).size(11.5));
             for (k, text) in text.iter_mut().enumerate() {
@@ -967,8 +972,13 @@ impl App {
         let mut stops = None;
         let mut switched = false;
         let risk = &mut self.trade.prefs.risk;
+        let marks = &mut self.marks;
         dialog(ctx, &ticket.title, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.set_width(300.0);
+            ui.horizontal(|ui| {
+                marks.inline(ui, &Symbol::new(Source::Mt5, &symbol), &spec.path);
+                ui.label(RichText::new(&symbol).font(bold(14.0)));
+            });
             let kind = if account.demo { "Demo account" } else { "REAL ACCOUNT: real money" };
             let color = if account.demo { pal.mute } else { pal.down };
             ui.label(RichText::new(format!("{}  {kind}  ({} on {})", icon::WARNING_CIRCLE, account.login, account.server)).color(color).font(bold(12.0)));
@@ -1243,7 +1253,10 @@ impl App {
                         let number = |ui: &mut egui::Ui, text: String| _ = ui.label(RichText::new(text).font(mono(11.5)));
                         match k {
                             0 => number(ui, when(d.time)),
-                            1 => _ = ui.label(RichText::new(&d.symbol).font(bold(12.0))),
+                            1 => _ = ui.horizontal(|ui| {
+                                self.marks.mt5(ui, &self.trade.specs, &d.symbol);
+                                ui.label(RichText::new(&d.symbol).font(bold(12.0)));
+                            }),
                             2 => _ = ui.label(RichText::new(d.ticket.to_string()).font(mono(11.0)).color(pal.mute)),
                             3 => badge(ui, if d.buy { "BUY" } else { "SELL" }, if d.buy { BUY } else { SELL }),
                             4 => badge(ui, if d.entry { "OPENED" } else { "CLOSED" }, if d.entry { pal.mute } else { pal.ink }),
@@ -1304,9 +1317,12 @@ impl App {
                                 }
                             }
                             1 => {
-                                if ui.link(&p.symbol).on_hover_text("Show on the chart").clicked() {
-                                    show = Some(p.symbol.clone());
-                                }
+                                ui.horizontal(|ui| {
+                                    self.marks.mt5(ui, &self.trade.specs, &p.symbol);
+                                    if ui.link(&p.symbol).on_hover_text("Show on the chart").clicked() {
+                                        show = Some(p.symbol.clone());
+                                    }
+                                });
                             }
                             2 => _ = number(ui, p.ticket.to_string()),
                             3 => _ = number(ui, when(p.time)),

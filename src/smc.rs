@@ -88,7 +88,7 @@ macro_rules! items {
 items! {
     bos [8, 153, 129], "BOS (break of structure)", "Price closed past the last swing point in the same direction as before: the trend carries on.";
     choch [242, 54, 69], "CHoCH (change of character)", "Price closed past a swing point against the trend: the first sign that it may turn.";
-    order_blocks [140, 140, 140], "Order blocks", "The last candle before a strong move. Price often reacts when it comes back to this box.";
+    order_blocks [41, 98, 255], "Order blocks", "The last candle before a strong move. Price often reacts when it comes back to this box.";
     fvg [255, 152, 0], "FVG (fair value gap)", "A gap left by a fast three-candle move. Price often returns to fill it.";
     swings [120, 123, 134], "HH, HL, LH, LL", "Each swing point compared with the one before: higher high, higher low, lower high, lower low.";
     premium [236, 64, 160], "Premium zone", "The top of the current range: price is expensive here.";
@@ -96,7 +96,7 @@ items! {
     discount [38, 198, 218], "Discount zone", "The bottom of the current range: price is cheap here.";
     extremes [149, 117, 205], "Strong and weak high/low", "A weak high or low is likely to be broken. A strong one is likely to hold.";
     fib [100, 181, 246], "Auto Fib Retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
-    fib_ext [140, 140, 140], "Auto Fib Extension", "Targets measured from the last three swing points: how far the next move may reach.";
+    fib_ext [41, 98, 255], "Auto Fib Extension", "Targets measured from the last three swing points: how far the next move may reach.";
     resistance [178, 40, 60], "Resistance", "Prices above, where rising price often stops.";
     pivot [240, 150, 20], "Pivot point", "The average of yesterday's high, low and close. Above it leans up, below it leans down.";
     support [20, 130, 170], "Support", "Prices below, where falling price often stops.";

@@ -299,7 +299,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
     let mut lines = 0;
     for id in ids.clone() {
         let Some(l) = last.get_line(id) else { continue };
-        let color = l.color.as_ref().map_or([140, 140, 140, 255], rgba);
+        let color = l.color.as_ref().map_or([41, 98, 255, 255], rgba);
         if l.y1 == l.y2 && l.x1 == 0.0 && l.x2 == 0.0 && l.extend == Extend::Both {
             hlines.insert(id, l.y1);
             if !out.levels.contains(&l.y1) && out.levels.len() < 12 {
@@ -349,7 +349,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
     let mut fills = Vec::new();
     for (k, f) in last.fills().iter().enumerate().take(8) {
         if let Some((a, b)) = f.id1.and_then(series).zip(f.id2.and_then(series)) {
-            let colors = each.iter().map(|x| x.fills.get(k).copied().flatten().or(Some([140, 140, 140, 30]))).collect();
+            let colors = each.iter().map(|x| x.fills.get(k).copied().flatten().or(Some([41, 98, 255, 30]))).collect();
             fills.push(Art::Fill { a, b, colors });
         }
     }

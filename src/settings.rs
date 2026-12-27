@@ -211,7 +211,7 @@ impl App {
     }
 
     fn appearance_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        preview(ui, pal);
+        preview(ui, theme::chart(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look));
         kit::group(ui, "Theme", |ui| {
             kit::row(ui, icon::MOON, "Mode", "", |ui| {
                 kit::seg(ui, &mut self.state.dark, &[(false, "Light"), (true, "Dark")]);

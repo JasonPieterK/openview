@@ -702,8 +702,11 @@ impl App {
                 });
                 return;
             }
-            let name = self.state.layout.panes[i].symbol.name.clone();
-            if ui.add(egui::Button::new(RichText::new(format!("{}  {name}", icon::MAGNIFYING_GLASS)).font(bold(14.0))).fill(pal.panel2)).on_hover_text("Change symbol").clicked() {
+            let symbol = self.state.layout.panes[i].symbol.clone();
+            let res = ui.add(egui::Button::new(RichText::new(format!("      {}", symbol.name)).font(bold(14.0))).fill(pal.panel2)).on_hover_text("Change symbol");
+            let path = self.path_of(&symbol).to_string();
+            self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
+            if res.clicked() {
                 self.picking = Some(Picking::Main);
                 self.query.clear();
             }
@@ -1134,6 +1137,8 @@ impl App {
                     for (i, a) in self.state.alerts.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
+                            let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
+                            self.marks.inline(ui, &a.symbol, path);
                             ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
                             if ui.small_button(icon::TRASH).on_hover_text("Delete this alert").clicked() {
                                 remove = Some(i);
@@ -1540,6 +1545,7 @@ impl App {
             kit::card(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
+                    self.marks.inline(ui, &symbol, "");
                     let now = last.map(|l| format!("{}, now {}", symbol.name, price(l))).unwrap_or_else(|| symbol.name.clone());
                     ui.label(RichText::new(now).size(12.0).color(ui.visuals().weak_text_color()));
                     ui.label(RichText::new("Tell me when price reaches").font(bold(14.0)));
@@ -1694,6 +1700,7 @@ impl App {
             return;
         }
         let mut open = true;
+        let light = self.styled.0;
         let state = &mut self.state;
         let name = &mut self.look_name;
         dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
@@ -1726,7 +1733,8 @@ impl App {
                 egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
                     for (id, label) in openview::look::SLOTS {
                         ui.label(label);
-                        let now = pal.slot(id);
+                        // Every slot but the accent belongs to the chart.
+                        let now = if id == "accent" { pal } else { theme::chart(light).with(&state.look) }.slot(id);
                         let mut c = [now.r(), now.g(), now.b()];
                         if ui.color_edit_button_srgb(&mut c).changed() {
                             state.look.insert(id.to_string(), c);
@@ -1761,6 +1769,10 @@ impl App {
         let mut open = true;
         let mut changed = false;
         dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            ui.horizontal(|ui| {
+                self.marks.inline(ui, &symbol, "");
+                ui.label(RichText::new(&symbol.name).font(bold(14.0)));
+            });
             kit::width(ui, 360.0);
             kit::card(ui, |ui| {
                 for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
@@ -1949,7 +1961,7 @@ impl App {
             let mut none_selected = None;
             let mut none_pending = Vec::new();
             let cx = Ctx {
-                pal,
+                pal: theme::chart(self.styled.0).with(&self.state.look),
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,
                 ticket_at: self.state.docks.ticket,
@@ -1996,6 +2008,8 @@ impl App {
             let painted = |ui: &egui::Ui| ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
             let start = painted(ui);
             let actions = chart::show(ui, rect, &mut pane, &mut self.views[i], cx);
+            let path = self.path_of(&pane.symbol).to_string();
+            self.marks.paint(&ui.painter_at(rect), rect.left_top() + vec2(20.0, 16.0), &pane.symbol, &path);
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
             self.ghosts.cell(i, print, shapes);
             let view = &mut self.views[i];

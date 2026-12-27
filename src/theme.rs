@@ -102,11 +102,50 @@ pub const LIGHT: Palette = Palette {
     series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x5F5F5F), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x525252)],
 };
 
+/// The chart keeps the blue-leaning set; only the frame around it is gray.
+const CHART_DARK: Palette = Palette {
+    bg: rgb(0x111418),
+    panel: rgb(0x171B21),
+    panel2: rgb(0x1F242C),
+    line: rgb(0x2A313B),
+    ink: rgb(0xE3E7EC),
+    mute: rgb(0x8C96A3),
+    accent: rgb(0x5B8DEF),
+    on: rgb(0x0B1220),
+    series: [rgb(0xD9A441), rgb(0x9B8CF0), rgb(0x45B5C4), rgb(0xD97FB0), rgb(0x8FB35A), rgb(0x5B8DEF)],
+    ..DARK
+};
+const CHART_LIGHT: Palette = Palette {
+    bg: rgb(0xD5DAE2),
+    panel: rgb(0xFFFFFF),
+    panel2: rgb(0xEDF1F7),
+    line: rgb(0xD5DAE2),
+    ink: rgb(0x17202E),
+    mute: rgb(0x5C6779),
+    accent: rgb(0x2457C5),
+    on: rgb(0xFFFFFF),
+    series: [rgb(0x9A5B00), rgb(0x6B3FC0), rgb(0x0B7285), rgb(0xA8326F), rgb(0x4A6B12), rgb(0x2457C5)],
+    ..LIGHT
+};
+
 pub const FAMILIES: [&str; 4] = ["Gray", "Black and yellow", "Green", "Violet"];
 
 /// The soft gradient of the theme in use: its two ends and the ink that reads on it.
 /// Only for popup icons, loading bars, the account card and the fill under an area chart.
 pub fn soft(light: f32) -> ([Color32; 2], Color32) {
+    soft_of(FAMILY.load(std::sync::atomic::Ordering::Relaxed), light)
+}
+
+/// The same gradient as drawn on the chart, where the first theme stays blue.
+pub fn chart_soft(light: f32) -> [Color32; 2] {
+    let k = FAMILY.load(std::sync::atomic::Ordering::Relaxed);
+    if k % 4 != 0 {
+        return soft_of(k, light).0;
+    }
+    [rgb(0x7393D6).lerp_to_gamma(rgb(0xB9CEF5), light), rgb(0x6FB5C9).lerp_to_gamma(rgb(0xB8E2EB), light)]
+}
+
+fn soft_of(k: u8, light: f32) -> ([Color32; 2], Color32) {
     // (dark from, dark to, light from, light to), one row per theme.
     const SOFT: [[u32; 4]; 4] = [
         [0x4A4A4A, 0x6E6E6E, 0xD6D6D6, 0xEDEDED],
@@ -114,9 +153,9 @@ pub fn soft(light: f32) -> ([Color32; 2], Color32) {
         [0x72BE9B, 0x6FB8B2, 0xBCE5D0, 0xB4E2DE],
         [0x9F92D6, 0xCF93B8, 0xD3CBF2, 0xF2CBE0],
     ];
-    let [a, b, c, d] = SOFT[usize::from(FAMILY.load(std::sync::atomic::Ordering::Relaxed)) % 4].map(rgb);
+    let [a, b, c, d] = SOFT[usize::from(k) % 4].map(rgb);
     // The grays are dark enough to need light ink in the dark theme; the colours need dark ink.
-    let dark_ink = if FAMILY.load(std::sync::atomic::Ordering::Relaxed) == 0 { rgb(0xF2F2F2) } else { rgb(0x111111) };
+    let dark_ink = if k % 4 == 0 { rgb(0xF2F2F2) } else { rgb(0x111111) };
     ([a.lerp_to_gamma(c, light), b.lerp_to_gamma(d, light)], dark_ink.lerp_to_gamma(rgb(0x171717), light))
 }
 
@@ -136,12 +175,32 @@ const INKS: [[[u32; 8]; 2]; 4] = [
      [0x6741D9, 0xBE185D, 0x6741D9, 0xA21CAF, 0x4338CA, 0x9D174D, 0x5B21B6, 0x7E22CE]],
 ];
 
+/// The first theme's bars and lines on the chart: dark, light.
+#[rustfmt::skip]
+const CHART_INKS: [[u32; 8]; 2] = [
+    [0x5B8DEF, 0xD8655C, 0x5B8DEF, 0x93C5FD, 0x38BDF8, 0x818CF8, 0x2DD4BF, 0xC7D2FE],
+    [0x2457C5, 0xC0362C, 0x2457C5, 0x0369A1, 0x4338CA, 0x0F766E, 0x1E3A8A, 0x3B82F6],
+];
+
 /// One of the four colour themes, dark or light. Bars and indicator lines follow
 /// it; money, buy and sell keep their own colours.
 pub fn family(k: u8, dark: bool) -> Palette {
-    let base = if dark { DARK } else { LIGHT };
+    themed(k, dark, false)
+}
+
+fn themed(k: u8, dark: bool, chart: bool) -> Palette {
+    let base = match (chart, dark) {
+        (false, true) => DARK,
+        (false, false) => LIGHT,
+        (true, true) => CHART_DARK,
+        (true, false) => CHART_LIGHT,
+    };
     let k = if k < 4 { k as usize } else { 0 };
-    let [up, down, s1, s2, s3, s4, s5, s6] = INKS[k][usize::from(!dark)].map(rgb);
+    let mut inks = INKS[k][usize::from(!dark)];
+    if chart && k == 0 {
+        inks = CHART_INKS[usize::from(!dark)];
+    }
+    let [up, down, s1, s2, s3, s4, s5, s6] = inks.map(rgb);
     let base = Palette { candle: [[up; 3], [down; 3]], series: [s1, s2, s3, s4, s5, s6], cross: [s1, s2], ..base };
     // (bg, panel, panel2, line, accent, on accent)
     let [bg, panel, panel2, line, accent, on] = match (k, dark) {
@@ -159,9 +218,18 @@ pub fn family(k: u8, dark: bool) -> Palette {
 
 /// `light` runs from 0 (dark) to 1 (light) while the theme cross-fades.
 pub fn blend(light: f32) -> Palette {
+    mixed(light, false)
+}
+
+/// The colours of the chart itself.
+pub fn chart(light: f32) -> Palette {
+    mixed(light, true)
+}
+
+fn mixed(light: f32, chart: bool) -> Palette {
     let m = |a: Color32, b: Color32| a.lerp_to_gamma(b, light);
     let k = FAMILY.load(std::sync::atomic::Ordering::Relaxed);
-    let (d, l) = (family(k, true), family(k, false));
+    let (d, l) = (themed(k, true, chart), themed(k, false, chart));
     let mut series = d.series;
     for (s, t) in series.iter_mut().zip(l.series) {
         *s = m(*s, t);
@@ -266,4 +334,15 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
         s.text_styles.insert(egui::TextStyle::Heading, bold(16.0));
         s.text_styles.insert(egui::TextStyle::Monospace, mono(12.5));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chart_is_blue_and_the_frame_gray() {
+        let gray = |c: eframe::egui::Color32| c.r() == c.g() && c.g() == c.b();
+        let (ui, chart) = (super::family(0, true), super::themed(0, true, true));
+        assert!(gray(ui.panel) && gray(ui.accent));
+        assert!(!gray(chart.panel) && chart.candle[0][0].b() > chart.candle[0][0].r());
+    }
 }

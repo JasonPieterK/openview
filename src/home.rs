@@ -108,6 +108,7 @@ impl App {
                             movers.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
                             let top = movers.first().map_or(1.0, |m| m.1.abs().max(0.01));
                             for (s, change) in movers.into_iter().take(6) {
+                                let path = self.path_of(s).to_string();
                                 let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                                 let color = if change >= 0.0 { pal.up } else { pal.down };
                                 let grow = motion::follow(ui.ctx(), res.id, change.abs() / top, 8.0) as f32;
@@ -115,7 +116,8 @@ impl App {
                                 let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(rect.width() * grow, rect.height() - 4.0));
                                 p.rect_filled(bar, 8.0, color.gamma_multiply(if res.hovered() { 0.28 } else { 0.15 }));
                                 let glyph = if change >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN };
-                                p.text(rect.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
+                                self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
+                                p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
                                 p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.5), color);
                                 if res.clicked() {
                                     open = Some(s.clone());
@@ -323,6 +325,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (glyph, side, color) = if p.buy { (icon::ARROW_UP, "BUY", theme::BUY) } else { (icon::ARROW_DOWN, "SELL", theme::SELL) };
                     pill(ui, glyph, side, color, true);
+                    self.marks.mt5(ui, &self.trade.specs, &p.symbol);
                     ui.label(RichText::new(format!("{} {}", p.volume, p.symbol)).font(bold(13.0)));
                     ui.label(RichText::new(price(p.open)).font(mono(11.5)).color(pal.mute));
                     let color = if total >= 0.0 { pal.up } else { pal.down };
@@ -352,6 +355,7 @@ impl App {
                 let color = if total >= 0.0 { pal.up } else { pal.down };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(if total >= 0.0 { icon::CHECK_CIRCLE } else { icon::X_CIRCLE }).size(16.0).color(color));
+                    self.marks.mt5(ui, &self.trade.specs, &d.symbol);
                     ui.label(RichText::new(format!("{} {}", d.volume, d.symbol)).font(bold(13.0)));
                     ui.label(RichText::new(price(d.price)).font(mono(11.5)).color(pal.mute));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| pill(ui, if total >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN }, &signed(total), color, false));

@@ -80,6 +80,17 @@ pub(super) struct Marks {
 }
 
 impl Marks {
+    /// The mark as a widget, for rows built from labels.
+    pub fn inline(&mut self, ui: &mut egui::Ui, s: &Symbol, path: &str) {
+        let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+        self.paint(ui.painter(), r.center(), s, path);
+    }
+
+    /// The mark for a MetaTrader symbol known only by name.
+    pub fn mt5(&mut self, ui: &mut egui::Ui, specs: &HashMap<String, openview::mt5::Spec>, name: &str) {
+        self.inline(ui, &Symbol::new(Source::Mt5, name), specs.get(name).map_or("", |x| x.path.as_str()));
+    }
+
     /// A round mark: the coin's own logo, the currency's sign, or the market's icon.
     pub fn paint(&mut self, painter: &egui::Painter, center: egui::Pos2, s: &Symbol, path: &str) {
         let k = kind(s, path);

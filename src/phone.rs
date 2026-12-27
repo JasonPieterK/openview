@@ -11,12 +11,18 @@ impl App {
     pub(super) fn phone_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let i = self.active;
         ui.horizontal(|ui| {
-            let name = self.state.layout.panes[i].symbol.name.clone();
+            let symbol = self.state.layout.panes[i].symbol.clone();
             if self.home {
                 ui.label(RichText::new(format!("{}  Home", icon::HOUSE)).font(bold(16.0)));
-            } else if ui.add(egui::Button::new(RichText::new(name).font(bold(15.0))).fill(pal.panel2).min_size(vec2(0.0, 40.0))).clicked() {
-                self.picking = Some(Picking::Main);
-                self.query.clear();
+            } else {
+                let text = RichText::new(format!("      {}", symbol.name)).font(bold(15.0));
+                let res = ui.add(egui::Button::new(text).fill(pal.panel2).min_size(vec2(0.0, 40.0)));
+                let path = self.path_of(&symbol).to_string();
+                self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
+                if res.clicked() {
+                    self.picking = Some(Picking::Main);
+                    self.query.clear();
+                }
             }
             let tf = self.state.layout.panes[i].tf;
             if !self.home {

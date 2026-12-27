@@ -338,7 +338,7 @@ fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette, id
         };
         painter.rect_filled(body, 1.5, pal.panel2);
         if fill > 0.0 {
-            let ([from, to], _) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+            let [from, to] = crate::theme::chart_soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
             let color = from.lerp_to_gamma(to, at / (STEPS - 1) as f32);
             // Each candle grows up from its foot.
             let grown = Rect::from_x_y_ranges(body.x_range(), body.bottom() - body.height() * fill..=body.bottom());
@@ -626,7 +626,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             None => skeleton(ui, &ui.painter_at(rect), rect, pal, load, cx.loading),
         }
-        painter.text(rect.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
+        painter.text(rect.left_top() + vec2(34.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
         if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
             actions.push(Action::Focus);
         }
@@ -1032,7 +1032,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let color = if pane.kind == ChartType::Area { pal.accent } else { pal.candle[usize::from(!above)][0] };
                 if pane.kind == ChartType::Area {
                     // The theme's gradient across the chart, fading out toward the floor.
-                    let ([from, to], _) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+                    let [from, to] = crate::theme::chart_soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
                     let at = |p: Pos2| from.lerp_to_gamma(to, ((p.x - main.left()) / main.width()).clamp(0.0, 1.0)).gamma_multiply(0.4);
                     let mut mesh = egui::Mesh::default();
                     for (p, c) in [(w[0], at(w[0])), (w[1], at(w[1])), (pos2(w[1].x, base_y), Color32::TRANSPARENT), (pos2(w[0].x, base_y), Color32::TRANSPARENT)] {
@@ -1536,7 +1536,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let b = bars[hovered_index];
     let color = pal.candle[usize::from(b.c < b.o)][0];
     let mut pos = rect.left_top() + vec2(10.0, 8.0);
-    let title = painter.text(pos, Align2::LEFT_TOP, format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
+    let title = painter.text(pos + vec2(24.0, 0.0), Align2::LEFT_TOP, format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
     let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
     let ohlc = format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c));
     if rect.width() > 560.0 {
