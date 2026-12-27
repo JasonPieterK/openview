@@ -558,6 +558,7 @@ fn demo_loop(rx: Receiver<Want>, out: Out) {
     let mut series: HashMap<Key, Vec<Bar>> = HashMap::new();
     let mut tick = 0u64;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    out.send(Event::Symbols(Source::Mt5, ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "USOIL"].map(String::from).to_vec()));
     loop {
         if !latest(&rx, &mut want, Duration::from_secs(1)) {
             return;

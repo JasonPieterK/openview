@@ -164,26 +164,30 @@ impl App {
             return;
         };
         let (color, glyph, kind) = if a.demo { (BLUE, icon::GRADUATION_CAP, "DEMO ACCOUNT") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
-        egui::Frame::new().fill(BLUE.gamma_multiply(0.14)).corner_radius(18).inner_margin(20).show(ui, |ui| {
+        let (pair, ink) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let hero = egui::Frame::new().inner_margin(20).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let narrow = ui.available_width() < 460.0;
             let server = format!("{} · {}", a.login, a.server);
             ui.horizontal(|ui| {
                 let (spot, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                icon_spot(ui.painter(), spot.center(), 18.0, icon::WALLET, BLUE);
-                ui.label(RichText::new("Balance").font(bold(13.0)).color(pal.mute));
-                pill(ui, glyph, kind, color, !a.demo);
+                icon_spot(ui.painter(), spot.center(), 18.0, icon::WALLET, ink);
+                ui.label(RichText::new("Balance").font(bold(13.0)).color(ink));
+                // On the gradient the account kind needs a solid ground.
+                pill(ui, glyph, kind, color, true);
                 if !narrow {
-                    pill(ui, icon::BANK, &server, pal.mute, false);
+                    pill(ui, icon::BANK, &server, ink, false);
                 }
             });
             // A long server name gets its own line on a phone.
             if narrow {
-                pill(ui, icon::BANK, &server, pal.mute, false);
+                pill(ui, icon::BANK, &server, ink, false);
             }
             let shown = motion::follow(ui.ctx(), egui::Id::unique("home-balance"), a.balance, 8.0);
-            ui.label(RichText::new(format!("{} {}", openview::core::money(shown), a.currency)).font(bold(44.0)));
+            ui.label(RichText::new(format!("{} {}", openview::core::money(shown), a.currency)).font(bold(44.0)).color(ink));
         });
+        ui.painter().set(behind, crate::kit::gradient(hero.response.rect, 18.0, pair));
         ui.add_space(10.0);
         let tone = |v: f64| if v.abs() < 0.005 { pal.mute } else if v > 0.0 { pal.up } else { pal.down };
         let tiles = [

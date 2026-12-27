@@ -160,14 +160,14 @@ impl App {
     fn data_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
         kit::group(ui, "Sources", |ui| {
             for (src, (ok, text)) in &self.status {
-                let name = if *src == src_id(Source::Binance) { "Binance" } else { "MetaTrader 5" };
+                let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MetaTrader 5" };
                 let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
                 kit::row(ui, glyph, name, text, |ui| {
                     ui.label(RichText::new(if *ok { icon::CHECK_CIRCLE } else { icon::WARNING_CIRCLE }).size(18.0).color(if *ok { pal.up } else { pal.down }));
                 });
             }
         });
-        ui.label(RichText::new("Binance gives crypto with no account. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once.").size(12.0));
+        ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once.").size(12.0));
         self.update_settings(ui);
     }
 
@@ -244,13 +244,13 @@ impl App {
         });
         kit::group(ui, "Size and shape", |ui| {
             kit::row(ui, icon::TEXT_AA, "Size", "", |ui| {
-                kit::seg(ui, &mut self.state.size, &[(2, "L"), (0, "M"), (1, "S")]);
+                kit::seg(ui, &mut self.state.size, &[(1, "S"), (0, "M"), (2, "L")]);
             });
             kit::row(ui, icon::ROWS, "Spacing", "", |ui| {
-                kit::seg(ui, &mut self.state.compact, &[(true, "Compact"), (false, "Roomy")]);
+                kit::seg(ui, &mut self.state.compact, &[(false, "Roomy"), (true, "Compact")]);
             });
             kit::row(ui, icon::SQUARE, "Corners", "", |ui| {
-                kit::seg(ui, &mut self.state.corners, &[(2, "Square"), (1, "Soft"), (0, "Round")]);
+                kit::seg(ui, &mut self.state.corners, &[(0, "Round"), (1, "Soft"), (2, "Square")]);
             });
         });
         kit::group(ui, "Motion", |ui| {
@@ -497,7 +497,8 @@ impl App {
             ui.add_space(8.0);
             match &step {
                 Step::Loading(_, at) => {
-                    ui.add(egui::ProgressBar::new(*at).show_percentage());
+                    kit::progress(ui, *at);
+                    ui.label(RichText::new(format!("{:.0}%", at * 100.0)).size(12.0));
                 }
                 Step::Failed(_, e) => {
                     ui.label(format!("{}  {e}", icon::WARNING));

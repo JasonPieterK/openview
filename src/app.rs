@@ -375,7 +375,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
-            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(screen.y - 130.0).show(ui, body);
+            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(screen.y - 130.0).min_scrolled_height(screen.y - 130.0).show(ui, body);
             if !closing {
                 let size = ui.min_size();
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
@@ -1623,34 +1623,41 @@ impl App {
         dialog(ctx, "Structure and zones", "smc", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let tall = ui.ctx().content_rect().height() - 160.0;
             egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                egui::Grid::new("smc-items").num_columns(5).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for (name, explain, item) in smc.items() {
-                        ui.checkbox(&mut item.on, name).on_hover_text(explain);
-                        help(ui, explain);
-                        ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
-                        ui.checkbox(&mut item.label, format!("{}  Label", icon::TAG)).on_hover_text("Show its name on the chart");
-                        ui.horizontal(|ui| line_controls(ui, &mut item.width, &mut item.dash));
-                        ui.end_row();
-                    }
-                });
-                ui.separator();
-                let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
-                    ui.horizontal(|ui| {
-                        ui.add_sized([190.0, 22.0], egui::Label::new(name));
-                        ui.add(w).on_hover_text("Drag, or double-click to type");
-                        help(ui, explain);
+                kit::width(ui, 520.0);
+                // One card each: the switch on top, its look underneath.
+                for (name, explain, item) in smc.items() {
+                    kit::card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(name).font(bold(14.0))).on_hover_text(explain);
+                            help(ui, explain);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut item.on));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
+                            ui.checkbox(&mut item.label, format!("{}  Label", icon::TAG)).on_hover_text("Show its name on the chart");
+                            line_controls(ui, &mut item.width, &mut item.dash);
+                        });
                     });
-                };
-                const SWING: &str = "Candles on each side that make a swing point. Bigger shows fewer, stronger points.";
-                row(ui, "BOS / CHoCH swing size", SWING, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
-                row(ui, "Order block swing size", SWING, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
-                row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
-                row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=50));
-                row(ui, "HH / LL swing size", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
-                row(ui, "Zone range swing size", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
-                row(ui, "Fibonacci reversal (ATRs)", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
-                row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
-                ui.label("Fibonacci levels").on_hover_text("Used by both automatic sets and the drawing tools");
+                }
+                kit::group(ui, "Sizes", |ui| {
+                    let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
+                        kit::row(ui, icon::RULER, name, "", |ui| {
+                            help(ui, explain);
+                            ui.add(w).on_hover_text("Drag, or double-click to type");
+                        });
+                    };
+                    const SWING: &str = "Candles on each side that make a swing point. Bigger shows fewer, stronger points.";
+                    row(ui, "BOS / CHoCH swing", SWING, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
+                    row(ui, "Order block swing", SWING, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
+                    row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
+                    row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=50));
+                    row(ui, "HH / LL swing", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
+                    row(ui, "Zone range swing", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
+                    row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
+                    row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
+                });
+                kit::heading(ui, "Fibonacci levels");
+                egui::ScrollArea::horizontal().id_salt("fib").show(ui, |ui| {
                 egui::Grid::new("fib-levels").num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
                     for head in ["Level", "Colour", "Retracement", "Extension", "Line"] {
                         ui.label(head);
@@ -1664,6 +1671,7 @@ impl App {
                         ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
                         ui.end_row();
                     }
+                });
                 });
                 if ui.button(format!("{}  Reset colours and sizes", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                     let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
@@ -1772,7 +1780,7 @@ impl App {
             kit::group(ui, "Pivots", |ui| {
                 kit::toggle(ui, icon::TABLE, "Table on the chart", "Yesterday and every level", &mut self.state.pivot_table);
                 kit::row(ui, icon::CLOCK, "Crypto day starts", "MetaTrader uses UTC+2 or 3", |ui| {
-                    kit::seg(ui, &mut self.state.pivot_day, &[(0, "UTC"), (3, "+3"), (2, "+2")]);
+                    kit::seg(ui, &mut self.state.pivot_day, &[(0, "UTC"), (2, "+2"), (3, "+3")]);
                 });
             });
         });

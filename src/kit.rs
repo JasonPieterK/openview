@@ -45,6 +45,40 @@ fn radius(ui: &Ui) -> CornerRadius {
     ui.visuals().window_corner_radius
 }
 
+fn soft(ui: &Ui) -> ([Color32; 2], Color32) {
+    crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 })
+}
+
+/// A rounded box shading from its left colour to its right one.
+pub fn gradient(rect: Rect, radius: f32, [from, to]: [Color32; 2]) -> egui::Shape {
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    let mut mesh = egui::Mesh::default();
+    let at = |p: egui::Pos2| from.lerp_to_gamma(to, ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    mesh.colored_vertex(rect.center(), at(rect.center()));
+    // Four quarter circles, clockwise from the top left.
+    let corners = [(pos2(rect.left() + r, rect.top() + r), 2.0), (pos2(rect.right() - r, rect.top() + r), 3.0), (pos2(rect.right() - r, rect.bottom() - r), 0.0), (pos2(rect.left() + r, rect.bottom() - r), 1.0)];
+    for (c, quarter) in corners {
+        for k in 0..=6 {
+            let a = (quarter + k as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
+            let p = c + r * vec2(a.cos(), a.sin());
+            mesh.colored_vertex(p, at(p));
+        }
+    }
+    let n = mesh.vertices.len() as u32 - 1;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// A progress bar in the theme's gradient.
+pub fn progress(ui: &mut Ui, at: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+    ui.painter().rect_filled(r, 5.0, ui.visuals().widgets.inactive.bg_fill);
+    let done = Rect::from_min_size(r.min, vec2(r.width() * at.clamp(0.0, 1.0), r.height()));
+    ui.painter().add(gradient(done, 5.0, soft(ui).0));
+}
+
 /// A rounded square holding an icon, tinted with `color`.
 pub fn tile(ui: &mut Ui, glyph: &str, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
@@ -64,7 +98,12 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
                     *back = true;
                 }
             }
-            None => tile(ui, glyph, accent(ui)),
+            None => {
+                let (pair, ink) = soft(ui);
+                let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                ui.painter().add(gradient(r, f32::from(radius(ui).nw.min(11)), pair));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, ui_font(19.0), ink);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             close = ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::X).size(18.0))).on_hover_text("Close").clicked();
@@ -118,7 +157,9 @@ pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl Fn
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let out = control(ui);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.vertical(|ui| {
+                // A block of known height sits in the middle of the row.
+                let block = vec2(ui.available_width(), if sub.is_empty() { 18.0 } else { 34.0 });
+                ui.allocate_ui_with_layout(block, Layout::top_down(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new(title).font(bold(14.0)));
                     if !sub.is_empty() {
@@ -175,10 +216,13 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)])
     let mut changed = false;
     let track = egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(radius(ui)).inner_margin(3);
     track.show(ui, |ui| {
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        // `horizontal` follows the parent's direction, so it only takes the room it needs.
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding = vec2(10.0, 4.0);
-            for &(value, name) in choices {
+            let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
+            for k in 0..choices.len() {
+                let (value, name) = choices[if backwards { choices.len() - 1 - k } else { k }];
                 if ui.selectable_label(*now == value, name).clicked() && *now != value {
                     *now = value;
                     changed = true;

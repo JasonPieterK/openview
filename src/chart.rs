@@ -338,7 +338,8 @@ fn skeleton(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, pal: Palette, id
         };
         painter.rect_filled(body, 1.5, pal.panel2);
         if fill > 0.0 {
-            let color = if close < open { pal.up } else { pal.down };
+            let ([from, to], _) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+            let color = from.lerp_to_gamma(to, at / (STEPS - 1) as f32);
             // Each candle grows up from its foot.
             let grown = Rect::from_x_y_ranges(body.x_range(), body.bottom() - body.height() * fill..=body.bottom());
             painter.rect_filled(grown, 1.5, color.gamma_multiply(fill));
@@ -1029,7 +1030,20 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             for w in pts.windows(2) {
                 let above = pane.kind == ChartType::Area || w[1].y <= base_y;
                 let color = if pane.kind == ChartType::Area { pal.accent } else { pal.candle[usize::from(!above)][0] };
-                clip.add(Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, base_y), pos2(w[0].x, base_y)], color.gamma_multiply(0.14), Stroke::NONE));
+                if pane.kind == ChartType::Area {
+                    // The theme's gradient across the chart, fading out toward the floor.
+                    let ([from, to], _) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+                    let at = |p: Pos2| from.lerp_to_gamma(to, ((p.x - main.left()) / main.width()).clamp(0.0, 1.0)).gamma_multiply(0.4);
+                    let mut mesh = egui::Mesh::default();
+                    for (p, c) in [(w[0], at(w[0])), (w[1], at(w[1])), (pos2(w[1].x, base_y), Color32::TRANSPARENT), (pos2(w[0].x, base_y), Color32::TRANSPARENT)] {
+                        mesh.colored_vertex(p, c);
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    clip.add(Shape::mesh(mesh));
+                } else {
+                    clip.add(Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, base_y), pos2(w[0].x, base_y)], color.gamma_multiply(0.14), Stroke::NONE));
+                }
                 clip.line_segment([w[0], w[1]], Stroke::new(1.6, color));
             }
             if pane.kind == ChartType::Baseline {

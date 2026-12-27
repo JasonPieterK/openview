@@ -315,6 +315,7 @@ Not published yet. An APK builds from this source and has not been tried on a re
 | Source | Markets | Needs |
 |---|---|---|
 | Binance | Crypto, including gold-backed PAXG | Nothing. Public data, no key |
+| Bybit | Crypto, when Binance does not answer | Nothing. Public data, no key |
 | MetaTrader 5 | Gold, forex, indices and stocks, as your broker lists them | MetaTrader 5 open and logged in. Nothing to install in it |
 
 ## <img src="assets/icons/question.svg" width="22" height="22" alt=""> Questions
@@ -351,6 +352,13 @@ cargo build --release
 
 On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (Windows GNU target, mingw-w64, NSIS). The APK needs the Android SDK and NDK and `cargo apk build --release --lib`. `OPENVIEW_DEMO=1` starts the app with sample data and no network.
 
+## <img src="assets/icons/rocket-launch.svg" width="22" height="22" alt=""> Releases and updates
+
+Installed copies look once a day for a newer release and offer it (switch this off under Settings, Data). Nothing installs unless the release list carries the maintainer's signature and the file matches its checksum.
+
+1. Once: `bash scripts/release.sh keys`, then commit `src/update_key.pub` and build.
+2. Each release: raise `version` in `Cargo.toml`, build, then `bash scripts/release.sh publish OpenView-Setup.exe OpenView.apk "What is new"`.
+
 ## <img src="assets/icons/target.svg" width="22" height="22" alt=""> Accuracy
 
 All 181 are checked on real GOOG daily and EURUSD hourly data ([full table](docs/accuracy.md)): 155 against public libraries (mostly TA-Lib and smartmoneyconcepts) and 26 against published formulas.
@@ -379,4 +387,4 @@ Pine Script runs on [Pinecone](https://github.com/ferranbt/pinecone) (`pine-lang
 
 [egui](https://github.com/emilk/egui) draws the interface. Icons are [Phosphor](https://phosphoricons.com/) (MIT). IBM Plex (OFL) is the typeface. [opentick](https://github.com/RitOnchain/opentick) was an inspiration. Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Not affiliated with TradingView, MetaQuotes or Binance. Not financial advice.
+Not affiliated with TradingView, MetaQuotes, Binance or Bybit. Not financial advice.

@@ -104,6 +104,20 @@ pub const LIGHT: Palette = Palette {
 
 pub const FAMILIES: [&str; 4] = ["Blue", "Black and yellow", "Green", "Violet"];
 
+/// The soft gradient of the theme in use: its two ends and the ink that reads on it.
+/// Only for popup icons, loading bars, the account card and the fill under an area chart.
+pub fn soft(light: f32) -> ([Color32; 2], Color32) {
+    // (dark from, dark to, light from, light to), one row per theme.
+    const SOFT: [[u32; 4]; 4] = [
+        [0x7393D6, 0x6FB5C9, 0xB9CEF5, 0xB8E2EB],
+        [0xD9BC6A, 0xDB9A72, 0xF1DFA6, 0xF3C9AC],
+        [0x72BE9B, 0x6FB8B2, 0xBCE5D0, 0xB4E2DE],
+        [0x9F92D6, 0xCF93B8, 0xD3CBF2, 0xF2CBE0],
+    ];
+    let [a, b, c, d] = SOFT[usize::from(FAMILY.load(std::sync::atomic::Ordering::Relaxed)) % 4].map(rgb);
+    ([a.lerp_to_gamma(c, light), b.lerp_to_gamma(d, light)], rgb(0x0B1220).lerp_to_gamma(rgb(0x17202E), light))
+}
+
 /// The theme in use, read by `blend`.
 pub static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
