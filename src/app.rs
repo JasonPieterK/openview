@@ -1721,9 +1721,10 @@ impl App {
         let last = self.quotes.get(&symbol).map(|q| q.0).or_else(|| self.bars.get(&self.key(self.active)).and_then(|b| b.last()).map(|b| b.c));
         let mut open = true;
         let mut done = false;
+        let bad = theme::blend(self.styled.0).with(&self.state.look).down;
         dialog(ctx, "New alert", "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 360.0);
-            let value = self.alert_price.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+            let value = openview::core::parse_price(&self.alert_price).filter(|v| *v > 0.0);
             kit::card(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
@@ -1734,6 +1735,9 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut self.alert_price).font(mono(28.0)).align(egui::Align2::CENTER_CENTER).desired_width(220.0));
                     if let (Some(v), Some(l)) = (value, last) {
                         ui.label(RichText::new(format!("{}{} from now", if v >= l { "+" } else { "-" }, price((v - l).abs()))).size(12.0));
+                    }
+                    if value.is_none() && !self.alert_price.trim().is_empty() {
+                        ui.label(RichText::new(openview::core::PRICE_HELP).size(12.0).color(bad));
                     }
                     ui.add_space(6.0);
                 });
@@ -1995,6 +1999,7 @@ impl App {
         let auto = self.views[self.active].levels;
         let mut open = true;
         let mut changed = false;
+        let bad = theme::blend(self.styled.0).with(&self.state.look).down;
         dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             ui.horizontal(|ui| {
                 self.marks.inline(ui, &symbol, "");
@@ -2010,6 +2015,9 @@ impl App {
                     });
                 }
             });
+            if self.level_text.iter().any(|t| !t.trim().is_empty() && openview::core::parse_price(t).is_none()) {
+                ui.label(RichText::new(openview::core::PRICE_HELP).size(12.0).color(bad));
+            }
             ui.add_space(8.0);
             if kit::secondary(ui, true, &format!("{}  All automatic", icon::MAGIC_WAND)) {
                 self.level_text = Default::default();
@@ -2024,7 +2032,7 @@ impl App {
             });
         });
         if changed {
-            let set = self.level_text.clone().map(|t| t.trim().replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0));
+            let set = self.level_text.clone().map(|t| openview::core::parse_price(&t).filter(|v| *v > 0.0).unwrap_or(0.0));
             if set == [0.0; 6] {
                 self.state.levels.remove(&drawing_key(&symbol));
             } else {

@@ -5,6 +5,7 @@
 - Fixed: changes made by an agent are saved at once, also when the window is minimised.
 - Settings is a wide window with the pages at the left; a phone keeps the full-screen list.
 - Money is written 10,312.90. Type amounts the same way: 50.5 is correct, 1.000 is refused.
+- Price boxes refuse a decimal comma: 1,07 shows a message and is no longer read as 107. 65,467.29 is correct.
 - Deleting all drawings shows an Undo button.
 - Prices, candles and the balance show the real value at once; only the colour flash moves.
 - Fixed: a crash in very narrow charts, and a second one with the automatic Fibonacci.

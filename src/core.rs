@@ -120,20 +120,48 @@ pub fn parse_money(text: &str) -> Option<f64> {
         Some(_) => return None,
         None => (t, ""),
     };
-    let mut groups = whole.split(',');
-    let first = groups.next()?;
-    let rest: Vec<&str> = groups.collect();
-    // "0,500" is a decimal comma, not five hundred.
-    let grouped = digits(first) && (rest.is_empty() || (first.len() <= 3 && !first.starts_with('0') && rest.iter().all(|g| g.len() == 3 && digits(g))));
-    if !grouped {
+    if !grouped(whole) {
         return None;
     }
     format!("{}.{cents}", whole.replace(',', "")).parse().ok().filter(|v: &f64| v.is_finite())
 }
 
+/// Digits, with commas only between groups of three. "0,500" is a decimal comma, not five hundred.
+fn grouped(whole: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut groups = whole.split(',');
+    let first = groups.next().unwrap_or("");
+    let rest: Vec<&str> = groups.collect();
+    digits(first) && (rest.is_empty() || (first.len() <= 3 && !first.starts_with('0') && rest.iter().all(|g| g.len() == 3 && digits(g))))
+}
+
+/// A typed price: "1.07", "65,467.29". None for a decimal comma, so "1,07" is never read as 107.
+pub fn parse_price(text: &str) -> Option<f64> {
+    let t = text.trim();
+    let (whole, part) = t.split_once('.').unwrap_or((t, ""));
+    let whole_ok = grouped(whole) || (whole.is_empty() && !part.is_empty());
+    if !whole_ok || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    t.replace(',', "").parse().ok().filter(|v: &f64| v.is_finite())
+}
+
+/// What to say when `parse_price` refuses.
+pub const PRICE_HELP: &str = "Not a usable price. Use a dot for decimals, like 1.07 or 65,467.29.";
+
 #[cfg(test)]
 mod money_tests {
     use super::*;
+
+    #[test]
+    fn a_price_never_takes_a_decimal_comma() {
+        for (text, v) in [("1.07", 1.07), ("65,467.29", 65_467.29), ("65467.29", 65_467.29), (" 1.08345 ", 1.08345), (".5", 0.5), ("1,234,567", 1_234_567.0), ("0", 0.0)] {
+            assert_eq!(parse_price(text), Some(v), "{text}");
+        }
+        for bad in ["1,07", "1,08345", "0,500", "152,72", "65.467,29", "65,46.7", "1.07,5", "", ".", ",", "-5", "1e5", "abc", "inf", "NaN"] {
+            assert_eq!(parse_price(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn money_reads_and_writes_with_commas_and_dots() {
