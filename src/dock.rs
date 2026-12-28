@@ -67,6 +67,7 @@ impl App {
     pub(super) fn grip(&mut self, ui: &mut egui::Ui, pal: Palette, part: Part) {
         let dots = egui::Label::new(RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(pal.mute.gamma_multiply(0.7))).selectable(false).sense(Sense::drag());
         let res = ui.add(dots).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
+        let res = named(res, &format!("Move {}", part.name()));
         if res.drag_started() {
             self.dragging = Some(part);
         }

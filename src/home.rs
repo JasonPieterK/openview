@@ -17,7 +17,7 @@ pub(super) fn icon_spot(p: &egui::Painter, center: egui::Pos2, radius: f32, glyp
 
 /// A real badge: a filled or tinted capsule with an icon.
 pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, solid: bool) -> egui::Response {
-    let (fill, ink) = if solid { (color, Color32::WHITE) } else { (color.gamma_multiply(0.16), color) };
+    let (fill, ink) = if solid { (color, if color.intensity() > 0.5 { Color32::BLACK } else { Color32::WHITE }) } else { (color.gamma_multiply(0.16), color) };
     egui::Frame::new()
         .fill(fill)
         .corner_radius(99)
@@ -26,7 +26,7 @@ pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, s
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.add(egui::Label::new(RichText::new(glyph).size(13.0).color(ink)).selectable(false));
-                ui.add(egui::Label::new(RichText::new(text).font(bold(11.0)).color(ink)).selectable(false));
+                ui.add(egui::Label::new(RichText::new(text).font(bold(12.0)).color(ink)).selectable(false));
             });
         })
         .response
@@ -53,7 +53,7 @@ fn arrived(ctx: &egui::Context, k: usize) -> f32 {
     let (since, seen) = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or((now, frame));
     let since = if frame > seen + 1 { now } else { since };
     ctx.data_mut(|d| d.insert_temp(id, (since, frame)));
-    motion::entered(ctx, ((now - since) as f32 - 0.06 * k as f32).max(0.0), 0.35)
+    motion::entered(ctx, ((now - since) as f32 - 0.03 * k as f32).max(0.0), motion::TIME)
 }
 
 fn block(ui: &mut egui::Ui, k: usize, body: impl FnOnce(&mut egui::Ui)) {
@@ -61,10 +61,17 @@ fn block(ui: &mut egui::Ui, k: usize, body: impl FnOnce(&mut egui::Ui)) {
     // Each block rises into place as it fades in.
     ui.add_space(14.0 * (1.0 - t));
     ui.scope(|ui| {
-        ui.set_opacity(t);
+        // Visible from the first frame.
+        ui.set_opacity(0.4 + 0.6 * t);
         body(ui);
     });
     ui.add_space((12.0 - 14.0 * (1.0 - t)).max(0.0));
+}
+
+/// `size`, made smaller when the text would be wider than `room`: an amount is never cut.
+pub(super) fn fit(p: &egui::Painter, text: &str, font: egui::FontId, room: f32) -> egui::FontId {
+    let wide = p.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
+    egui::FontId::new(font.size * (room / wide.max(1.0)).min(1.0), font.family)
 }
 
 fn signed(v: f64) -> String {
@@ -117,8 +124,10 @@ impl App {
                                 p.rect_filled(bar, 8.0, color.gamma_multiply(if res.hovered() { 0.28 } else { 0.15 }));
                                 let glyph = if change >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN };
                                 self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
-                                p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
+                                let named = p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
+                                p.text(pos2(named.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.mute);
                                 p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.5), color);
+                                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}, {change:+.2}%", s.name, src_name(s.src))));
                                 if res.clicked() {
                                     open = Some(s.clone());
                                 }
@@ -184,8 +193,9 @@ impl App {
             if narrow {
                 pill(ui, icon::BANK, &server, ink, false);
             }
-            let shown = motion::follow(ui.ctx(), egui::Id::unique("home-balance"), a.balance, 8.0);
-            ui.label(RichText::new(format!("{} {}", openview::core::money(shown), a.currency)).font(bold(44.0)).color(ink));
+            let text = format!("{} {}", openview::core::money(a.balance), a.currency);
+            let font = fit(ui.painter(), &text, bold(44.0), ui.available_width());
+            ui.label(RichText::new(text).font(font).color(ink));
         });
         ui.painter().set(behind, crate::kit::gradient(hero.response.rect, 18.0, pair));
         ui.add_space(10.0);
@@ -206,8 +216,8 @@ impl App {
                     let p = c[k].painter();
                     p.rect(rect, 14.0, color.gamma_multiply(0.10 + 0.06 * lift), Stroke::NONE, egui::StrokeKind::Inside);
                     icon_spot(p, rect.right_top() + vec2(-24.0, 24.0), 14.0 + 2.0 * lift, glyph, *color);
-                    p.text(rect.left_top() + vec2(14.0, 16.0), Align2::LEFT_CENTER, *name, bold(11.5), pal.mute);
-                    p.text(rect.left_top() + vec2(14.0, 50.0), Align2::LEFT_CENTER, value, mono(20.0), *ink);
+                    p.text(rect.left_top() + vec2(14.0, 16.0), Align2::LEFT_CENTER, *name, bold(12.0), pal.mute);
+                    p.text(rect.left_top() + vec2(14.0, 50.0), Align2::LEFT_CENTER, value, fit(p, value, mono(20.0), rect.width() - 24.0), *ink);
                 }
             });
             ui.add_space(6.0);
@@ -234,6 +244,7 @@ impl App {
                     p.rect_filled(rect, 14.0, color.gamma_multiply(0.14 + 0.12 * lift));
                     p.text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, *glyph, theme::ui_font(22.0 + 4.0 * lift), *color);
                     p.text(rect.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, *name, bold(12.0), pal.ink);
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
                     if res.clicked() {
                         pressed = Some(row * per + k);
                     }
@@ -281,20 +292,28 @@ impl App {
                 let p = ui.painter();
                 p.rect(rect, 12.0, color.gamma_multiply(0.07 + 0.07 * lift), Stroke::NONE, egui::StrokeKind::Inside);
                 self.marks.paint(p, rect.left_top() + vec2(20.0, 20.0), s, &path);
-                p.text(rect.left_top() + vec2(38.0, 20.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
+                let mut name = egui::text::LayoutJob::simple_singleline(s.name.clone(), bold(13.5), pal.ink);
+                name.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 46.0);
+                let name = p.layout_job(name);
+                p.galley(rect.left_top() + vec2(38.0, 6.0), name, pal.ink);
+                // The same name can come from both, so every card says where its price is from.
+                p.text(rect.left_top() + vec2(38.0, 30.0), Align2::LEFT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.mute);
+                let mut said = format!("{}, {}", s.name, src_name(s.src));
                 if let Some((last, change)) = quote {
                     let arrow = if change >= 0.0 { icon::ARROW_UP_RIGHT } else { icon::ARROW_DOWN_RIGHT };
-                    p.text(rect.left_top() + vec2(12.0, 46.0), Align2::LEFT_CENTER, price(last), mono(14.0), pal.ink);
-                    p.text(rect.right_top() + vec2(-12.0, 46.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.0), color);
-                    p.text(rect.right_top() + vec2(-68.0, 46.0), Align2::RIGHT_CENTER, arrow, theme::ui_font(13.0), color);
+                    p.text(rect.left_top() + vec2(12.0, 50.0), Align2::LEFT_CENTER, price(last), mono(14.0), pal.ink);
+                    let at = p.text(rect.right_top() + vec2(-12.0, 50.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.0), color);
+                    p.text(pos2(at.left() - 6.0, at.center().y), Align2::RIGHT_CENTER, arrow, theme::ui_font(13.0), color);
+                    said = format!("{said}, price {}, {change:+.2}% today", price(last));
                 } else {
-                    p.text(rect.left_top() + vec2(12.0, 46.0), Align2::LEFT_CENTER, "no data yet", theme::ui_font(12.0), pal.mute);
+                    p.text(rect.left_top() + vec2(12.0, 50.0), Align2::LEFT_CENTER, "no data yet", theme::ui_font(12.0), pal.mute);
+                    said += ", no data yet";
                 }
                 if let Some(bars) = self.bars.get(&(s.clone(), SPARK_TF)).filter(|b| b.len() > 1) {
                     let last = &bars[bars.len().saturating_sub(48)..];
                     let (lo, hi) = last.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(b.c), a.1.max(b.c)));
                     let span = (hi - lo).max(1e-12);
-                    let area = Rect::from_min_max(rect.left_top() + vec2(12.0, 62.0), rect.right_bottom() - vec2(12.0, 10.0));
+                    let area = Rect::from_min_max(rect.left_top() + vec2(12.0, 66.0), rect.right_bottom() - vec2(12.0, 10.0));
                     let line: Vec<egui::Pos2> = last
                         .iter()
                         .enumerate()
@@ -303,7 +322,8 @@ impl App {
                     let color = if last[last.len() - 1].c >= last[0].c { pal.up } else { pal.down };
                     p.add(egui::Shape::line(line, Stroke::new(1.6, color)));
                 }
-                if res.clicked() {
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+                if res.on_hover_text(&said).clicked() {
                     open = Some(s.clone());
                 }
             }
@@ -323,13 +343,17 @@ impl App {
             for p in self.trade.positions.iter().take(8) {
                 let total = p.profit + p.swap;
                 ui.horizontal(|ui| {
-                    let (glyph, side, color) = if p.buy { (icon::ARROW_UP, "BUY", theme::BUY) } else { (icon::ARROW_DOWN, "SELL", theme::SELL) };
-                    pill(ui, glyph, side, color, true);
-                    self.marks.mt5(ui, &self.trade.specs, &p.symbol);
-                    ui.label(RichText::new(format!("{} {}", p.volume, p.symbol)).font(bold(13.0)));
-                    ui.label(RichText::new(price(p.open)).font(mono(11.5)).color(pal.mute));
-                    let color = if total >= 0.0 { pal.up } else { pal.down };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(signed(total)).font(mono(13.0)).color(color)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let color = if total >= 0.0 { pal.up } else { pal.down };
+                        ui.add(egui::Label::new(RichText::new(signed(total)).font(mono(13.0)).color(color)).extend());
+                        ui.add(egui::Label::new(RichText::new(price(p.open)).font(mono(12.0)).color(pal.mute)).extend());
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let (glyph, side, color) = if p.buy { (icon::ARROW_UP, "BUY", theme::side_text(true, ui.visuals().dark_mode)) } else { (icon::ARROW_DOWN, "SELL", theme::side_text(false, ui.visuals().dark_mode)) };
+                            pill(ui, glyph, side, color, false);
+                            self.marks.mt5(ui, &self.trade.specs, &p.symbol);
+                            ui.add(egui::Label::new(RichText::new(format!("{} {}", super::trade::lots(p.volume), p.symbol)).font(bold(13.0))).truncate());
+                        });
+                    });
                 });
             }
         });
@@ -354,11 +378,15 @@ impl App {
                 let total = d.profit + d.commission + d.swap;
                 let color = if total >= 0.0 { pal.up } else { pal.down };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(if total >= 0.0 { icon::CHECK_CIRCLE } else { icon::X_CIRCLE }).size(16.0).color(color));
-                    self.marks.mt5(ui, &self.trade.specs, &d.symbol);
-                    ui.label(RichText::new(format!("{} {}", d.volume, d.symbol)).font(bold(13.0)));
-                    ui.label(RichText::new(price(d.price)).font(mono(11.5)).color(pal.mute));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| pill(ui, if total >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN }, &signed(total), color, false));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, if total >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN }, &signed(total), color, false);
+                        ui.add(egui::Label::new(RichText::new(price(d.price)).font(mono(12.0)).color(pal.mute)).extend());
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(RichText::new(if total >= 0.0 { icon::CHECK_CIRCLE } else { icon::X_CIRCLE }).size(16.0).color(color));
+                            self.marks.mt5(ui, &self.trade.specs, &d.symbol);
+                            ui.add(egui::Label::new(RichText::new(format!("{} {}", super::trade::lots(d.volume), d.symbol)).font(bold(13.0))).truncate());
+                        });
+                    });
                 });
             }
         });

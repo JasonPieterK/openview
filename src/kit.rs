@@ -1,7 +1,7 @@
 //! The parts every popup is built from: header, grouped cards, rows, switches, pickers
 //! and buttons. Colours, corners and density come from the style that `theme::apply` set.
 
-use crate::theme::{bold, ui_font};
+use crate::theme::{bold, need_glyphs, ui_font};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui};
 use egui_phosphor::regular as icon;
 
@@ -45,6 +45,24 @@ pub fn accent(ui: &Ui) -> Color32 {
 
 fn radius(ui: &Ui) -> CornerRadius {
     ui.visuals().window_corner_radius
+}
+
+/// Text of a row: never selectable, so a press on it reaches the row.
+fn words(ui: &mut Ui, text: RichText) {
+    ui.add(egui::Label::new(text).selectable(false).wrap());
+}
+
+/// The keyboard's focus, on the parts painted by hand.
+pub fn ring(ui: &Ui, res: &egui::Response, rect: Rect, radius: impl Into<CornerRadius>) {
+    if res.has_focus() {
+        ui.painter().rect_stroke(rect, radius, Stroke::new(1.5, accent(ui)), egui::StrokeKind::Outside);
+    }
+}
+
+/// Give a button that shows only an icon its name for screen readers.
+pub fn name(res: egui::Response, label: &str) -> egui::Response {
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, res.enabled(), label));
+    res
 }
 
 fn soft(ui: &Ui) -> ([Color32; 2], Color32) {
@@ -92,11 +110,14 @@ pub fn tile(ui: &mut Ui, glyph: &str, color: Color32) {
 /// Icon, title, subtitle and the close button. True when closing was asked for.
 pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mut bool>) -> bool {
     let mut close = false;
+    // The title, and the copy sign in egui's colour picker.
+    need_glyphs(ui.ctx(), title);
+    need_glyphs(ui.ctx(), "\u{1F4CB}");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         match back {
             Some(back) => {
-                if ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))).on_hover_text("Back").clicked() {
+                if name(ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))), "Back").on_hover_text("Back").clicked() {
                     *back = true;
                 }
             }
@@ -108,11 +129,11 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::X).size(18.0))).on_hover_text("Close").clicked();
+            close = name(ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::X).size(18.0))), "Close").on_hover_text("Close").clicked();
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(title).font(bold(20.0))).truncate());
-                ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).truncate());
+                ui.add(egui::Label::new(RichText::new(title).font(bold(20.0))).selectable(false).truncate());
+                ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).selectable(false).truncate());
             });
         });
     });
@@ -123,7 +144,7 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
 /// The small heading over a card.
 pub fn heading(ui: &mut Ui, title: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(title.to_uppercase()).font(bold(11.0)).color(ui.visuals().weak_text_color()));
+    words(ui, RichText::new(title).font(bold(12.0)).color(ui.visuals().weak_text_color()));
 }
 
 /// A rounded card as wide as its popup.
@@ -150,6 +171,8 @@ fn row_height(ui: &Ui) -> f32 {
 
 /// An icon, a name with a line of help, and a control at the right.
 pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    need_glyphs(ui.ctx(), title);
+    need_glyphs(ui.ctx(), sub);
     let width = ui.available_width();
     let height = row_height(ui);
     ui.allocate_ui_with_layout(vec2(width, height), Layout::left_to_right(Align::Center), |ui| {
@@ -163,9 +186,9 @@ pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl Fn
                 let block = vec2(ui.available_width(), if sub.is_empty() { 18.0 } else { 34.0 });
                 ui.allocate_ui_with_layout(block, Layout::top_down(Align::LEFT), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new(title).font(bold(14.0)));
+                    words(ui, RichText::new(title).font(bold(14.0)));
                     if !sub.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).wrap());
+                        words(ui, RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color()));
                     }
                 });
             });
@@ -177,8 +200,10 @@ pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl Fn
 }
 
 /// The on/off switch: the knob slides and the track fills.
-pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    let (rect, mut res) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
+    // The place to touch is larger than the switch on a phone.
+    let (hit, mut res) = ui.allocate_exact_size(if phone(ui.ctx()) { vec2(44.0, 44.0) } else { vec2(40.0, 24.0) }, Sense::click());
+    let rect = Rect::from_center_size(hit.center(), vec2(40.0, 24.0));
     if res.clicked() {
         *on = !*on;
         res.mark_changed();
@@ -189,13 +214,14 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
     ui.painter().rect_filled(rect, 12.0, track);
     let knob = pos2(egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t), rect.center().y);
     ui.painter().circle_filled(knob, 9.0, Color32::WHITE.gamma_multiply((0.65 + 0.35 * t) * faded));
-    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, ""));
+    ring(ui, &res, rect, 12);
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, name));
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A row that switches something on or off; true when it changed.
 pub fn toggle(ui: &mut Ui, glyph: &str, title: &str, sub: &str, on: &mut bool) -> bool {
-    row(ui, glyph, title, sub, |ui| switch(ui, on).changed())
+    row(ui, glyph, title, sub, |ui| switch(ui, on, title).changed())
 }
 
 /// A row that goes somewhere; true when pressed.
@@ -207,8 +233,9 @@ pub fn link(ui: &mut Ui, glyph: &str, title: &str, sub: &str) -> bool {
     let lift = ui.ctx().animate_bool(res.id.with("hover"), res.hovered());
     ui.painter().rect_filled(area.expand2(vec2(6.0, 0.0)), radius(ui), ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.5 * lift));
     row(ui, glyph, title, sub, |ui| {
-        ui.label(RichText::new(icon::CARET_RIGHT).color(ui.visuals().weak_text_color()));
+        words(ui, RichText::new(icon::CARET_RIGHT).color(ui.visuals().weak_text_color()));
     });
+    ring(ui, &res, area.expand2(vec2(6.0, 0.0)), radius(ui));
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     res.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -250,8 +277,9 @@ pub fn secondary(ui: &mut Ui, enabled: bool, label: &str) -> bool {
 
 fn wide(ui: &mut Ui, enabled: bool, button: egui::Button) -> bool {
     let size = vec2(ui.available_width(), row_height(ui) - 6.0);
-    let button = button.corner_radius(radius(ui)).stroke(Stroke::NONE).min_size(size);
-    ui.add_enabled(enabled, button).clicked()
+    let button = button.corner_radius(radius(ui)).min_size(size);
+    // Centred: egui sets a button's label by the layout around it.
+    ui.vertical_centered_justified(|ui| ui.add_enabled(enabled, button)).inner.clicked()
 }
 
 /// Content width of a popup: `want` on a desktop, the whole sheet on a phone.

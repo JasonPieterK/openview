@@ -36,7 +36,8 @@ pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("blur-layer"))).add(shape);
 }
 
-/// Average blocks of pixels, then two box passes.
+/// Average blocks of pixels, then two box passes. This runs in the frame that opens
+/// the first popup, so it reads every other pixel and blurs one direction at a time.
 fn soften(image: &ColorImage) -> ColorImage {
     let [w, h] = image.resolution();
     let (sw, sh): (usize, usize) = ((w / SHRINK).max(1), (h / SHRINK).max(1));
@@ -50,8 +51,8 @@ fn soften(image: &ColorImage) -> ColorImage {
     for y in 0..sh {
         for x in 0..sw {
             let (mut sum, mut n) = ([0; 3], 0);
-            for j in y * SHRINK..((y + 1) * SHRINK).min(h) {
-                for i in x * SHRINK..((x + 1) * SHRINK).min(w) {
+            for j in (y * SHRINK..((y + 1) * SHRINK).min(h)).step_by(2) {
+                for i in (x * SHRINK..((x + 1) * SHRINK).min(w)).step_by(2) {
                     add(&mut sum, image.pixels()[j * w + i]);
                     n += 1;
                 }
@@ -59,18 +60,21 @@ fn soften(image: &ColorImage) -> ColorImage {
             small[y * sw + x] = average(sum, n.max(1));
         }
     }
+    let mut from = small.clone();
     for _ in 0..2 {
-        let from = small.clone();
-        for y in 0..sh {
-            for x in 0..sw {
-                let (mut sum, mut n) = ([0u32; 3], 0u32);
-                for j in y.saturating_sub(2)..(y + 3).min(sh) {
-                    for i in x.saturating_sub(2)..(x + 3).min(sw) {
-                        add(&mut sum, from[j * sw + i]);
+        for across in [true, false] {
+            std::mem::swap(&mut from, &mut small);
+            for y in 0..sh {
+                for x in 0..sw {
+                    let (at, len, step) = if across { (x, sw, 1) } else { (y, sh, sw) };
+                    let first = y * sw + x - at * step;
+                    let (mut sum, mut n) = ([0u32; 3], 0u32);
+                    for k in at.saturating_sub(2)..(at + 3).min(len) {
+                        add(&mut sum, from[first + k * step]);
                         n += 1;
                     }
+                    small[y * sw + x] = average(sum, n);
                 }
-                small[y * sw + x] = average(sum, n);
             }
         }
     }

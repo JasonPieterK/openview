@@ -50,6 +50,7 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, utc: bool, now: i64) {
             coin(ui, &e.currency);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
+                crate::theme::need_glyphs(ui.ctx(), &e.name);
                 ui.add(egui::Label::new(RichText::new(&e.name).font(bold(13.0))).wrap());
                 let mut line = when(e, utc);
                 let left = e.at() - now;
@@ -58,19 +59,19 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, utc: bool, now: i64) {
                 }
                 let weight = ["Small", "Medium", "Big"][usize::from(e.weight()) - 1];
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(weight).font(bold(11.0)).color(if e.weight() == 3 { Color32::from_rgb(245, 158, 11) } else { pal.mute })).on_hover_text("How much it usually moves the market");
-                    ui.label(RichText::new(line).size(11.0).color(pal.mute));
+                    ui.label(RichText::new(weight).font(bold(12.0)).color(if e.weight() == 3 { Color32::from_rgb(245, 158, 11) } else { pal.mute })).on_hover_text("How much it usually moves the market");
+                    ui.label(RichText::new(line).size(12.0).color(pal.mute));
                 });
             });
         });
         ui.columns(3, |c| {
             for (ui, (name, value)) in c.iter_mut().zip([("Previous", e.previous), ("Forecast", e.forecast), ("Actual", e.actual)]) {
-                ui.label(RichText::new(name).size(10.5).color(pal.mute));
+                ui.label(RichText::new(name).size(12.0).color(pal.mute));
                 ui.label(RichText::new(e.figure(value)).font(mono(14.0)));
             }
         });
         if let Some((words, moves)) = news::reading(e) {
-            ui.label(RichText::new(words).size(11.0).color(pal.mute));
+            ui.label(RichText::new(words).size(12.0).color(pal.mute));
             ui.horizontal_wrapped(|ui| {
                 for (market, way) in moves {
                     let (arrow, color) = if way > 0 { (icon::ARROW_UP, pal.up) } else { (icon::ARROW_DOWN, pal.down) };
@@ -85,15 +86,15 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, utc: bool, now: i64) {
 fn how_to_read(ui: &mut egui::Ui, pal: Palette) {
     use news::Kind;
     ui.collapsing(format!("{}  How to read the news", icon::BOOK_OPEN), |ui| {
-        ui.label(RichText::new("Compare Actual with Forecast. When Actual is higher, this usually follows. When it is lower, the arrows turn around.").size(11.5));
+        ui.label(RichText::new("Compare Actual with Forecast. When Actual is higher, this usually follows. When it is lower, the arrows turn around.").size(12.0));
         egui::Grid::new("how-news").striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.label("");
             for m in news::MARKETS {
-                ui.label(RichText::new(m).font(bold(11.0)));
+                ui.label(RichText::new(m).font(bold(12.0)));
             }
             ui.end_row();
             for (name, kind) in [("Inflation", Kind::Inflation), ("Jobs added", Kind::Jobs), ("Jobless (bad)", Kind::Jobless), ("Rate", Kind::Rate), ("GDP, sales", Kind::Growth), ("Oil stocks", Kind::OilStocks)] {
-                ui.add(egui::Label::new(RichText::new(name).size(11.0)).extend());
+                ui.add(egui::Label::new(RichText::new(name).size(12.0)).extend());
                 for way in kind.above() {
                     let (mark, color) = match way {
                         1 => (icon::ARROW_UP, pal.up),
@@ -105,7 +106,7 @@ fn how_to_read(ui: &mut egui::Ui, pal: Palette) {
                 ui.end_row();
             }
         });
-        ui.label(RichText::new("A dash means no clear pattern. It is a guide, not a certain call.").size(11.0).color(pal.mute));
+        ui.label(RichText::new("A dash means no clear pattern. It is a guide, not a certain call.").size(12.0).color(pal.mute));
     });
 }
 
@@ -173,7 +174,7 @@ impl App {
             for e in shown.iter().take(80) {
                 card(ui, pal, e, utc, now);
             }
-            ui.label(RichText::new("Arrows show what usually happens, not what will. Not financial advice. Data: biquote.io").size(10.5).color(pal.mute));
+            ui.label(RichText::new("Arrows show what usually happens, not what will. Not financial advice. Data: biquote.io").size(12.0).color(pal.mute));
         });
     }
 

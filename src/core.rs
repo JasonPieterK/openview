@@ -94,35 +94,41 @@ pub fn synthetic(n: usize, tf: i64, end: i64, base: f64, seed: u64) -> Vec<Bar> 
         .collect()
 }
 
-/// Money as it is written here: dots group thousands, a comma marks decimals.
+/// Money as it is written here: commas group thousands, a dot marks decimals.
 pub fn money(v: f64) -> String {
     let text = format!("{:.2}", v.abs());
     let (whole, cents) = text.split_once('.').unwrap_or((&text, "00"));
     let mut out = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i).is_multiple_of(3) {
-            out.push('.');
+            out.push(',');
         }
         out.push(c);
     }
     let sign = if v < 0.0 && text != "0.00" { "-" } else { "" };
-    format!("{sign}{out},{cents}")
+    format!("{sign}{out}.{cents}")
 }
 
-/// A typed amount of money, never negative. None for anything unclear, such as "50.5":
-/// a dot only ever separates groups of three digits.
+/// A typed amount of money, never negative: "10,312.90", "1000", "50.5". None for anything
+/// unclear: a comma only ever separates groups of three digits, and a dot takes one or two
+/// decimals. So "1.000", the old way to type a thousand, is refused and never read as 1.
 pub fn parse_money(text: &str) -> Option<f64> {
     let t = text.trim();
-    let (whole, cents) = t.split_once(',').unwrap_or((t, ""));
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let mut groups = whole.split('.');
+    let (whole, cents) = match t.split_once('.') {
+        Some((w, c)) if c.len() <= 2 && digits(c) => (w, c),
+        Some(_) => return None,
+        None => (t, ""),
+    };
+    let mut groups = whole.split(',');
     let first = groups.next()?;
     let rest: Vec<&str> = groups.collect();
-    let grouped = digits(first) && (rest.is_empty() || (first.len() <= 3 && rest.iter().all(|g| g.len() == 3 && digits(g))));
-    if !grouped || (!cents.is_empty() && (!digits(cents) || cents.len() > 2)) {
+    // "0,500" is a decimal comma, not five hundred.
+    let grouped = digits(first) && (rest.is_empty() || (first.len() <= 3 && !first.starts_with('0') && rest.iter().all(|g| g.len() == 3 && digits(g))));
+    if !grouped {
         return None;
     }
-    format!("{}.{cents}", whole.replace('.', "")).parse().ok().filter(|v: &f64| v.is_finite())
+    format!("{}.{cents}", whole.replace(',', "")).parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 #[cfg(test)]
@@ -130,15 +136,14 @@ mod money_tests {
     use super::*;
 
     #[test]
-    fn money_reads_and_writes_with_dots_and_commas() {
-        assert_eq!(money(4_722_900.0), "4.722.900,00");
-        assert_eq!(money(-1234.5), "-1.234,50");
-        assert_eq!(money(-0.001), "0,00");
-        assert_eq!(parse_money("4.722.900,00"), Some(4_722_900.0));
-        assert_eq!(parse_money("1.000"), Some(1000.0));
-        assert_eq!(parse_money("50,5"), Some(50.5));
-        assert_eq!(parse_money("1000"), Some(1000.0));
-        for bad in ["50.5", "1.00", "1,000.50", "-5", "abc", "", "1..000"] {
+    fn money_reads_and_writes_with_commas_and_dots() {
+        assert_eq!(money(4_722_900.0), "4,722,900.00");
+        assert_eq!(money(-1234.5), "-1,234.50");
+        assert_eq!(money(-0.001), "0.00");
+        for (text, v) in [("4,722,900.00", 4_722_900.0), ("10,312.90", 10_312.9), ("1000", 1000.0), ("50.5", 50.5), ("50.50", 50.5), ("1,000", 1000.0)] {
+            assert_eq!(parse_money(text), Some(v), "{text}");
+        }
+        for bad in ["1.000", "0.125", "50,5", "1.000,50", "1,00", "0,500", "1.000.000", "1..5", "50.", ".5", "-5", "abc", ""] {
             assert_eq!(parse_money(bad), None, "{bad}");
         }
     }

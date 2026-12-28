@@ -54,15 +54,17 @@ impl App {
         let mut page = self.settings_page;
         let mut open = true;
         dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            kit::width(ui, 600.0);
             let screen = ui.ctx().content_rect().size();
-            let tall = (screen.y - 170.0).clamp(220.0, 620.0);
+            // Landscape: with its frame the box is at most 980 by 580 and stays 24 clear of the window.
+            kit::width(ui, (screen.x - 80.0).min(948.0));
+            // The frame and header add 90 to the body.
+            let tall = (screen.y - 48.0).min(580.0) - 90.0;
             if kit::phone(ui.ctx()) {
                 if page == HOME {
                     self.settings_list(ui, &mut page);
                     return;
                 }
-                if ui.button(format!("{}  All settings", icon::CARET_LEFT)).clicked() {
+                if ui.add(egui::Button::new(format!("{}  All settings", icon::CARET_LEFT)).min_size(vec2(0.0, 44.0))).clicked() {
                     page = HOME;
                     return;
                 }
@@ -74,14 +76,17 @@ impl App {
             let shown = if page == HOME { 0 } else { shown };
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                 ui.allocate_ui_with_layout(vec2(150.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
-                    ui.spacing_mut().button_padding = vec2(10.0, 9.0);
+                    ui.spacing_mut().button_padding = vec2(10.0, 4.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
+                    // All nine stay in view in a short window.
+                    let high = ((tall - 32.0) / 9.0).min(36.0);
                     let slot = ui.painter().add(egui::Shape::Noop);
                     let color = ui.visuals().selection.bg_fill;
                     let mut chosen = None;
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
                     for (k, (glyph, name)) in PAGES.iter().enumerate() {
-                        let res = ui.add(egui::Button::selectable(shown == k, format!("{glyph}   {name}")).right_text(""));
+                        let res = ui.add(egui::Button::selectable(shown == k, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
+                        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, shown == k, *name));
                         if shown == k {
                             chosen = Some(res.rect);
                         }
@@ -92,8 +97,11 @@ impl App {
                     motion::pill(ui, "settings-page", slot, chosen, color);
                 });
                 ui.add_space(10.0);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), tall), Layout::top_down(Align::LEFT), |ui| {
-                    ui.label(RichText::new(PAGES[shown].1).font(bold(18.0)));
+                let wide = ui.available_width();
+                ui.allocate_ui_with_layout(vec2(wide, tall), Layout::top_down(Align::LEFT), |ui| {
+                    // One size for every page; only this column scrolls.
+                    ui.set_min_size(vec2(wide, tall));
+                    ui.add(egui::Label::new(RichText::new(PAGES[shown].1).font(bold(18.0))).selectable(false));
                     egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui, pal, shown));
                 });
             });
@@ -129,160 +137,198 @@ impl App {
             2 => self.layout_page(ui),
             3 => self.trading_page(ui, pal),
             DATA => self.data_page(ui, pal),
-            5 => {
+            5 => two(ui, |ui, side| {
                 kit::card(ui, |ui| {
-                    egui::Grid::new("keys").num_columns(2).striped(true).spacing([20.0, 8.0]).show(ui, |ui| {
-                        for (key, what) in KEYS {
-                            ui.label(RichText::new(key).font(mono(12.0)));
-                            ui.add(egui::Label::new(what).wrap());
+                    egui::Grid::new(("keys", side)).num_columns(2).striped(true).spacing([16.0, 8.0]).show(ui, |ui| {
+                        let half = KEYS.len().div_ceil(2);
+                        for (key, what) in KEYS.iter().skip(side * half).take(half) {
+                            ui.label(RichText::new(*key).font(mono(12.0)));
+                            ui.add(egui::Label::new(*what).wrap());
                             ui.end_row();
                         }
                     });
                 });
-            }
-            ACCOUNT => {
-                kit::card(ui, |ui| self.account_body(ui));
-            }
-            SECURITY => {
-                kit::group(ui, "Password", |ui| self.password_body(ui));
-                kit::group(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
-                kit::group(ui, "Local agent", |ui| {
-                    kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control);
-                    ui.add_enabled_ui(self.state.agent_control && !cfg!(target_os = "android"), |ui| {
-                        kit::toggle(ui, icon::LIGHTNING, "Agent may trade", "In MetaTrader", &mut self.trade.prefs.agent_trade);
+            }),
+            ACCOUNT => self.account_body(ui),
+            SECURITY => two(ui, |ui, side| {
+                if side == 0 {
+                    kit::group(ui, "Password", |ui| self.password_body(ui));
+                    kit::group(ui, "Local agent", |ui| {
+                        kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control);
+                        ui.add_enabled_ui(self.state.agent_control && !cfg!(target_os = "android"), |ui| {
+                            kit::toggle(ui, icon::LIGHTNING, "Agent may trade", "In MetaTrader", &mut self.trade.prefs.agent_trade);
+                        });
                     });
+                } else {
+                    kit::group(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
+                }
+            }),
+            _ => {
+                // About 75 letters to a line. The licence lines are longer, so they scroll sideways.
+                let wide = ui.available_width().min(500.0);
+                egui::ScrollArea::horizontal().id_salt("legal").max_width(wide).show(ui, |ui| {
+                    ui.set_max_width(wide);
+                    self.legal_page(ui);
                 });
             }
-            _ => self.legal_page(ui),
         }
     }
 
     fn data_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        kit::group(ui, "Sources", |ui| {
-            for (src, (ok, text)) in &self.status {
-                let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MetaTrader 5" };
-                let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
-                kit::row(ui, glyph, name, text, |ui| {
-                    ui.label(RichText::new(if *ok { icon::CHECK_CIRCLE } else { icon::WARNING_CIRCLE }).size(18.0).color(if *ok { pal.up } else { pal.down }));
-                });
+        two(ui, |ui, side| {
+            if side == 1 {
+                self.update_settings(ui);
+                return;
             }
+            kit::group(ui, "Sources", |ui| {
+                for (src, (ok, text)) in &self.status {
+                    let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MetaTrader 5" };
+                    let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
+                    kit::row(ui, glyph, name, text, |ui| {
+                        ui.label(RichText::new(if *ok { icon::CHECK_CIRCLE } else { icon::WARNING_CIRCLE }).size(18.0).color(if *ok { pal.up } else { pal.down }));
+                    });
+                }
+            });
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width().min(460.0));
+                ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. News comes from biquote.io and is fetched only while News is open.").size(12.0));
+            });
         });
-        ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. News comes from biquote.io and is fetched only while News is open.").size(12.0));
-        self.update_settings(ui);
     }
 
     fn chart_page(&mut self, ui: &mut egui::Ui) {
-        kit::group(ui, "Time", |ui| {
-            kit::row(ui, icon::GLOBE, "Time zone", "", |ui| {
-                kit::seg(ui, &mut self.state.utc, &[(true, "UTC"), (false, "This device")]);
-            });
-            kit::row(ui, icon::CLOCK, "Opens on", "Timeframe at start", |ui| {
-                let name = self.state.opening_tf.map_or("Last used", |k| TIMEFRAMES[k.min(12)].0);
-                egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.state.opening_tf, None, "Last used");
-                    for (k, t) in TIMEFRAMES.iter().enumerate() {
-                        ui.selectable_value(&mut self.state.opening_tf, Some(k), t.0);
+        two(ui, |ui, side| {
+            if side == 0 {
+                kit::group(ui, "Time", |ui| {
+                    kit::row(ui, icon::GLOBE, "Time zone", "", |ui| {
+                        kit::seg(ui, &mut self.state.utc, &[(true, "UTC"), (false, "This device")]);
+                    });
+                    kit::row(ui, icon::CLOCK, "Opens on", "Timeframe at start", |ui| {
+                        let name = self.state.opening_tf.map_or("Last used", |k| TIMEFRAMES[k.min(12)].0);
+                        egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.state.opening_tf, None, "Last used");
+                            for (k, t) in TIMEFRAMES.iter().enumerate() {
+                                ui.selectable_value(&mut self.state.opening_tf, Some(k), t.0);
+                            }
+                        });
+                    });
+                });
+                kit::group(ui, "On the chart", |ui| {
+                    if kit::link(ui, icon::STACK, "Structure and zones", "Levels, order blocks, Fibonacci") {
+                        self.smc_open = true;
+                        self.settings = None;
+                    }
+                    if kit::link(ui, icon::SIGNPOST, "Buy and sell signals", "Marks from closed candles") {
+                        self.signals_open = true;
+                        self.settings = None;
                     }
                 });
+                return;
+            }
+            kit::group(ui, "Scale", |ui| {
+                let p = &mut self.state.layout.panes[self.active];
+                kit::toggle(ui, icon::CHART_LINE_UP, "Logarithmic", "Equal steps for equal percent", &mut p.log);
+                kit::toggle(ui, icon::PERCENT, "Percent", "Change from the first candle shown", &mut p.percent);
+                kit::toggle(ui, icon::GRID_FOUR, "Grid lines", "", &mut self.state.grid);
             });
-        });
-        kit::group(ui, "Scale", |ui| {
-            let p = &mut self.state.layout.panes[self.active];
-            kit::toggle(ui, icon::CHART_LINE_UP, "Logarithmic", "Equal steps for equal percent", &mut p.log);
-            kit::toggle(ui, icon::PERCENT, "Percent", "Change from the first candle shown", &mut p.percent);
-            kit::toggle(ui, icon::GRID_FOUR, "Grid lines", "", &mut self.state.grid);
-        });
-        kit::group(ui, "Feedback", |ui| {
-            kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "Orders, stops, targets and alerts", &mut self.state.sound);
-            if cfg!(target_os = "android") {
-                kit::toggle(ui, icon::VIBRATE, "Vibrate", "On taps and alerts", &mut self.state.vibrate);
-            }
-        });
-        kit::group(ui, "On the chart", |ui| {
-            if kit::link(ui, icon::STACK, "Structure and zones", "Levels, order blocks, Fibonacci") {
-                self.smc_open = true;
-                self.settings = None;
-            }
-            if kit::link(ui, icon::SIGNPOST, "Buy and sell signals", "Marks from closed candles") {
-                self.signals_open = true;
-                self.settings = None;
-            }
+            kit::group(ui, "Feedback", |ui| {
+                kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "Orders, stops, targets and alerts", &mut self.state.sound);
+                if cfg!(target_os = "android") {
+                    kit::toggle(ui, icon::VIBRATE, "Vibrate", "On taps and alerts", &mut self.state.vibrate);
+                }
+            });
         });
     }
 
     fn appearance_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        preview(ui, theme::chart(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look));
-        kit::group(ui, "Theme", |ui| {
-            kit::row(ui, icon::MOON, "Mode", "", |ui| {
-                kit::seg(ui, &mut self.state.dark, &[(false, "Light"), (true, "Dark")]);
-            });
-            kit::row(ui, icon::PALETTE, "Colours", theme::FAMILIES[usize::from(self.state.theme) % 4], |ui| {
-                // Right to left, so the last is painted first.
-                for (k, name) in theme::FAMILIES.iter().enumerate().rev() {
-                    let color = theme::family(k as u8, self.state.dark).accent;
-                    let on = usize::from(self.state.theme) == k;
-                    if dot(ui, color, on, name) {
-                        self.state.theme = k as u8;
-                        self.state.look.remove("accent");
+        // A low window needs the room for the settings themselves.
+        if kit::phone(ui.ctx()) || ui.ctx().content_rect().height() >= 640.0 {
+            preview(ui, theme::chart(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look));
+        }
+        two(ui, |ui, side| {
+            if side == 0 {
+                kit::group(ui, "Theme", |ui| {
+                    kit::row(ui, icon::MOON, "Mode", "", |ui| {
+                        kit::seg(ui, &mut self.state.dark, &[(false, "Light"), (true, "Dark")]);
+                    });
+                    kit::row(ui, icon::PALETTE, "Colours", theme::FAMILIES[usize::from(self.state.theme) % 4], |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        // Right to left, so the last is painted first.
+                        for (k, name) in theme::FAMILIES.iter().enumerate().rev() {
+                            let color = theme::family(k as u8, self.state.dark).accent;
+                            let on = usize::from(self.state.theme) == k;
+                            if dot(ui, color, on, name) {
+                                self.state.theme = k as u8;
+                                self.state.look.remove("accent");
+                            }
+                        }
+                    });
+                    kit::row(ui, icon::EYEDROPPER, "Your own accent", "Any colour", |ui| {
+                        let now = pal.accent;
+                        let mut c = [now.r(), now.g(), now.b()];
+                        let picker = ui.color_edit_button_srgb(&mut c);
+                        if picker.changed() {
+                            self.state.look.insert("accent".into(), c);
+                        }
+                        kit::name(picker, "Your own accent colour");
+                        if self.state.look.contains_key("accent") && kit::name(ui.button(icon::ARROW_COUNTER_CLOCKWISE), "Back to the theme colour").on_hover_text("Back to the theme colour").clicked() {
+                            self.state.look.remove("accent");
+                        }
+                    });
+                    if kit::link(ui, icon::SLIDERS_HORIZONTAL, "Every colour", "Candles, lines, background") {
+                        self.colours_open = true;
+                        self.settings = None;
                     }
-                }
-            });
-            kit::row(ui, icon::EYEDROPPER, "Your own accent", "Any colour", |ui| {
-                let now = pal.accent;
-                let mut c = [now.r(), now.g(), now.b()];
-                if ui.color_edit_button_srgb(&mut c).changed() {
-                    self.state.look.insert("accent".into(), c);
-                }
-                if self.state.look.contains_key("accent") && ui.button(icon::ARROW_COUNTER_CLOCKWISE).on_hover_text("Back to the theme colour").clicked() {
-                    self.state.look.remove("accent");
-                }
-            });
-            if kit::link(ui, icon::SLIDERS_HORIZONTAL, "Every colour", "Candles, lines, background") {
-                self.colours_open = true;
-                self.settings = None;
+                });
+                return;
             }
-        });
-        kit::group(ui, "Size and shape", |ui| {
-            kit::row(ui, icon::TEXT_AA, "Size", "", |ui| {
-                kit::seg(ui, &mut self.state.size, &[(1, "S"), (0, "M"), (2, "L")]);
+            kit::group(ui, "Size and shape", |ui| {
+                kit::row(ui, icon::TEXT_AA, "Size", "", |ui| {
+                    kit::seg(ui, &mut self.state.size, &[(1, "S"), (0, "M"), (2, "L")]);
+                });
+                kit::row(ui, icon::ROWS, "Spacing", "", |ui| {
+                    kit::seg(ui, &mut self.state.compact, &[(false, "Roomy"), (true, "Compact")]);
+                });
+                kit::row(ui, icon::SQUARE, "Corners", "", |ui| {
+                    kit::seg(ui, &mut self.state.corners, &[(0, "Round"), (1, "Soft"), (2, "Square")]);
+                });
             });
-            kit::row(ui, icon::ROWS, "Spacing", "", |ui| {
-                kit::seg(ui, &mut self.state.compact, &[(false, "Roomy"), (true, "Compact")]);
+            kit::group(ui, "Motion", |ui| {
+                kit::toggle(ui, icon::SPARKLE, "Animations", "Popups slide and fade", &mut self.state.motion);
+                kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
             });
-            kit::row(ui, icon::SQUARE, "Corners", "", |ui| {
-                kit::seg(ui, &mut self.state.corners, &[(0, "Round"), (1, "Soft"), (2, "Square")]);
-            });
-        });
-        kit::group(ui, "Motion", |ui| {
-            kit::toggle(ui, icon::SPARKLE, "Animations", "Popups slide and fade", &mut self.state.motion);
-            kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
         });
     }
 
     fn layout_page(&mut self, ui: &mut egui::Ui) {
-        kit::group(ui, "Show", |ui| {
-            kit::toggle(ui, icon::SIDEBAR_SIMPLE, "Watchlist", "", &mut self.state.show_watch);
-            kit::toggle(ui, icon::PERCENT, "Change in the watchlist", "The day's move under each price", &mut self.state.watch_change);
-            let mut tags = !self.state.hide_tags;
-            kit::toggle(ui, icon::TAG, "Indicator names", "On the chart", &mut tags);
-            self.state.hide_tags = !tags;
-            let mut ticket = !self.state.hide_ticket;
-            kit::toggle(ui, icon::ARROWS_DOWN_UP, "Buy and sell buttons", "On the chart", &mut ticket);
-            self.state.hide_ticket = !ticket;
-            if !cfg!(target_os = "android") {
-                kit::toggle(ui, icon::BRIEFCASE, "Positions and history", "", &mut self.trade.prefs.panel);
+        two(ui, |ui, side| {
+            if side == 0 {
+                kit::group(ui, "Show", |ui| {
+                    kit::toggle(ui, icon::SIDEBAR_SIMPLE, "Watchlist", "", &mut self.state.show_watch);
+                    kit::toggle(ui, icon::PERCENT, "Change in the watchlist", "The day's move under each price", &mut self.state.watch_change);
+                    let mut tags = !self.state.hide_tags;
+                    kit::toggle(ui, icon::TAG, "Indicator names", "On the chart", &mut tags);
+                    self.state.hide_tags = !tags;
+                    let mut ticket = !self.state.hide_ticket;
+                    kit::toggle(ui, icon::ARROWS_DOWN_UP, "Buy and sell buttons", "On the chart", &mut ticket);
+                    self.state.hide_ticket = !ticket;
+                    if !cfg!(target_os = "android") {
+                        kit::toggle(ui, icon::BRIEFCASE, "Positions and history", "", &mut self.trade.prefs.panel);
+                    }
+                });
+                return;
             }
-        });
-        kit::group(ui, "Start", |ui| {
-            kit::row(ui, icon::HOUSE, "Opens on", "", |ui| {
-                kit::seg(ui, &mut self.state.start_home, &[(true, "Home"), (false, "Chart")]);
+            kit::group(ui, "Start", |ui| {
+                kit::row(ui, icon::HOUSE, "Opens on", "", |ui| {
+                    kit::seg(ui, &mut self.state.start_home, &[(true, "Home"), (false, "Chart")]);
+                });
             });
-        });
-        kit::group(ui, "Arrange", |ui| {
-            ui.label("Drag the dots on a part to move it. It snaps to a side or an edge.");
-            if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
-                self.state.docks = Default::default();
-            }
+            kit::group(ui, "Arrange", |ui| {
+                ui.label("Drag the dots on a part to move it. It snaps to a side or an edge.");
+                if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
+                    self.state.docks = Default::default();
+                }
+            });
         });
     }
 
@@ -291,29 +337,62 @@ impl App {
             ui.label("Trading is on the Windows app only.");
             return;
         }
-        kit::group(ui, "Orders", |ui| {
-            kit::row(ui, icon::SCALES, "Default volume", "Lots", |ui| {
-                ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
-            });
-            let mut one = self.trade.one_click();
-            ui.add_enabled_ui(self.trade.account.is_some(), |ui| {
-                if kit::toggle(ui, icon::LIGHTNING, "One-click trading", "No confirmation box", &mut one) {
-                    self.trade.want_one_click(one);
-                    self.settings = None;
+        two(ui, |ui, side| {
+            if side == 0 {
+                kit::group(ui, "Orders", |ui| {
+                    kit::row(ui, icon::SCALES, "Default volume", "Lots", |ui| {
+                        ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
+                    });
+                    let mut one = self.trade.one_click();
+                    ui.add_enabled_ui(self.trade.account.is_some(), |ui| {
+                        if kit::toggle(ui, icon::LIGHTNING, "One-click trading", "No confirmation box", &mut one) {
+                            self.trade.want_one_click(one);
+                            self.settings = None;
+                        }
+                    });
+                });
+                return;
+            }
+            kit::group(ui, "Local agent", |ui| {
+                ui.add_enabled_ui(self.state.agent_control, |ui| {
+                    kit::toggle(ui, icon::ROBOT, "Agent may trade", "Through MetaTrader 5", &mut self.trade.prefs.agent_trade);
+                });
+                if !self.state.agent_control {
+                    ui.label(RichText::new("Switch agent control on under Security first.").size(12.0));
                 }
+                kit::row(ui, icon::GAUGE, "Largest agent order", "Lots", |ui| {
+                    ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
+                });
+                ui.label(RichText::new("With One-click on, the agent's orders go without a confirmation box.").size(12.0));
             });
         });
-        kit::group(ui, "Local agent", |ui| {
-            ui.add_enabled_ui(self.state.agent_control, |ui| {
-                kit::toggle(ui, icon::ROBOT, "Agent may trade", "Switch agent control on under Security first", &mut self.trade.prefs.agent_trade);
-            });
-            kit::row(ui, icon::GAUGE, "Largest agent order", "Lots", |ui| {
-                ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
-            });
-            ui.label(RichText::new("With One-click on, the agent's orders go without a confirmation box.").size(12.0));
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(460.0));
+            ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(12.0));
         });
-        ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(12.0));
     }
+}
+
+/// The two halves of a settings page: side by side with level tops from 640 wide, else one after the other.
+pub(super) fn two(ui: &mut egui::Ui, mut side: impl FnMut(&mut egui::Ui, usize)) {
+    let wide = ui.available_width();
+    if wide < 640.0 {
+        side(ui, 0);
+        side(ui, 1);
+        return;
+    }
+    let (gap, within) = (16.0, ui.spacing().item_spacing.x);
+    let half = (wide - gap) / 2.0;
+    ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for k in 0..2 {
+            ui.allocate_ui_with_layout(vec2(half, 0.0), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_width(half);
+                ui.spacing_mut().item_spacing.x = within;
+                side(ui, k);
+            });
+        }
+    });
 }
 
 /// A few candles in the colours being chosen.
@@ -337,7 +416,8 @@ fn dot(ui: &mut egui::Ui, color: egui::Color32, on: bool, name: &str) -> bool {
     let ring = ui.ctx().animate_bool(res.id, on);
     ui.painter().circle_filled(r.center(), 10.0, color);
     ui.painter().circle_stroke(r.center(), 12.0 + ring, egui::Stroke::new(1.5 * ring, ui.visuals().text_color()));
-    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    kit::ring(ui, &res, r, 15);
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
     res.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -491,6 +571,7 @@ impl App {
             kit::card(ui, |ui| {
                 kit::row(ui, icon::SPARKLE, &format!("Version {}", release.version), &format!("You have {}", env!("CARGO_PKG_VERSION")), |_| ());
                 if !release.notes.is_empty() {
+                    theme::need_glyphs(ui.ctx(), &release.notes);
                     ui.add(egui::Label::new(release.notes.as_str()).wrap());
                 }
             });

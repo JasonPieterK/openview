@@ -75,6 +75,7 @@ impl App {
             ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));
             egui::ScrollArea::vertical().max_height((screen.y - 280.0).clamp(160.0, 440.0)).auto_shrink([false, false]).show(ui, |ui| {
+                crate::theme::need_glyphs(ui.ctx(), &editor.code);
                 ui.add(egui::TextEdit::multiline(&mut editor.code).code_editor().desired_rows(20).desired_width(f32::INFINITY).hint_text("//@version=5\nindicator(\"My EMA\", overlay=true)\nplot(ta.ema(close, 20))"));
             });
             if !editor.error.is_empty() {

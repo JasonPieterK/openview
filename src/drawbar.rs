@@ -2,14 +2,21 @@
 
 use super::*;
 use eframe::egui::color_picker::{color_edit_button_srgba, Alpha};
-use openview::draw::{Drawing, Look};
+use openview::draw::{Drawing, Look, COLOURS};
 
 /// A small floating strip with a grip to move it by.
 fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palette, body: impl FnOnce(&mut egui::Ui)) {
     egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).movable(true).pivot(Align2::CENTER_CENTER).default_pos(at).constrain_to(bounds).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // Too wide for the chart (a phone): the controls wrap to a second row.
+            ui.set_max_width((bounds.width() - 16.0).max(120.0));
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
+                if phone::compact(ui.ctx()) {
+                    ui.spacing_mut().interact_size = vec2(44.0, 44.0);
+                }
+                // A button moves to the next row whole; its words do not break.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.add(egui::Label::new(RichText::new(icon::DOTS_SIX_VERTICAL).size(18.0).color(pal.mute)).selectable(false)).on_hover_cursor(egui::CursorIcon::Grab);
                 body(ui);
             });
@@ -20,8 +27,14 @@ fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palet
 fn swatch(ui: &mut egui::Ui, glyph: &str, tip: &str, value: &mut Option<[u8; 4]>, fallback: Color32) {
     let now = value.map_or(fallback, |c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
     let mut picked = now;
+    // The copy sign in egui's colour picker.
+    crate::theme::need_glyphs(ui.ctx(), "\u{1F4CB}");
+    // The sign and its colour stay on one row.
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < 72.0 {
+        ui.end_row();
+    }
     ui.label(RichText::new(glyph).size(18.0));
-    color_edit_button_srgba(ui, &mut picked, Alpha::OnlyBlend).on_hover_text(tip);
+    named(color_edit_button_srgba(ui, &mut picked, Alpha::OnlyBlend).on_hover_text(tip), tip);
     if picked != now {
         *value = Some(picked.to_srgba_unmultiplied());
     }
@@ -45,11 +58,11 @@ impl App {
         strip(ctx, "selected-drawing", pos2(chart.center().x, chart.top() + 30.0), chart, pal, |ui| {
             if matches!(d.tool, Tool::FibRetracement | Tool::FibExtension) {
                 let fill = &mut self.state.smc.fib_drawn.fill;
-                if ui.selectable_label(*fill, RichText::new(icon::PAINT_BUCKET).size(18.0)).on_hover_text("Fill on or off").clicked() {
+                if named(ui.selectable_label(*fill, RichText::new(icon::PAINT_BUCKET).size(18.0)).on_hover_text("Fill on or off"), "Fill on or off").clicked() {
                     *fill ^= true;
                 }
             }
-            ui.menu_button(RichText::new(icon::SQUARES_FOUR).size(18.0), |ui| {
+            let menu = ui.menu_button(RichText::new(icon::SQUARES_FOUR).size(18.0), |ui| {
                 if ui.button(format!("{}  Save as template", icon::FLOPPY_DISK)).clicked() && templates.len() < 20 {
                     let name = format!("{} {}", d.tool.name(), templates.len() + 1);
                     templates.push((name, d.look));
@@ -66,7 +79,7 @@ impl App {
                         if ui.button(name).clicked() {
                             d.look = *look;
                         }
-                        if ui.small_button(icon::X).on_hover_text("Remove this template").clicked() {
+                        if named(ui.add(egui::Button::new(icon::X).min_size(vec2(24.0, 24.0))).on_hover_text("Remove this template"), &format!("Remove the template {name}")).clicked() {
                             drop = Some(k);
                         }
                     });
@@ -74,7 +87,16 @@ impl App {
                 if let Some(k) = drop {
                     templates.remove(k);
                 }
-            }).response.on_hover_text("Templates");
+            }).response;
+            named(menu.on_hover_text("Templates"), "Templates");
+            if d.tool == Tool::Highlight {
+                let size = if phone::compact(ui.ctx()) { vec2(34.0, 44.0) } else { vec2(24.0, 24.0) };
+                for (name, [r, g, b]) in COLOURS {
+                    if named(ui.add(egui::Button::new("").fill(Color32::from_rgb(r, g, b)).min_size(size)).on_hover_text(name), name).clicked() {
+                        d.look.color = Some([r, g, b, 255]);
+                    }
+                }
+            }
             swatch(ui, icon::PENCIL_SIMPLE, "Line colour and opacity", &mut d.look.color, pal.accent);
             swatch(ui, icon::TEXT_T, "Text colour and opacity", &mut d.look.text, pal.ink);
             ui.menu_button(format!("{}  {}px", icon::MINUS, d.look.width), |ui| {
@@ -90,18 +112,19 @@ impl App {
             if tool_button(ui, pal, icon::GEAR_SIX, "Style, text and points", false) {
                 settings = true;
             }
-            if ui.button(RichText::new(icon::ALARM).size(18.0)).on_hover_text("Alert at this price").clicked() {
+            if named(ui.button(RichText::new(icon::ALARM).size(18.0)).on_hover_text("Alert at this price"), "Alert at this price").clicked() {
                 alert = level;
             }
             let lock = if d.look.locked { icon::LOCK_SIMPLE } else { icon::LOCK_SIMPLE_OPEN };
             if tool_button(ui, pal, lock, if d.look.locked { "Unlock" } else { "Lock" }, d.look.locked) {
                 d.look.locked = !d.look.locked;
             }
-            delete = ui.button(RichText::new(icon::TRASH).size(18.0)).on_hover_text("Delete (Del)").clicked();
-            ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
+            delete = named(ui.button(RichText::new(icon::TRASH).size(18.0)).on_hover_text("Delete (Del)"), "Delete").clicked();
+            let menu = ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
                 clone = ui.button(format!("{}  Clone", icon::COPY)).clicked();
                 front = ui.button(format!("{}  Bring to front", icon::STACK_PLUS)).clicked();
-            }).response.on_hover_text("More");
+            }).response;
+            named(menu.on_hover_text("More"), "More");
         });
         self.drawing_open = (self.drawing_open || settings) && !delete;
         if clone {
@@ -157,6 +180,8 @@ impl App {
                     m.insert_temp(egui::Id::unique("fib-ask"), true);
                 });
             }
+            // The label of a horizontal line always sits at the right.
+            let aligns = d.tool != Tool::HLine;
             let look = &mut d.look;
             match page {
                 0 => {
@@ -174,8 +199,10 @@ impl App {
                     ui.add(egui::Slider::new(&mut look.size, 9.0..=48.0).step_by(1.0).text("Size"));
                     ui.horizontal(|ui| {
                         ui.toggle_value(&mut look.bold, format!("{}  Bold", icon::TEXT_B));
-                        for (k, glyph) in [icon::TEXT_ALIGN_LEFT, icon::TEXT_ALIGN_CENTER, icon::TEXT_ALIGN_RIGHT].into_iter().enumerate() {
-                            ui.selectable_value(&mut look.align, k as u8, glyph);
+                        if aligns {
+                            for (k, (glyph, name)) in [(icon::TEXT_ALIGN_LEFT, "Align left"), (icon::TEXT_ALIGN_CENTER, "Align centre"), (icon::TEXT_ALIGN_RIGHT, "Align right")].into_iter().enumerate() {
+                                named(ui.selectable_value(&mut look.align, k as u8, glyph).on_hover_text(name), name);
+                            }
                         }
                     });
                     ui.horizontal(|ui| swatch(ui, icon::TEXT_T, "Text colour", &mut look.text, pal.ink));

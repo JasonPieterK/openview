@@ -18,7 +18,7 @@ Free and open source for Windows: TradingView-style charts with 181 checked indi
 
 **Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
-| **181** indicators | **21** drawing tools | **13** timeframes |
+| **181** indicators | **22** drawing tools | **13** timeframes |
 |:---:|:---:|:---:|
 | 155 match public libraries, 26 match published formulas | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
 
@@ -269,7 +269,7 @@ Buy and sell marks with a stop and three targets. Off by default, closed candles
 
 ## <img src="assets/icons/pencil-line.svg" width="22" height="22" alt=""> Draw your own view
 
-21 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, price labels and measure. A floating, movable bar holds the common tools. Click a drawing to select it: a bar gives templates, line and text colour with opacity, width, style, settings, alert, lock, delete and clone.
+22 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, Highlight (a colour band between two prices across the chart), price labels and measure. A floating, movable bar holds the common tools. Click a drawing to select it: a bar gives templates, line and text colour with opacity, width, style, settings, alert, lock, delete and clone.
 
 <p align="center"><img src="assets/screenshots/draw.jpg" width="820" alt="Drawings"></p>
 

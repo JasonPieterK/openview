@@ -61,6 +61,8 @@ impl App {
                         self.log.remove(0);
                     }
                     self.toast = Some((format!("Agent: {what}"), Instant::now()));
+                    // A minimised window paints no frame, so the save in `ui` does not run.
+                    self.autosave(true);
                 }
                 result
             };
@@ -363,8 +365,12 @@ impl App {
                 });
                 let at = at.filter(|v| v.len() == tool.points()).ok_or_else(|| format!("{} needs {} points [time, price]", tool.name(), tool.points()))?;
                 let text = a["text"].as_str().unwrap_or(if tool == Tool::Text { "Text" } else { "" }).chars().take(200).collect();
+                let mut look = openview::draw::Look::default();
+                if !a["color"].is_null() {
+                    look.color = Some(openview::draw::parse_colour(&a["color"])?);
+                }
                 let list = self.state.drawings.entry(dkey).or_default();
-                list.push(Drawing { tool, at, text, look: Default::default() });
+                list.push(Drawing { tool, at, text, look });
                 Ok(format!("drawing #{} added", list.len() - 1))
             }
             "remove" => {
