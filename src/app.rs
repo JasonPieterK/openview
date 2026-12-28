@@ -1849,7 +1849,7 @@ impl App {
                     row(ui, "BOS / CHoCH swing", LEG, egui::DragValue::new(&mut smc.swing_structure_len).range(2..=500));
                     row(ui, "Order block swing", LEG, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
                     row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
-                    row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=50));
+                    row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=250));
                     row(ui, "HH / LL swing", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
                     row(ui, "Zone range swing", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
                     row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges (ATR 10), to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));

@@ -20,7 +20,12 @@ fn matches_talib_reference() {
         let (id, plot) = key.split_once('/').unwrap();
         let ind = by_id(id).unwrap_or_else(|| panic!("missing indicator {id}"));
         // TA-Lib's STOCH is the slow one (%K smoothed by 3); ours defaults to TradingView's 1.
-        let params = if id == "stoch" { vec![14.0, 3.0, 3.0] } else { ind.defaults() };
+        // The reference holds SMA and EMA at 20; TradingView's default is 9.
+        let params = match id {
+            "stoch" => vec![14.0, 3.0, 3.0],
+            "sma" | "ema" => vec![20.0],
+            _ => ind.defaults(),
+        };
         let got = &ind.run(&bars, &params).plots[plot.parse::<usize>().unwrap()].values;
         let want = want.as_array().unwrap();
         let tail = &got[got.len() - want.len()..];

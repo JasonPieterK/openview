@@ -47,8 +47,8 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
-| `sma` | Simple Moving Average | Length 20 | Plain average of price. Above a rising line: trend up. |
-| `ema` | Exponential Moving Average | Length 20 | Average weighted to recent bars; turns sooner than SMA. |
+| `sma` | Simple Moving Average | Length 9 | Plain average of price. Above a rising line: trend up. |
+| `ema` | Exponential Moving Average | Length 9 | Average weighted to recent bars; turns sooner than SMA. |
 | `wma` | Weighted Moving Average | Length 20 | Linear weighted average; between SMA and EMA in speed. |
 | `rma` | Smoothed Moving Average (RMA) | Length 14 | Slow smoothing, the one inside RSI and ATR. |
 | `dema` | Double EMA | Length 20 | EMA with less lag; more false turns. |
@@ -177,7 +177,7 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 | `correl` | Correlation (close vs volume) | Length 20 | How closely volume moves with price, -1 to 1. |
 | `percentrank` | Percent Rank | Length 100 | Share of past values below the current one. |
 | `orderblocks` | Order Blocks | Swing 5, Show 5 | LuxAlgo-style internal order blocks: where the move that broke structure began; gone once a wick goes through. |
-| `fvg` | Fair Value Gaps | Show 50 | LuxAlgo-style gaps left by unusually big candles; often revisited. |
+| `fvg` | Fair Value Gaps | Show 250 | LuxAlgo-style gaps left by unusually big candles; often revisited. |
 | `bos` | Break of Structure | Internal 5, Swing 50 | LuxAlgo-style BOS and CHoCH: a close past the last swing point; dashed for internal structure. |
 | `sr` | Support / Resistance (Pivot Points) | Timeframe 1 (Auto), Pivots back 15 | TradingView's Pivot Points Standard: P, R1 to R5, S1 to S5 from the previous day, week or month. |
 | `msb_ob` | Market Structure Break & Order Block | ZigZag length 9, Fib factor 0.33 | TradingView's MSB-OB: MSB lines where structure breaks, with order, breaker and mitigation blocks. |

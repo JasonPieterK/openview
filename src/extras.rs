@@ -194,6 +194,23 @@ pub fn pivot_table(a: &Area, d: Bar, values: [Option<f64>; 7], fade: f32) {
 }
 
 /// A filled price box such as an order block, or a thin structure line.
+/// A price level from x to x: a line, its label and price just above its left end, and,
+/// when `fill_to` is given, a light band up or down to the level before (TradingView's
+/// Auto Fib and Pivot Points look).
+pub fn level(painter: &egui::Painter, x: std::ops::RangeInclusive<f32>, y: f32, fill_to: Option<f32>, color: Color32, label: &str, line: (f32, u8)) {
+    let (l, r) = (x.start().max(painter.clip_rect().left()), *x.end());
+    if r < l {
+        return;
+    }
+    if let Some(other) = fill_to {
+        painter.rect_filled(Rect::from_x_y_ranges(l..=r, other.min(y)..=other.max(y)), 0.0, color.gamma_multiply(0.15));
+    }
+    across(painter, l..=r, y, Stroke::new(width(line.0, 1.0), color), line.1);
+    if !label.is_empty() {
+        painter.text(pos2(l + 8.0, y - 1.0), Align2::LEFT_BOTTOM, label, mono(11.0), color);
+    }
+}
+
 pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str, line: (f32, u8)) {
     // An empty label draws the shape alone.
     if r.height() < 0.5 {

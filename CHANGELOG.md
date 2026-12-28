@@ -7,6 +7,12 @@
   - Order blocks, fair value gaps and BOS / CHoCH follow LuxAlgo's Smart Money Concepts rules (own code), with internal and swing structure.
   - Auto Fib picks the same swing as TradingView's Auto fib retracement and adds the 3.618 level.
   - Support / Resistance is TradingView's Pivot Points Standard (Traditional).
+- Defaults and drawing as on TradingView's own indicators:
+  - SMA and EMA default to length 9.
+  - Fair value gaps: up to 250 shown (was 50).
+  - Support / Resistance on Auto uses monthly pivots on every chart of a day or more.
+  - Auto Fib draws each level in its own colour, labels "0.618(price)" on the left and shades between levels; the level colours follow TradingView's.
+  - Support / Resistance lines are one orange, labelled "P (price)" on the left.
   - New: Market Structure Break & Order Block (MSB-OB). Moving Average Crossover defaults to 9 / 21.
 - The other indicators sit in an Archive group in the list, still there to add and to find by search. New charts open with the Moving Average Crossover.
 - New Highlight drawing tool colours the band between two prices; the agent `draw` tool accepts `color`.

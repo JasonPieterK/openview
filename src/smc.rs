@@ -40,10 +40,10 @@ const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
 pub type Levels = [Level; 12];
 
 pub const LEVELS: Levels = [
-    level(0.0, [120, 123, 134], true, true), level(0.236, [242, 54, 69], true, false), level(0.382, [129, 199, 132], true, false),
-    level(0.5, [76, 175, 80], true, false), level(0.618, [8, 153, 129], true, true), level(0.786, [100, 181, 246], true, false),
-    level(1.0, [120, 123, 134], true, true), level(1.272, [255, 152, 0], false, true), level(1.618, [41, 98, 255], true, true),
-    level(2.618, [242, 54, 69], true, true), level(3.618, [156, 39, 176], true, true), level(4.236, [233, 30, 99], true, true),
+    level(0.0, [120, 123, 134], true, true), level(0.236, [244, 67, 54], true, false), level(0.382, [129, 199, 132], true, false),
+    level(0.5, [76, 175, 80], true, false), level(0.618, [0, 150, 136], true, true), level(0.786, [100, 181, 246], true, false),
+    level(1.0, [120, 123, 134], true, true), level(1.272, [129, 199, 132], false, true), level(1.618, [41, 98, 255], true, true),
+    level(2.618, [244, 67, 54], true, true), level(3.618, [156, 39, 176], true, true), level(4.236, [233, 30, 99], true, true),
 ];
 
 /// Older settings files hold fewer levels: each saved one keeps its look, and a ratio
@@ -131,7 +131,7 @@ macro_rules! items {
             fn default() -> Self {
                 Smc {
                     $($field: Item { on: false, label: true, color: $color, width: 0.0, dash: 0 },)*
-                    bos_len: 5, swing_structure_len: 50, ob_len: 5, ob_show: 5, fvg_show: 50, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
+                    bos_len: 5, swing_structure_len: 50, ob_len: 5, ob_show: 5, fvg_show: 250, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
                 }
             }
         }
@@ -179,7 +179,7 @@ impl Smc {
             *v = (*v).clamp(2, 500);
         }
         self.ob_show = self.ob_show.clamp(1, 50);
-        self.fvg_show = self.fvg_show.clamp(1, 50);
+        self.fvg_show = self.fvg_show.clamp(1, 250);
         if self.fib_levels.iter().any(|l| !l.ratio.is_finite()) {
             self.fib_levels = LEVELS;
         }

@@ -55,6 +55,12 @@ pub struct Zone {
     pub label: &'static str,
     /// Internal structure, drawn thinner and dashed (LuxAlgo's internal breaks).
     pub minor: bool,
+    /// Its own colour; without one it takes the up or down colour.
+    pub color: Option<[u8; 3]>,
+    /// A price level: a line with its label and price at its left end.
+    pub level: bool,
+    /// For a level: shade the band between it and the level before it.
+    pub fill: bool,
 }
 
 #[derive(Debug, Default, Clone)]

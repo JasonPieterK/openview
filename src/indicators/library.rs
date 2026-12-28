@@ -315,7 +315,7 @@ fn msb_output(b: &[Bar], len: usize, fib: f64) -> Output {
     let skip = m.boxes.len().saturating_sub(500);
     let zones = m.boxes[skip..]
         .iter()
-        .map(|x| Zone { start: x.left, end: x.right.min(n - 1), top: x.top, bottom: x.bottom, bullish: x.bullish, label: x.kind, minor: false })
+        .map(|x| Zone { start: x.left, end: x.right.min(n - 1), top: x.top, bottom: x.bottom, bullish: x.bullish, label: x.kind, minor: false, color: None, level: false, fill: false })
         .collect();
     let (up, down, leg) = ([8, 153, 129, 255], [242, 54, 69, 255], [120, 123, 134, 255]);
     // Lines in the order they were drawn: zigzag legs and breaks, newest 500.
@@ -344,8 +344,8 @@ const SS: &str = "Statistics";
 
 pub static ALL: &[Indicator] = &[
     // ---- moving averages ----
-    ind!("sma", "Simple Moving Average", MA, true, [("Length", 20.0)], |b, p| one("SMA", sma(&px(b).c, n(p[0])))),
-    ind!("ema", "Exponential Moving Average", MA, true, [("Length", 20.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("sma", "Simple Moving Average", MA, true, [("Length", 9.0)], |b, p| one("SMA", sma(&px(b).c, n(p[0])))),
+    ind!("ema", "Exponential Moving Average", MA, true, [("Length", 9.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
     ind!("wma", "Weighted Moving Average", MA, true, [("Length", 20.0)], |b, p| one("WMA", wma(&px(b).c, n(p[0])))),
     ind!("rma", "Smoothed Moving Average (RMA)", MA, true, [("Length", 14.0)], |b, p| one("RMA", rma(&px(b).c, n(p[0])))),
     ind!("dema", "Double EMA", MA, true, [("Length", 20.0)], |b, p| one("DEMA", dema_of(&px(b).c, n(p[0])))),
@@ -1068,7 +1068,7 @@ pub static ALL: &[Indicator] = &[
     }),
     // ---- market structure ----
     ind!("orderblocks", "Order Blocks", ST, true, [("Swing", 5.0), ("Show", 5.0)], |b, p| structure::order_blocks(b, n(p[0]), n(p[1]))),
-    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 50.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
+    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 250.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
     ind!("bos", "Break of Structure", ST, true, [("Internal", 5.0), ("Swing", 50.0)], |b, p| structure::break_of_structure(b, n(p[0]), n(p.get(1).copied().unwrap_or(50.0)))),
     // 1 Auto, 2 day, 3 week, 4 month, 5 year; anything else (an old layout's swing length) is Auto.
     ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 1.0), ("Pivots back", 15.0)], |b, p| {

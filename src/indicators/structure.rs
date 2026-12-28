@@ -30,7 +30,7 @@ pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
         .iter()
         .take(show)
         .rev()
-        .map(|o| Zone { start: o.bar, end: n - 1, top: o.high.max(o.low), bottom: o.high.min(o.low), bullish: o.bullish, label: "OB", minor: false })
+        .map(|o| Zone { start: o.bar, end: n - 1, top: o.high.max(o.low), bottom: o.high.min(o.low), bullish: o.bullish, label: "OB", minor: false, color: None, level: false, fill: false })
         .collect();
     Output { zones, ..Default::default() }
 }
@@ -44,7 +44,7 @@ pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
         .iter()
         .take(show)
         .rev()
-        .map(|g| Zone { start: g.bar, end: (g.bar + 2).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false })
+        .map(|g| Zone { start: g.bar, end: (g.bar + 2).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: None, level: false, fill: false })
         .collect();
     Output { zones, ..Default::default() }
 }
@@ -61,6 +61,9 @@ pub fn break_of_structure(b: &[Bar], internal: usize, swing: usize) -> Output {
         bullish: x.bullish,
         label: if x.choch { "CHoCH" } else { "BOS" },
         minor,
+        color: None,
+        level: false,
+        fill: false,
     };
     let mut zones: Vec<Zone> = s.internal.iter().map(|x| zone(x, true)).chain(s.swing.iter().map(|x| zone(x, false))).collect();
     zones.sort_by_key(|z| (z.end, z.start));
@@ -71,6 +74,9 @@ pub fn break_of_structure(b: &[Bar], internal: usize, swing: usize) -> Output {
 /// high, low and close, drawn across each period for the last `back` periods. `every` is
 /// 0 for TradingView's Auto (a day up to 15-minute charts, a week below a day, else a month),
 /// 1 a day, 2 a week, 3 a month, 4 a year.
+/// TradingView draws every pivot line in this orange (#FB8C00).
+const PIVOT_ORANGE: [u8; 3] = [251, 140, 0];
+
 pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
     let n = b.len();
     if n < 2 {
@@ -80,8 +86,8 @@ pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
     let every = match every {
         0 if step <= 900 => 1,
         0 if step < 86_400 => 2,
-        0 if step < 28 * 86_400 => 3,
-        0 => 4,
+        // TradingView's Auto: monthly pivots on every chart of a day or more.
+        0 => 3,
         k => k.min(4),
     };
     let period = |t: i64| -> i64 {
@@ -129,7 +135,7 @@ pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
             p * 4.0 - (4.0 * h - l),
         ];
         for (k, (&v, &name)) in levels.iter().zip(&NAMES).enumerate() {
-            zones.push(Zone { start: spans[w].0, end: spans[w].1, top: v, bottom: v, bullish: k == 0 || name.starts_with('S'), label: name, minor: false });
+            zones.push(Zone { start: spans[w].0, end: spans[w].1, top: v, bottom: v, bullish: k == 0 || name.starts_with('S'), label: name, minor: false, color: Some(PIVOT_ORANGE), level: true, fill: false });
         }
     }
     Output { zones, ..Default::default() }
@@ -197,7 +203,7 @@ pub fn auto_fib(b: &[Bar], deviation: f64, depth: usize) -> Output {
         for l in crate::smc::LEVELS.iter().filter(|l| l.on) {
             let y = to + (from - to) * l.ratio;
             let label = ratio_label(l.ratio);
-            zones.push(Zone { start: i.min(j), end: b.len() - 1, top: y, bottom: y, bullish: up, label, minor: false });
+            zones.push(Zone { start: i.min(j), end: b.len() - 1, top: y, bottom: y, bullish: up, label, minor: false, color: Some(l.color), level: true, fill: true });
         }
     }
     Output { zones, ..Default::default() }

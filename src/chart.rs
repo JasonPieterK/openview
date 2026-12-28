@@ -1002,15 +1002,34 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
             continue;
         }
+        // The level before, for shading between levels.
+        let mut before: Option<f32> = None;
+        // The last label written: (its line's first bar, its y). A label too close above or
+        // below it on the same set of lines is left out.
+        let mut written = (usize::MAX, f32::NAN);
         for z in &o.zones {
             let look = s.style(o.plots.len() + usize::from(!z.bullish));
             if look.hidden {
                 continue;
             }
-            let color = look.color.map_or(if z.bullish { pal.up } else { pal.down }, extras::rgb);
+            let own = z.color.map(extras::rgb);
+            let color = look.color.map(extras::rgb).or(own).unwrap_or(if z.bullish { pal.up } else { pal.down });
             // Zones that are still open run to the price axis.
             let (a, b) = (x(z.start as f32), if z.end + 1 >= n { plot_right } else { x(z.end as f32) });
-            extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, z.label, (look.width.unwrap_or(0.0), look.dash));
+            if z.level {
+                let y = scale.y(z.top);
+                let fill = if z.fill { before } else { None };
+                // TradingView writes Auto Fib as "0.618(price)" and pivots as "P (price)".
+                let text = format!("{}{}({})", z.label, if z.fill { "" } else { " " }, price(z.top));
+                let show = written.0 != z.start || !((y - written.1).abs() < 13.0);
+                extras::level(&clip, a..=b, y, fill, color, if show { &text } else { "" }, (look.width.unwrap_or(0.0), look.dash));
+                if show {
+                    written = (z.start, y);
+                }
+                before = Some(y);
+            } else {
+                extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, z.label, (look.width.unwrap_or(0.0), look.dash));
+            }
         }
     }
 
