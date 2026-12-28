@@ -111,7 +111,7 @@ impl View {
         };
         // Switched-off items keep their last shapes so they can fade out.
         if smc.bos.on || smc.choch.on {
-            self.breaks = zones("bos", &[smc.bos_len]);
+            self.breaks = zones("bos", &[smc.bos_len, smc.swing_structure_len]);
         }
         if smc.order_blocks.on {
             self.blocks = zones("orderblocks", &[smc.ob_len, smc.ob_show]);
@@ -980,7 +980,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         for z in view.breaks.iter().filter(|z| z.label == name && z.end < n) {
             let y = scale.y(z.top);
             let r = Rect::from_x_y_ranges(x(z.start as f32)..=x(z.end as f32), y..=y);
-            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" }, (item.width, item.dash));
+            // Internal breaks are dashed, as on TradingView.
+            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" }, (item.width, if z.minor { 1 } else { item.dash }));
         }
     }
     let (sw, sw_in) = show_of("swings", smc.swings);

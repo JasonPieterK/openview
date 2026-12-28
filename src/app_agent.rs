@@ -305,7 +305,7 @@ impl App {
             let mut out: Vec<String> = ALL
                 .iter()
                 .filter(|i| q.is_empty() || i.id.contains(&q) || i.name.to_lowercase().contains(&q) || i.category.to_lowercase().contains(&q))
-                .map(|i| format!("{} = {}({})", i.id, i.name, i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join(", ")))
+                .map(|i| format!("{} = {}({}){}", i.id, i.name, i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join(", "), if openview::indicators::archived(i.id) { " [archive]" } else { "" }))
                 .collect();
             out.extend(self.state.custom.iter().map(|c| format!("custom:{} = your formula", c.name)));
             return Ok(out.join("\n"));

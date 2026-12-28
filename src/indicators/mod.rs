@@ -3,6 +3,8 @@
 pub mod math;
 mod extra;
 mod library;
+pub mod msb;
+pub mod smc_rules;
 mod structure;
 
 use crate::core::Bar;
@@ -51,6 +53,8 @@ pub struct Zone {
     pub bottom: f64,
     pub bullish: bool,
     pub label: &'static str,
+    /// Internal structure, drawn thinner and dashed (LuxAlgo's internal breaks).
+    pub minor: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -89,6 +93,14 @@ impl Indicator {
             .collect();
         (self.calc)(bars, &p)
     }
+}
+
+/// The ones the list shows first: each gives TradingView's output (tests/tradingview.rs).
+/// Every other indicator sits in the Archive group, still found by id and by search.
+pub const KEPT: [&str; 12] = ["sma", "ema", "rsi", "stoch", "volume", "orderblocks", "fvg", "bos", "sr", "autofib", "sma_cross", "msb_ob"];
+
+pub fn archived(id: &str) -> bool {
+    !KEPT.contains(&id)
 }
 
 pub fn by_id(id: &str) -> Option<&'static Indicator> {

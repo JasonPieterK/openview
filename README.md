@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Chart it. Trade it.</b><br>
-Free and open source for Windows: TradingView-style charts with 181 checked indicators, joined to MetaTrader 5 trading.</p>
+Free and open source for Windows: TradingView-style charts with 182 checked indicators, joined to MetaTrader 5 trading.</p>
 
 <p align="center">
   <img src="https://shieldcn.dev/badge/platform-Windows%2010%2F11-2563eb.svg" alt="Platform: Windows 10/11">
@@ -18,9 +18,9 @@ Free and open source for Windows: TradingView-style charts with 181 checked indi
 
 **Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
-| **181** indicators | **22** drawing tools | **13** timeframes |
+| **182** indicators | **22** drawing tools | **13** timeframes |
 |:---:|:---:|:---:|
-| 155 match public libraries, 26 match published formulas | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
+| 150 match public libraries, 32 match published formulas or TradingView scripts | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
 
 Crypto, gold, forex, indices and stocks. No account needed.
 
@@ -41,7 +41,9 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 <p align="center"><img src="assets/screenshots/catalog.jpg" width="820" alt="Indicator catalog"></p>
 
 <details>
-<summary><b>All 181 indicators, default settings and how to read them</b></summary>
+<summary><b>All 182 indicators, default settings and how to read them</b></summary>
+
+The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi`, `stoch`, `volume`, `orderblocks`, `fvg`, `bos`, `sr`, `autofib`, `sma_cross` and `msb_ob`. The rest are in the Archive group, and search finds them all.
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
@@ -64,7 +66,7 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 | `frama` | Fractal Adaptive Moving Average | Length 16 | Speeds up when price moves in clean swings. |
 | `ma_ribbon` | Moving Average Ribbon | Start 20, Step 20 | Several averages; fanned out: trend. Tangled: no trend. |
 | `ema_cross` | EMA Cross | Fast 9, Slow 21 | Fast crossing above slow: turn up, below: turn down. |
-| `sma_cross` | SMA Cross (Golden / Death) | Fast 50, Slow 200 | 50/200 cross: golden (up) or death (down); late by design. |
+| `sma_cross` | Moving Average Crossover | Fast 9, Slow 21 | TradingView's Moving average crossover: marks where the fast SMA crosses the slow one. 50/200 gives the golden and death cross. |
 | `gmma` | Guppy Multiple Moving Average | none | Two groups of averages; groups apart and parallel: strong trend. |
 | `alligator` | Williams Alligator | Jaw 13, Teeth 8, Lips 5 | Three shifted averages; intertwined: asleep, spread: trending. |
 | `midpoint` | Midpoint | Length 14 | Middle of the highest and lowest close. |
@@ -97,7 +99,7 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 | `mass` | Mass Index | Length 25 | Range expansion; a rise above 27 then fall below 26.5 warns of a reversal. |
 | `vhf` | Vertical Horizontal Filter | Length 28 | High: trending. Low: sideways. |
 | `rsi` | Relative Strength Index | Length 14 | Above 70 high, below 30 low; can stay there in strong trends. |
-| `stoch` | Stochastic | %K 14, Smooth 3, %D 3 | Close within the recent range; above 80 high, below 20 low. |
+| `stoch` | Stochastic | %K 14, Smooth 1, %D 3 | Close within the recent range; above 80 high, below 20 low. |
 | `stochf` | Stochastic Fast | %K 14, %D 3 | Unsmoothed Stochastic; faster and noisier. |
 | `stochrsi` | Stochastic RSI | RSI length 14, Stoch length 14, K 3, D 3 | Stochastic of RSI; very sensitive. |
 | `macd` | MACD | Fast 12, Slow 26, Signal 9 | Line over signal and above zero: momentum up. |
@@ -174,14 +176,15 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack up to
 | `er` | Efficiency Ratio | Length 10 | Near 1: clean move. Near 0: noise. |
 | `correl` | Correlation (close vs volume) | Length 20 | How closely volume moves with price, -1 to 1. |
 | `percentrank` | Percent Rank | Length 100 | Share of past values below the current one. |
-| `orderblocks` | Order Blocks | Swing 5, Show 8 | Boxes where strong moves began; price may react. Old boxes can change. |
-| `fvg` | Fair Value Gaps | Show 12 | Gaps left by fast moves; often revisited. |
-| `bos` | Break of Structure | Swing 5 | Close past the last swing: trend continues. |
-| `sr` | Support / Resistance | Swing 10, Show 6 | Levels where price turned before. |
+| `orderblocks` | Order Blocks | Swing 5, Show 5 | LuxAlgo-style internal order blocks: where the move that broke structure began; gone once a wick goes through. |
+| `fvg` | Fair Value Gaps | Show 50 | LuxAlgo-style gaps left by unusually big candles; often revisited. |
+| `bos` | Break of Structure | Internal 5, Swing 50 | LuxAlgo-style BOS and CHoCH: a close past the last swing point; dashed for internal structure. |
+| `sr` | Support / Resistance (Pivot Points) | Timeframe 1 (Auto), Pivots back 15 | TradingView's Pivot Points Standard: P, R1 to R5, S1 to S5 from the previous day, week or month. |
+| `msb_ob` | Market Structure Break & Order Block | ZigZag length 9, Fib factor 0.33 | TradingView's MSB-OB: MSB lines where structure breaks, with order, breaker and mitigation blocks. |
 | `swings` | Swing Highs / Lows | Swing 5 | Marks swing highs and lows; confirmed only after later bars. |
 | `fractals` | Williams Fractals | none | Five-bar turning points; confirmed two bars late. |
 | `zigzag` | Zig Zag | Deviation % 1 | Joins swings; the last leg can move. |
-| `autofib` | Auto Fibonacci | Lookback 150 | Fibonacci levels on the last big swing. |
+| `autofib` | Auto Fib Retracement | Deviation 3, Depth 10 | TradingView's Auto fib retracement: levels on the last zigzag swing. |
 | `pivots` | Pivot Points (standard) | none | Levels from the previous period; above pivot leans up. |
 | `pivots_fib` | Pivot Points (Fibonacci) | none | Pivot with Fibonacci-spaced levels. |
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |

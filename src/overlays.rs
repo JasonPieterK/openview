@@ -102,41 +102,56 @@ pub fn swing_range(b: &[Bar], len: usize) -> Option<Range> {
     Some(Range { start: hi.min(lo), top: h[top], bottom: l[bottom], bearish: bottom > top })
 }
 
-/// Swing points of a zigzag (`depth` bars, reversals of at least `deviation`
-/// average true ranges): (bar, price, is high).
+/// Swing points of TradingView's ZigZag library (v7), as its Auto Fib Retracement uses it:
+/// (bar, price, is high).
+///
+/// A pivot needs `depth / 2` bars (at least 2) on each side: the older ones strictly
+/// beyond it, the newer ones beyond or level. It is judged on the bar that confirms it,
+/// `depth / 2` bars later. A pivot the other way counts when it lies at least
+/// ATR(10) / close × `deviation` percent from the last point, both read on that bar; a
+/// pivot the same way that goes further moves the last point. Pivot highs are checked
+/// before pivot lows on the same bar.
 fn zigzag(b: &[Bar], deviation: f64, depth: usize) -> Vec<(usize, f64, bool)> {
-    if b.len() < depth + 2 {
+    let k = (depth / 2).max(2);
+    let n = b.len();
+    if n < 2 * k + 1 {
         return Vec::new();
     }
-    let tr: Vec<f64> = (0..b.len())
-        .map(|i| {
-            let c = if i == 0 { b[i].o } else { b[i - 1].c };
-            (b[i].h - b[i].l).max((b[i].h - c).abs()).max((b[i].l - c).abs())
-        })
+    // TradingView's ATR: Wilder's average of the true range, the first bar's being high - low.
+    let tr: Vec<f64> = (0..n)
+        .map(|i| if i == 0 { b[0].h - b[0].l } else { (b[i].h - b[i].l).max((b[i].h - b[i - 1].c).abs()).max((b[i].l - b[i - 1].c).abs()) })
         .collect();
-    let atr = rma(&tr, depth);
+    let atr = rma(&tr, 10);
     let (h, l) = split(b);
-    // (bar, price, is high)
-    let mut legs: Vec<(usize, f64, bool)> = Vec::new();
-    for (i, high) in pivots(&h, &l, (depth / 2).max(1)) {
-        let price = if high { h[i] } else { l[i] };
-        match legs.last().copied() {
-            Some((_, last, was)) if was == high => {
-                if (high && price > last) || (!high && price < last) {
-                    if let Some(l) = legs.last_mut() {
-                        *l = (i, price, high);
+    let mut points: Vec<(usize, f64, bool)> = Vec::new();
+    for at in 2 * k..n {
+        let p = at - k;
+        let threshold = atr[at] / b[at].c * 100.0 * deviation;
+        for high in [true, false] {
+            let v = if high { &h } else { &l };
+            let price = v[p];
+            let beyond = |x: f64, level: bool| if high { if level { x >= price } else { x > price } } else if level { x <= price } else { x < price };
+            // Newer bars may be level with the pivot; older bars may not.
+            if (p + 1..=at).any(|j| beyond(v[j], false)) || (p - k..p).any(|j| beyond(v[j], true)) {
+                continue;
+            }
+            match points.last().copied() {
+                Some((_, last, was)) if was == high => {
+                    if (high && price > last) || (!high && price < last) {
+                        *points.last_mut().expect("checked") = (p, price, high);
                     }
                 }
-            }
-            Some((_, last, _)) => {
-                if atr[i].is_finite() && (price - last).abs() >= deviation * atr[i] {
-                    legs.push((i, price, high));
+                Some((_, last, _)) => {
+                    let moved = 100.0 * (price - last) / last.abs();
+                    if threshold.is_finite() && ((high && moved >= threshold) || (!high && moved <= -threshold)) {
+                        points.push((p, price, high));
+                    }
                 }
+                None => points.push((p, price, high)),
             }
-            None => legs.push((i, price, high)),
         }
     }
-    legs
+    points
 }
 
 /// The last swing leg: (start bar, start price, end price).

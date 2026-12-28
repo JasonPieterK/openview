@@ -101,7 +101,7 @@ impl Default for Pane {
             tf: 3,
             kind: ChartType::Candles,
             studies: vec![
-                Study::new("ema_cross", vec![9.0, 21.0]),
+                Study::new("sma_cross", vec![9.0, 21.0]),
                 Study::new("volume", vec![20.0]),
                 Study::new("rsi", vec![14.0]),
             ],

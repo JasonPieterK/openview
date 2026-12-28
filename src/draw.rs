@@ -1,6 +1,6 @@
 //! Drawing tools: anchors in (time, price), geometry in screen pixels.
 
-use crate::smc::{FibStyle, Level};
+use crate::smc::{FibStyle, Levels};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -154,7 +154,7 @@ pub enum Prim {
 }
 
 /// Lines, bands and captions for one set of levels between `x0` and `x1`.
-fn levels(o: &mut Vec<Prim>, table: &[Level; 11], extension: bool, style: &FibStyle, (x0, x1): (f32, f32), area: Area, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+fn levels(o: &mut Vec<Prim>, table: &Levels, extension: bool, style: &FibStyle, (x0, x1): (f32, f32), area: Area, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
     let x0 = if style.extend_left { area.0 } else { x0 };
     let x1 = if style.extend_right { area.2 } else { x1 };
     let mut order: Vec<usize> = (0..table.len()).filter(|&i| if extension { table[i].ext } else { table[i].on }).collect();
@@ -200,7 +200,7 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 }
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
-pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &[Level; 11], style: &FibStyle, y: impl Fn(f64) -> f32) -> Vec<Prim> {
+pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &Levels, style: &FibStyle, y: impl Fn(f64) -> f32) -> Vec<Prim> {
     use Prim::{Label, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();

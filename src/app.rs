@@ -12,7 +12,7 @@ use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
-use openview::indicators::{Kind, by_id, ALL};
+use openview::indicators::{archived, Kind, by_id, ALL};
 use openview::signals;
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
@@ -1346,11 +1346,13 @@ impl App {
             });
             let applied = self.applied(ui, pal, &mut edit);
             ui.add_space(4.0);
-            let mut groups: Vec<&str> = ALL.iter().map(|i| i.category).collect();
+            let mut groups: Vec<&str> = ALL.iter().filter(|i| !archived(i.id)).map(|i| i.category).collect();
             groups.sort_unstable();
             groups.dedup();
             let mut cats = vec!["Favorites", "All"];
             cats.extend(groups);
+            // The rest, still there to add.
+            cats.push("Archive");
             // What is left for the list once the added ones are shown.
             let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(300.0, 440.0);
             let q = self.query.to_lowercase();
@@ -1377,8 +1379,9 @@ impl App {
                     for c in cats {
                         let count = match c {
                             "Favorites" => self.state.favorites.len(),
-                            "All" => ALL.len(),
-                            c => ALL.iter().filter(|i| i.category == c).count(),
+                            "All" => ALL.iter().filter(|i| !archived(i.id)).count(),
+                            "Archive" => ALL.iter().filter(|i| archived(i.id)).count(),
+                            c => ALL.iter().filter(|i| i.category == c && !archived(i.id)).count(),
                         };
                         let glyph = format!("{}  ", match c {
                             "Favorites" => icon::STAR,
@@ -1389,6 +1392,7 @@ impl App {
                             "Volatility" => icon::WAVEFORM,
                             "Volume" => icon::CHART_BAR,
                             "Statistics" => icon::CHART_SCATTER,
+                            "Archive" => icon::ARCHIVE,
                             _ => icon::STACK,
                         });
                         let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
@@ -1409,9 +1413,10 @@ impl App {
                 egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, false]).show(ui, |ui| {
                     let mut list: Vec<_> = ALL.iter().filter(|i| {
                         let here = match self.category {
-                            "All" => true,
+                            "All" => !archived(i.id),
                             "Favorites" => favorites.iter().any(|f| f == i.id),
-                            c => i.category == c,
+                            "Archive" => archived(i.id),
+                            c => i.category == c && !archived(i.id),
                         };
                         // Typing searches everything.
                         (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
@@ -1839,13 +1844,15 @@ impl App {
                         });
                     };
                     const SWING: &str = "Candles on each side that make a swing point. Bigger shows fewer, stronger points.";
-                    row(ui, "BOS / CHoCH swing", SWING, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
-                    row(ui, "Order block swing", SWING, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
+                    const LEG: &str = "Candles after a high or low before it counts as a swing point. Bigger shows fewer, stronger breaks.";
+                    row(ui, "BOS / CHoCH internal", LEG, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
+                    row(ui, "BOS / CHoCH swing", LEG, egui::DragValue::new(&mut smc.swing_structure_len).range(2..=500));
+                    row(ui, "Order block swing", LEG, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
                     row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
                     row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=50));
                     row(ui, "HH / LL swing", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
                     row(ui, "Zone range swing", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
-                    row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges, to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
+                    row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges (ATR 10), to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
                     row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
                 });
                 if ui.button(format!("{}  Fibonacci levels and layout", icon::STAIRS)).clicked() {

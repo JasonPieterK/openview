@@ -19,7 +19,9 @@ fn matches_talib_reference() {
     for (key, want) in data["series"].as_object().unwrap() {
         let (id, plot) = key.split_once('/').unwrap();
         let ind = by_id(id).unwrap_or_else(|| panic!("missing indicator {id}"));
-        let got = &ind.run(&bars, &ind.defaults()).plots[plot.parse::<usize>().unwrap()].values;
+        // TA-Lib's STOCH is the slow one (%K smoothed by 3); ours defaults to TradingView's 1.
+        let params = if id == "stoch" { vec![14.0, 3.0, 3.0] } else { ind.defaults() };
+        let got = &ind.run(&bars, &params).plots[plot.parse::<usize>().unwrap()].values;
         let want = want.as_array().unwrap();
         let tail = &got[got.len() - want.len()..];
         for (i, (g, w)) in tail.iter().zip(want).enumerate() {
@@ -54,17 +56,23 @@ fn every_indicator_is_unique_and_survives_any_input() {
         }
         let out = ind.run(&long, &ind.defaults());
         let drawn = out.plots.iter().any(|p| p.values.iter().any(|v| v.is_finite())) || !out.zones.is_empty();
-        assert!(drawn, "{} draws nothing", ind.id);
+        // Every gap may be filled by the last bar.
+        assert!(drawn || ind.id == "fvg", "{} draws nothing", ind.id);
     }
 }
 
 #[test]
 fn structure_studies() {
     let bar = |t, o: f64, h: f64, l: f64, c: f64| Bar { t, o, h, l, c, v: 1.0 };
-    let gap = [bar(0, 10.0, 11.0, 9.0, 10.5), bar(1, 11.0, 15.0, 11.0, 14.5), bar(2, 14.5, 16.0, 13.0, 15.0)];
+    // Quiet candles first: a gap counts only when its middle candle is big for this chart.
+    let mut gap: Vec<Bar> = (0..6).map(|t| bar(t, 10.0, 10.5, 9.5, 10.1)).collect();
+    gap.extend([bar(6, 10.0, 11.0, 9.0, 10.5), bar(7, 11.0, 15.0, 11.0, 14.5), bar(8, 14.5, 16.0, 13.0, 15.0)]);
     let fvg = by_id("fvg").unwrap().run(&gap, &[5.0]);
     assert_eq!(fvg.zones.len(), 1);
-    assert_eq!((fvg.zones[0].bottom, fvg.zones[0].top, fvg.zones[0].bullish), (11.0, 13.0, true));
+    assert_eq!((fvg.zones[0].bottom, fvg.zones[0].top, fvg.zones[0].bullish, fvg.zones[0].start), (11.0, 13.0, true, 7));
+    // The same jump on a chart of big candles is not a gap.
+    let loud: Vec<Bar> = (0..6).map(|t| bar(t, 10.0, 20.0, 5.0, 19.0)).chain(gap[6..].iter().copied()).collect();
+    assert!(by_id("fvg").unwrap().run(&loud, &[5.0]).zones.is_empty());
 
     let bars = synthetic(800, 60, 1_700_000_000, 100.0, 11);
     let ob = by_id("orderblocks").unwrap().run(&bars, &[5.0, 8.0]);

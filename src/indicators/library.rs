@@ -303,6 +303,32 @@ fn schaff(x: &[f64], len: usize, fast: usize, slow: usize) -> S {
     let k = smooth(stoch(&m, &m, &m, len));
     smooth(stoch(&k, &k, &k, len))
 }
+/// MSB-OB as TradingView draws it: boxes, MSB lines with their labels and the zigzag,
+/// within TradingView's limits of 500 boxes, 500 lines and 50 labels.
+fn msb_output(b: &[Bar], len: usize, fib: f64) -> Output {
+    use super::{msb, Art, Zone};
+    let n = b.len();
+    if n == 0 {
+        return Output::default();
+    }
+    let m = msb::run(b, len, fib.clamp(0.0, 1.0));
+    let skip = m.boxes.len().saturating_sub(500);
+    let zones = m.boxes[skip..]
+        .iter()
+        .map(|x| Zone { start: x.left, end: x.right.min(n - 1), top: x.top, bottom: x.bottom, bullish: x.bullish, label: x.kind, minor: false })
+        .collect();
+    let (up, down, leg) = ([8, 153, 129, 255], [242, 54, 69, 255], [120, 123, 134, 255]);
+    // Lines in the order they were drawn: zigzag legs and breaks, newest 500.
+    let mut lines: Vec<(usize, Art)> = m.legs.iter().map(|&(a, z)| (a.0.max(z.0), Art::Line { a: (a.0 as f64, a.1), b: (z.0 as f64, z.1), color: leg, width: 1.0, left: false, right: false })).collect();
+    lines.extend(m.breaks.iter().map(|x| (x.to, Art::Line { a: (x.from as f64, x.level), b: (x.to as f64, x.level), color: if x.bullish { up } else { down }, width: 2.0, left: false, right: false })));
+    lines.sort_by_key(|l| l.0);
+    let skip = lines.len().saturating_sub(500);
+    let mut art: Vec<Art> = lines.into_iter().skip(skip).map(|l| l.1).collect();
+    let skip = m.breaks.len().saturating_sub(50);
+    art.extend(m.breaks[skip..].iter().map(|x| Art::Text { at: (x.label_at as f64, x.level), text: "MSB".into(), ink: if x.bullish { up } else { down }, back: None, side: if x.bullish { 1 } else { -1 } }));
+    Output { zones, art, ..Default::default() }
+}
+
 macro_rules! ind {
     ($id:expr, $name:expr, $cat:expr, $ov:expr, [$($p:expr),*], $f:expr) => {
         Indicator { id: $id, name: $name, category: $cat, overlay: $ov, params: &[$($p),*], calc: $f }
@@ -436,7 +462,7 @@ pub static ALL: &[Indicator] = &[
         let c = px(b).c;
         out(vec![line("Fast", ema(&c, n(p[0]))), line("Slow", ema(&c, n(p[1])))])
     }),
-    ind!("sma_cross", "SMA Cross (Golden / Death)", MA, true, [("Fast", 50.0), ("Slow", 200.0)], |b, p| {
+    ind!("sma_cross", "Moving Average Crossover", MA, true, [("Fast", 9.0), ("Slow", 21.0)], |b, p| {
         let c = px(b).c;
         out(vec![line("Fast", sma(&c, n(p[0]))), line("Slow", sma(&c, n(p[1])))])
     }),
@@ -615,7 +641,7 @@ pub static ALL: &[Indicator] = &[
         let m = ma(&r, n(p[1]), n(p[2]));
         lv(vec![line("RSI", r), line("RSI-based MA", m)], &[70.0, 50.0, 30.0])
     }),
-    ind!("stoch", "Stochastic", MO, false, [("%K", 14.0), ("Smooth", 3.0), ("%D", 3.0)], |b, p| {
+    ind!("stoch", "Stochastic", MO, false, [("%K", 14.0), ("Smooth", 1.0), ("%D", 3.0)], |b, p| {
         let x = px(b);
         let k = sma(&stoch(&x.c, &x.h, &x.l, n(p[0])), n(p[1]));
         let d = sma(&k, n(p[2]));
@@ -1041,14 +1067,19 @@ pub static ALL: &[Indicator] = &[
         }))], &[20.0, 80.0])
     }),
     // ---- market structure ----
-    ind!("orderblocks", "Order Blocks", ST, true, [("Swing", 5.0), ("Show", 8.0)], |b, p| structure::order_blocks(b, n(p[0]), n(p[1]))),
-    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 12.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
-    ind!("bos", "Break of Structure", ST, true, [("Swing", 5.0)], |b, p| structure::break_of_structure(b, n(p[0]))),
-    ind!("sr", "Support / Resistance", ST, true, [("Swing", 10.0), ("Show", 6.0)], |b, p| structure::support_resistance(b, n(p[0]), n(p[1]))),
+    ind!("orderblocks", "Order Blocks", ST, true, [("Swing", 5.0), ("Show", 5.0)], |b, p| structure::order_blocks(b, n(p[0]), n(p[1]))),
+    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 50.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
+    ind!("bos", "Break of Structure", ST, true, [("Internal", 5.0), ("Swing", 50.0)], |b, p| structure::break_of_structure(b, n(p[0]), n(p.get(1).copied().unwrap_or(50.0)))),
+    // 1 Auto, 2 day, 3 week, 4 month, 5 year; anything else (an old layout's swing length) is Auto.
+    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 1.0), ("Pivots back", 15.0)], |b, p| {
+        let every = match n(p[0]) { k @ 2..=5 => k - 1, _ => 0 };
+        structure::pivots_standard(b, every, n(p[1]))
+    }),
+    ind!("msb_ob", "Market Structure Break & Order Block", ST, true, [("ZigZag length", 9.0), ("Fib factor", 0.33)], |b, p| msb_output(b, n(p[0]), p[1])),
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),
     ind!("fractals", "Williams Fractals", ST, true, [], |b, _| structure::swings(b, 2)),
     ind!("zigzag", "Zig Zag", ST, true, [("Deviation %", 1.0)], |b, p| structure::zigzag(b, p[0])),
-    ind!("autofib", "Auto Fib Retracement", ST, true, [("Lookback", 150.0)], |b, p| structure::auto_fib(b, n(p[0]))),
+    ind!("autofib", "Auto Fib Retracement", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib(b, p[0].min(50.0), n(p.get(1).copied().unwrap_or(10.0)))),
     ind!("pivots", "Pivot Points (standard)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Standard)),
     ind!("pivots_fib", "Pivot Points (Fibonacci)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Fibonacci)),
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),

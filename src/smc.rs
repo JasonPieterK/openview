@@ -36,12 +36,28 @@ const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
 }
 
 /// TradingView's levels and colours.
-pub const LEVELS: [Level; 11] = [
+/// The Fibonacci ratios every set offers.
+pub type Levels = [Level; 12];
+
+pub const LEVELS: Levels = [
     level(0.0, [120, 123, 134], true, true), level(0.236, [242, 54, 69], true, false), level(0.382, [129, 199, 132], true, false),
     level(0.5, [76, 175, 80], true, false), level(0.618, [8, 153, 129], true, true), level(0.786, [100, 181, 246], true, false),
     level(1.0, [120, 123, 134], true, true), level(1.272, [255, 152, 0], false, true), level(1.618, [41, 98, 255], true, true),
-    level(2.618, [242, 54, 69], true, true), level(4.236, [233, 30, 99], true, true),
+    level(2.618, [242, 54, 69], true, true), level(3.618, [156, 39, 176], true, true), level(4.236, [233, 30, 99], true, true),
 ];
+
+/// Older settings files hold fewer levels: each saved one keeps its look, and a ratio
+/// that is new here comes in with its default.
+fn saved_levels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Levels, D::Error> {
+    let saved: Vec<Level> = Vec::deserialize(d)?;
+    let mut out = LEVELS;
+    for l in &mut out {
+        if let Some(s) = saved.iter().find(|s| (s.ratio - l.ratio).abs() < 1e-9) {
+            *l = *s;
+        }
+    }
+    Ok(out)
+}
 
 /// How Fibonacci levels are laid out: one for the automatic sets, one for drawn ones.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,7 +99,7 @@ impl FibStyle {
 }
 
 /// The levels switched on for one kind, smallest first.
-pub fn shown(levels: &[Level; 11], extension: bool) -> Vec<Level> {
+pub fn shown(levels: &Levels, extension: bool) -> Vec<Level> {
     let mut v: Vec<Level> = levels.iter().copied().filter(|l| if extension { l.ext } else { l.on }).collect();
     v.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
     v
@@ -103,7 +119,10 @@ macro_rules! items {
             pub range_len: usize,
             pub fib_deviation: f64,
             pub fib_depth: usize,
-            pub fib_levels: [Level; 11],
+            #[serde(deserialize_with = "saved_levels")]
+            pub fib_levels: Levels,
+            /// Bars each side for swing structure (LuxAlgo's 50); `bos_len` is the internal one.
+            pub swing_structure_len: usize,
             pub fib_style: FibStyle,
             pub fib_drawn: FibStyle,
         }
@@ -112,7 +131,7 @@ macro_rules! items {
             fn default() -> Self {
                 Smc {
                     $($field: Item { on: false, label: true, color: $color, width: 0.0, dash: 0 },)*
-                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
+                    bos_len: 5, swing_structure_len: 50, ob_len: 5, ob_show: 5, fvg_show: 50, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
                 }
             }
         }
@@ -156,7 +175,7 @@ impl Smc {
         self.fib_ext.on = false;
     }
     pub fn sanitize(&mut self) {
-        for v in [&mut self.bos_len, &mut self.ob_len, &mut self.swing_len, &mut self.range_len, &mut self.fib_depth] {
+        for v in [&mut self.bos_len, &mut self.swing_structure_len, &mut self.ob_len, &mut self.swing_len, &mut self.range_len, &mut self.fib_depth] {
             *v = (*v).clamp(2, 500);
         }
         self.ob_show = self.ob_show.clamp(1, 50);
@@ -167,5 +186,24 @@ impl Smc {
         if !(0.1..=50.0).contains(&self.fib_deviation) {
             self.fib_deviation = 3.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_the_3618_level_still_load() {
+        let mut old = serde_json::to_value(Smc::default()).unwrap();
+        // An older file: 11 levels, the 0.5 one recoloured, no 3.618, no swing length.
+        let mut levels: Vec<serde_json::Value> = old["fib_levels"].as_array().unwrap().iter().filter(|l| l["ratio"] != 3.618).cloned().collect();
+        levels[3]["color"] = serde_json::json!([1, 2, 3]);
+        old["fib_levels"] = serde_json::Value::Array(levels);
+        old.as_object_mut().unwrap().remove("swing_structure_len");
+        let smc: Smc = serde_json::from_value(old).unwrap();
+        assert_eq!(smc.fib_levels[3].color, [1, 2, 3]);
+        assert!(smc.fib_levels.iter().any(|l| l.ratio == 3.618 && l.on));
+        assert_eq!(smc.swing_structure_len, 50);
     }
 }

@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- The 12 indicators in daily use give TradingView's output, checked by `cargo test --test tradingview`:
+  - EMA starts on the first bar, as TradingView's `ta.ema` does; RSI reads 100 when there are no losses.
+  - Stochastic defaults to %K smoothing 1, as TradingView's.
+  - Order blocks, fair value gaps and BOS / CHoCH follow LuxAlgo's Smart Money Concepts rules (own code), with internal and swing structure.
+  - Auto Fib picks the same swing as TradingView's Auto fib retracement and adds the 3.618 level.
+  - Support / Resistance is TradingView's Pivot Points Standard (Traditional).
+  - New: Market Structure Break & Order Block (MSB-OB). Moving Average Crossover defaults to 9 / 21.
+- The other indicators sit in an Archive group in the list, still there to add and to find by search. New charts open with the Moving Average Crossover.
 - New Highlight drawing tool colours the band between two prices; the agent `draw` tool accepts `color`.
 - Fixed: changes made by an agent are saved at once, also when the window is minimised.
 - Settings is a wide window with the pages at the left; a phone keeps the full-screen list.

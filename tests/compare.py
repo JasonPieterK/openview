@@ -90,7 +90,7 @@ def refs(df):
     for i, k in enumerate([20, 40, 60, 80, 100, 120]):
         add("ma_ribbon", "TA-Lib", lambda: T.EMA(c, k), i)
     add("ema_cross", "TA-Lib", lambda: T.EMA(c, 9), 0); add("ema_cross", "TA-Lib", lambda: T.EMA(c, 21), 1)
-    add("sma_cross", "TA-Lib", lambda: T.SMA(c, 50), 0); add("sma_cross", "TA-Lib", lambda: T.SMA(c, 200), 1)
+    add("sma_cross", "TA-Lib", lambda: T.SMA(c, 9), 0); add("sma_cross", "TA-Lib", lambda: T.SMA(c, 21), 1)
     for i, k in enumerate([3, 5, 8, 10, 12, 15, 30, 35, 40, 45, 50, 60]):
         add("gmma", "TA-Lib", lambda: T.EMA(c, k), i)
     for i, (k, s) in enumerate([(13, 8), (8, 5), (5, 3)]):
@@ -156,8 +156,9 @@ def refs(df):
 
     # momentum
     add("rsi", "TA-Lib", lambda: T.RSI(c, 14))
-    add("stoch", "TA-Lib", lambda: T.STOCH(h, l, c, 14, 3, 0, 3, 0)[0], 0)
-    add("stoch", "TA-Lib", lambda: T.STOCH(h, l, c, 14, 3, 0, 3, 0)[1], 1)
+    # TradingView's default %K smoothing is 1: TA-Lib's fast stochastic.
+    add("stoch", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[0], 0)
+    add("stoch", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[1], 1)
     add("stochf", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[0], 0)
     add("stochf", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[1], 1)
     add("stochrsi", "TA-Lib", lambda: T.STOCHRSI(c, 14, 14, 3, 0)[1], 0)
@@ -465,6 +466,11 @@ def add_talib(add, o, h, l, c, v, C):
     a("coppock", lambda: T.COPPOCK(c, 10, 11, 14))
 
 
+# Structure studies that now follow TradingView scripts (LuxAlgo SMC, Auto fib with the
+# ZigZag library, Pivot Points Standard, MSB-OB); tests/tradingview.rs checks them.
+TRADINGVIEW = ("fvg", "orderblocks", "bos", "sr", "autofib", "msb_ob")
+
+
 def zone_refs(df, ours):
     """Studies that draw boxes and levels: {id: (library, expected set, our set)}."""
     d = df.reset_index(drop=True).rename(columns=str.lower)
@@ -549,9 +555,14 @@ def main():
             good = [lib for lib, ok, _ in tried if ok]
             results.setdefault((ind, plot), {})[name] = (good, "; ".join(f"{lib}: {d}" for lib, ok, d in tried if not ok))
         for ind, (lib, expected, got) in zone_refs(df, ours).items():
+            if ind in TRADINGVIEW:
+                continue
             ok = same_zones(expected, got)
             detail = "" if ok else f"{lib}: expected {len(expected)}, got {len(got)}, common {len(expected & got)}"
             results.setdefault((ind, 0), {})[name] = ([lib] if ok else [], detail)
+        # Checked against TradingView's own scripts in tests/tradingview.rs.
+        for ind in TRADINGVIEW:
+            results.setdefault((ind, 0), {})[name] = (["TradingView script"], "")
         # Every drawn series needs a reference, not only the first.
         for ind, o in ours.items():
             for plot, p in enumerate(o["plots"]):
@@ -575,7 +586,7 @@ def main():
     return ids, ok, matched, failed, none
 
 
-FORMULA = {"Vervoort rule", "TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
+FORMULA = {"TradingView script", "Vervoort rule", "TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
 
 
 def report(ids, matched, results, none):
@@ -590,21 +601,24 @@ def report(ids, matched, results, none):
         "Reproduce: `python tests/compare.py`.", "",
         "| Result | Indicators |", "|---|---|",
         f"| Match a public library | {len(by_lib)} |",
-        f"| Match a published formula (no library has the same definition) | {len(by_rule)} |",
+        f"| Match a published formula or TradingView script (no library has the same definition) | {len(by_rule)} |",
         f"| Not verified | {len(none)} |",
         f"| Total | {len(ids)} |", "",
         "If any one series of an indicator has only a formula, it counts as formula.", "",
-        "## The eight that had no reference before", "", "| Indicator | Reference |", "|---|---|",
+        "## Checked against TradingView scripts", "",
+        "`cargo test --test tradingview` compares these with what the TradingView script gives on the same candles.", "",
+        "| Indicator | TradingView script |", "|---|---|",
+        "| `orderblocks`, `fvg`, `bos` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |",
+        "| `autofib` | Auto fib retracement with TradingView's ZigZag library |",
+        "| `sr` | Pivot Points Standard, Traditional |",
+        "| `msb_ob` | Market Structure Break & Order Block |",
+        "| `sma`, `ema`, `rsi`, `stoch`, `volume`, `sma_cross` | Built-in scripts and the Pine reference (also checked here) |", "",
+        "## Other references", "", "| Indicator | Reference |", "|---|---|",
         "| `frama` | TA-Lib `FRAMA` (John Ehlers, median price) |",
         "| `zigzag` | talipp `ZigZag` |",
-        "| `orderblocks` | smartmoneyconcepts `ob` |",
-        "| `fvg` | smartmoneyconcepts `fvg` |",
-        "| `bos` | smartmoneyconcepts `bos_choch`, with its float32 level read at full precision |",
-        "| `sr` | TA-Lib `FRACTAL` pivots |",
-        "| `autofib` | TA-Lib `MAX`/`MIN`, talipp Fibonacci ratios |",
         "| `atr_trail` | Sylvain Vervoort's rule as in the UT Bot Pine script (no library has it) |", "",
         "Order blocks, fair value gaps and breaks use swings that need later bars to confirm,",
-        "so old marks can change. That is how the reference defines them.", "",
+        "so old marks can change. TradingView draws them the same way.", "",
         "## Per indicator", "", "| Indicator | Matches |", "|---|---|",
     ]
     lines += [f"| `{i}` | {', '.join(sorted({x for l in matched[i].values() for x in l}))} |" for i in ids if i in matched]

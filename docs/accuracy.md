@@ -7,28 +7,35 @@ Reproduce: `python tests/compare.py`.
 
 | Result | Indicators |
 |---|---|
-| Match a public library | 155 |
-| Match a published formula (no library has the same definition) | 26 |
+| Match a public library | 150 |
+| Match a published formula or TradingView script (no library has the same definition) | 32 |
 | Not verified | 0 |
-| Total | 181 |
+| Total | 182 |
 
 If any one series of an indicator has only a formula, it counts as formula.
 
-## The eight that had no reference before
+## Checked against TradingView scripts
+
+`cargo test --test tradingview` compares these with what the TradingView script gives on the same candles.
+
+| Indicator | TradingView script |
+|---|---|
+| `orderblocks`, `fvg`, `bos` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |
+| `autofib` | Auto fib retracement with TradingView's ZigZag library |
+| `sr` | Pivot Points Standard, Traditional |
+| `msb_ob` | Market Structure Break & Order Block |
+| `sma`, `ema`, `rsi`, `stoch`, `volume`, `sma_cross` | Built-in scripts and the Pine reference (also checked here) |
+
+## Other references
 
 | Indicator | Reference |
 |---|---|
 | `frama` | TA-Lib `FRAMA` (John Ehlers, median price) |
 | `zigzag` | talipp `ZigZag` |
-| `orderblocks` | smartmoneyconcepts `ob` |
-| `fvg` | smartmoneyconcepts `fvg` |
-| `bos` | smartmoneyconcepts `bos_choch`, with its float32 level read at full precision |
-| `sr` | TA-Lib `FRACTAL` pivots |
-| `autofib` | TA-Lib `MAX`/`MIN`, talipp Fibonacci ratios |
 | `atr_trail` | Sylvain Vervoort's rule as in the UT Bot Pine script (no library has it) |
 
 Order blocks, fair value gaps and breaks use swings that need later bars to confirm,
-so old marks can change. That is how the reference defines them.
+so old marks can change. TradingView draws them the same way.
 
 ## Per indicator
 
@@ -50,7 +57,7 @@ so old marks can change. That is how the reference defines them.
 | `aroonosc` | TA-Lib |
 | `atr` | TA-Lib |
 | `atr_trail` | Vervoort rule |
-| `autofib` | TA-Lib + talipp ratios |
+| `autofib` | TradingView script |
 | `avgprice` | TA-Lib |
 | `avwap` | pandas-ta |
 | `bb` | TA-Lib |
@@ -58,7 +65,7 @@ so old marks can change. That is how the reference defines them.
 | `bbw` | ta |
 | `bias` | pandas-ta |
 | `bop` | TA-Lib |
-| `bos` | smartmoneyconcepts |
+| `bos` | TradingView script |
 | `brar` | pandas-ta |
 | `cci` | TA-Lib |
 | `cfo` | pandas-ta |
@@ -90,7 +97,7 @@ so old marks can change. That is how the reference defines them.
 | `force` | TA-Lib, ta |
 | `fractals` | TA-Lib, Williams rule |
 | `frama` | TA-Lib |
-| `fvg` | smartmoneyconcepts |
+| `fvg` | TradingView script |
 | `fwma` | pandas-ta |
 | `gator` | pandas-ta |
 | `gmma` | TA-Lib |
@@ -130,11 +137,12 @@ so old marks can change. That is how the reference defines them.
 | `midpoint` | TA-Lib |
 | `midprice` | TA-Lib |
 | `mom` | TA-Lib |
+| `msb_ob` | TradingView script |
 | `natr` | TA-Lib |
 | `net_volume` | TradingView rule |
 | `nvi` | TA-Lib, TradingView rule, ta |
 | `obv` | TA-Lib |
-| `orderblocks` | smartmoneyconcepts |
+| `orderblocks` | TradingView script |
 | `pct_return` | pandas-ta |
 | `pdist` | pandas-ta |
 | `percentrank` | TradingView rule |
@@ -172,7 +180,7 @@ so old marks can change. That is how the reference defines them.
 | `sma_cross` | TA-Lib |
 | `smi` | ta |
 | `squeeze` | TA-Lib, pandas-ta |
-| `sr` | TA-Lib |
+| `sr` | TradingView script |
 | `ssf` | pandas-ta |
 | `starc` | TradingView rule |
 | `stc` | pandas-ta, ta |
