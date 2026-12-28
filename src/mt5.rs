@@ -354,6 +354,7 @@ mod tests {
 
     /// The real helper against a pretend terminal: connect, buy, close.
     #[test]
+    #[cfg_attr(windows, ignore = "python -I skips the pretend terminal here, so this could reach the real MetaTrader")]
     fn trades_through_the_helper() {
         let root = env!("CARGO_MANIFEST_DIR");
         std::env::set_var("OPENVIEW_MT5_HELPER", format!("{root}/mt5/openview_mt5.py"));

@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- New Highlight drawing tool colours the band between two prices; the agent `draw` tool accepts `color`.
+- Fixed: changes made by an agent are saved at once, also when the window is minimised.
+- Settings is a wide window with the pages at the left; a phone keeps the full-screen list.
+- Money is written 10,312.90. Type amounts the same way: 50.5 is correct, 1.000 is refused.
+- Deleting all drawings shows an Undo button.
+- Prices, candles and the balance show the real value at once; only the colour flash moves.
+- Fixed: a crash in very narrow charts, and a second one with the automatic Fibonacci.
+- Fixed: Replay changed the scale to Log; the phone bars for drawing and replay went off the screen.
+- Popups open and close faster, and an empty chart no longer draws without a break.
+- Clearer names, contrast, text size and button sizes, also for screen readers.
 - Uninstalling on Windows now removes everything, including settings and sign-in; updating keeps them.
 - Bars and indicator lines follow the chosen theme.
 - Fixed: typing on Android and on text drawings; boxes no longer overshoot or jump.

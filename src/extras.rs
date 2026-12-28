@@ -89,7 +89,7 @@ pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(I
         for (name, at, above) in [(high, r.top, -1.0), (low, r.bottom, 1.0)] {
             across(&p, x..=right, y(at), Stroke::new(width(item.width, 1.2), rgb(item.color)), item.dash);
             if item.label {
-                p.text(pos2(right - 60.0, y(at) + 8.0 * above), Align2::CENTER_CENTER, name, mono(10.5), rgb(item.color));
+                p.text(pos2(right - 60.0, y(at) + 8.0 * above), Align2::CENTER_CENTER, name, mono(11.0), rgb(item.color));
             }
         }
     }
@@ -103,7 +103,7 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], end: f32, price_at: impl Fn(f64) -> f
     let mut p = a.painter.clone();
     p.multiply_opacity(fade);
     let x = if style.extend_left { a.main.left() } else { first.x.max(a.main.left()) };
-    let right = if style.extend_right { a.main.right() } else { end.clamp(x, a.main.right()) };
+    let right = if style.extend_right { a.main.right() } else { end.max(x).min(a.main.right()) };
     let mut prev: Option<f32> = None;
     let mut written = f32::NAN;
     for level in levels {
@@ -120,7 +120,7 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], end: f32, price_at: impl Fn(f64) -> f
         // A label that would sit on the one before is left out.
         if labels && !((at - written).abs() < 13.0) {
             let (spot, side) = if style.left { (x + 8.0, Align2::LEFT_BOTTOM) } else { (right - 6.0, Align2::RIGHT_BOTTOM) };
-            p.text(pos2(spot, at - 1.0), side, style.label(level.ratio, &price(v)), mono(10.5), color);
+            p.text(pos2(spot, at - 1.0), side, style.label(level.ratio, &price(v)), mono(11.0), color);
             written = at;
         }
         prev = Some(at);
@@ -185,7 +185,7 @@ pub fn pivot_table(a: &Area, d: Bar, values: [Option<f64>; 7], fade: f32) {
     p.multiply_opacity(fade);
     let r = Rect::from_min_size(pos2(a.main.right() - w - 8.0, a.main.top() + 8.0), size);
     p.rect_filled(r, 6.0, pal.panel2.gamma_multiply(0.92));
-    p.text(r.min + vec2(8.0, 6.0), Align2::LEFT_TOP, "YESTERDAY", bold(10.5), pal.mute);
+    p.text(r.min + vec2(8.0, 6.0), Align2::LEFT_TOP, "YESTERDAY", bold(11.0), pal.mute);
     for (i, (name, v, color)) in rows.enumerate() {
         let y = r.top() + 6.0 + h * (i as f32 + 1.0);
         p.text(pos2(r.left() + 8.0, y), Align2::LEFT_TOP, name, bold(11.0), color);
@@ -198,7 +198,7 @@ pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str, line:
     // An empty label draws the shape alone.
     if r.height() < 0.5 {
         across(painter, r.left()..=r.right(), r.center().y, Stroke::new(width(line.0, 1.0), color.gamma_multiply(0.8)), line.1);
-        painter.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, label, mono(10.0), color);
+        painter.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, label, mono(11.0), color);
     } else {
         painter.rect_filled(r, 0.0, color.gamma_multiply(0.24));
         // A box has a border only when one was asked for.
@@ -207,7 +207,7 @@ pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str, line:
                 stroked(painter, vec![a, b], Stroke::new(width(line.0, 1.0), color), line.1);
             }
         }
-        painter.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, label, mono(10.0), color);
+        painter.text(r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER, label, mono(11.0), color);
     }
 }
 

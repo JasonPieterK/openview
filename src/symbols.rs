@@ -45,6 +45,43 @@ impl Kind {
 
 const CURRENCIES: [&str; 14] = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "SGD", "HKD", "CNH", "IDR"];
 
+/// Oil and gas names, with what each one is. Brokers add their own suffixes.
+const ENERGY: [(&str, &str); 11] = [
+    ("USOIL", "US crude oil"),
+    ("XTIUSD", "US crude oil"),
+    ("WTI", "US crude oil"),
+    ("USCRUDE", "US crude oil"),
+    ("UKOIL", "Brent crude oil"),
+    ("XBRUSD", "Brent crude oil"),
+    ("BRENT", "Brent crude oil"),
+    ("UKCRUDE", "Brent crude oil"),
+    ("XNGUSD", "Natural gas"),
+    ("NGAS", "Natural gas"),
+    ("NATGAS", "Natural gas"),
+];
+
+fn energy(name: &str) -> Option<&'static str> {
+    let n = name.to_uppercase();
+    ENERGY.iter().find(|e| n.starts_with(e.0)).map(|e| e.1)
+}
+
+/// The line under a symbol when the broker gives none.
+fn describe(s: &Symbol) -> String {
+    let n = s.name.as_str();
+    if s.src == Source::Binance {
+        let b = base(n);
+        return if b.len() < n.len() { format!("{b} / {}", &n[b.len()..]) } else { n.to_string() };
+    }
+    if let Some(what) = energy(n) {
+        return what.to_string();
+    }
+    let money = |c: &str| CURRENCIES.contains(&c) || c == "XAU" || c == "XAG";
+    match (n.get(..3), n.get(3..)) {
+        (Some(a), Some(b)) if money(a) && money(b) => format!("{a} / {b}"),
+        _ => n.to_string(),
+    }
+}
+
 /// From the broker's folder first, then from the name.
 pub(super) fn kind(s: &Symbol, path: &str) -> Kind {
     if s.src == Source::Binance {
@@ -58,7 +95,7 @@ pub(super) fn kind(s: &Symbol, path: &str) -> Kind {
         Kind::Crypto
     } else if has(&["indic", "index"]) {
         Kind::Indices
-    } else if has(&["energ", "oil"]) {
+    } else if has(&["energ", "oil"]) || (energy(&n).is_some() && !has(&["stock", "share", "equit"])) {
         Kind::Energy
     } else if has(&["stock", "share", "equit"]) {
         Kind::Stocks
@@ -116,7 +153,7 @@ impl Marks {
                     "GBP" => (rgb(120, 70, 160), "£"),
                     "JPY" => (rgb(188, 60, 70), "¥"),
                     "CHF" => (rgb(200, 50, 50), "Fr"),
-                    "AUD" => (rgb(30, 130, 140), "A$"),
+                    "AUD" => (rgb(26, 115, 124), "A$"),
                     "NZD" => (rgb(40, 110, 90), "N$"),
                     "CAD" => (rgb(170, 60, 50), "C$"),
                     _ => (rgb(90, 100, 120), "¤"),
@@ -126,9 +163,9 @@ impl Marks {
             }
             Kind::Metals => {
                 if name.starts_with("XAG") {
-                    (rgb(130, 140, 155), "Ag".into())
+                    (rgb(98, 107, 122), "Ag".into())
                 } else if name.starts_with("XAU") {
-                    (rgb(184, 134, 11), "Au".into())
+                    (rgb(143, 100, 8), "Au".into())
                 } else {
                     (rgb(150, 110, 80), k.glyph().into())
                 }
@@ -188,16 +225,15 @@ impl App {
                 let s = Symbol::new(src, n);
                 let path = self.path_of(&s);
                 let k = kind(&s, path);
-                let desc = match self.trade.specs.get(n).filter(|_| src == Source::Mt5) {
+                let desc = match self.trade.specs.get(n).filter(|x| src == Source::Mt5 && !x.desc.is_empty()) {
                     Some(spec) => spec.desc.clone(),
-                    None => {
-                        let b = base(n);
-                        format!("{b} / {}", &n[b.len()..])
-                    }
+                    None => describe(&s),
                 };
                 if (self.kind_tab.is_some_and(|want| want != k)) || !(q.is_empty() || n.to_uppercase().contains(&q) || desc.to_uppercase().contains(&q)) {
                     continue;
                 }
+                theme::need_glyphs(ctx, &s.name);
+                theme::need_glyphs(ctx, &desc);
                 found.push((k, s, desc));
                 taken += 1;
                 if taken >= 80 {
@@ -223,6 +259,9 @@ impl App {
                 ui.visuals_mut().selection.bg_fill = pal.ink;
                 ui.visuals_mut().selection.stroke.color = pal.panel;
                 ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+                if crate::kit::phone(ui.ctx()) {
+                    ui.spacing_mut().interact_size.y = 44.0;
+                }
                 ui.selectable_value(&mut tab, None, format!("{}  All", icon::LIST));
                 for k in Kind::ALL {
                     ui.selectable_value(&mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
@@ -238,9 +277,10 @@ impl App {
                     if provider != Some(s.src) {
                         provider = Some(s.src);
                         ui.add_space(4.0);
-                        ui.label(RichText::new(src_name(s.src)).font(bold(11.5)).color(pal.mute));
+                        ui.label(RichText::new(src_name(s.src)).font(bold(12.0)).color(pal.mute));
                     }
                     let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {desc}, {}", s.name, src_name(s.src))));
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
@@ -251,10 +291,12 @@ impl App {
                     }
                     self.marks.paint(p, rect.left_center() + vec2(18.0, 0.0), s, &path);
                     p.text(rect.left_center() + vec2(40.0, -8.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
-                    let short: String = desc.chars().take(52).collect();
-                    p.text(rect.left_center() + vec2(40.0, 9.0), Align2::LEFT_CENTER, short, theme::ui_font(11.5), pal.mute);
-                    p.text(rect.right_center() + vec2(-10.0, -8.0), Align2::RIGHT_CENTER, src_name(s.src), theme::ui_font(11.5), pal.ink);
-                    p.text(rect.right_center() + vec2(-10.0, 9.0), Align2::RIGHT_CENTER, k.name(), theme::ui_font(10.5), pal.mute);
+                    let mut job = egui::text::LayoutJob::simple_singleline(desc.clone(), theme::ui_font(12.0), pal.mute);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 160.0).max(60.0));
+                    let words = p.layout_job(job);
+                    p.galley(rect.left_center() + vec2(40.0, 9.0 - words.size().y / 2.0), words, pal.mute);
+                    p.text(rect.right_center() + vec2(-10.0, -8.0), Align2::RIGHT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.ink);
+                    p.text(rect.right_center() + vec2(-10.0, 9.0), Align2::RIGHT_CENTER, k.name(), theme::ui_font(12.0), pal.mute);
                     if res.clicked() {
                         chosen = Some(s.clone());
                     }
@@ -298,5 +340,18 @@ mod tests {
         assert_eq!(kind(&m("é€"), ""), Kind::Other);
         assert_eq!(base("BTCUSDT"), "BTC");
         assert_eq!(base("ETHBTC"), "ETH");
+    }
+
+    #[test]
+    fn descriptions_and_energy() {
+        let m = |n: &str| Symbol::new(Source::Mt5, n);
+        assert_eq!(describe(&m("USDJPY")), "USD / JPY");
+        assert_eq!(describe(&m("XAUUSD")), "XAU / USD");
+        assert_eq!(describe(&m("US500.cash#")), "US500.cash#");
+        assert_eq!(describe(&m("USOIL")), "US crude oil");
+        assert_eq!(describe(&Symbol::new(Source::Binance, "BTCUSDT")), "BTC / USDT");
+        for n in ["USOIL", "UKOIL", "XTIUSD", "XBRUSD", "NGAS", "USOILm"] {
+            assert_eq!(kind(&m(n), ""), Kind::Energy, "{n}");
+        }
     }
 }

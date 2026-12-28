@@ -5,7 +5,7 @@ use crate::motion;
 use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
-use openview::core::{Bar, TIMEFRAMES};
+use openview::core::{Bar, Source, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
 use openview::indicators::{by_id, Art, Output, Style, Zone};
@@ -17,6 +17,7 @@ use openview::state::{ChartType, Pane};
 /// Set from the settings each frame: chart times in UTC.
 pub static UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The narrowest price axis; long prices make it wider.
 const AXIS_W: f32 = 86.0;
 const TIME_H: f32 = 22.0;
 
@@ -66,13 +67,15 @@ pub struct View {
     pub born: std::time::Instant,
     /// When the chart was last waiting for history, so the progress bar can fade out.
     waiting: Option<std::time::Instant>,
+    /// The source said it has no candles, so the fade-in must start again when some come.
+    empty: bool,
     /// Time of the newest signal already announced.
     pub announced: Option<i64>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, announced: None, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: 6.0, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, announced: None, hits: Vec::new(), grab: None }
     }
 }
 
@@ -219,6 +222,15 @@ pub struct Ctx<'a> {
     pub nodata: Option<&'a str>,
 }
 
+/// `clamp` that gives the middle instead of a panic when there is no room.
+fn within(v: f32, lo: f32, hi: f32) -> f32 {
+    if lo > hi {
+        (lo + hi) / 2.0
+    } else {
+        v.clamp(lo, hi)
+    }
+}
+
 pub fn decimals(p: f64) -> usize {
     let a = p.abs();
     if a >= 1000.0 {
@@ -362,6 +374,7 @@ fn rgba(c: [u8; 4]) -> Color32 {
 /// A drawing's words, in its own size, weight, alignment and backing.
 fn label(p: &egui::Painter, at: Pos2, text: &str, look: draw::Look, ink: Color32, right: f32) {
     let font = if look.bold { bold(look.size) } else { ui_font(look.size) };
+    crate::theme::need_glyphs(p.ctx(), text);
     let words = p.layout_no_wrap(text.to_string(), font, ink);
     let size = words.size();
     let shift = match look.align {
@@ -414,7 +427,7 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
                     p.rect_stroke(r, 0.0, Stroke::new(1.0, rgba(*c)), StrokeKind::Inside);
                 }
                 if !text.is_empty() {
-                    p.text(r.center(), Align2::CENTER_CENTER, text, mono(10.5), rgba(*ink));
+                    p.text(r.center(), Align2::CENTER_CENTER, text, mono(11.0), rgba(*ink));
                 }
             }
             Art::Line { a, b, color, width, left, right } => {
@@ -436,7 +449,7 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
                 if !area.expand(40.0).contains(point) {
                     continue;
                 }
-                let g = p.layout_no_wrap(text.clone(), mono(10.5), rgba(*ink));
+                let g = p.layout_no_wrap(text.clone(), mono(11.0), rgba(*ink));
                 let box_ = Rect::from_center_size(point - vec2(0.0, f32::from(*side) * (g.size().y / 2.0 + 7.0)), g.size() + vec2(8.0, 4.0));
                 if let Some(c) = back {
                     p.rect_filled(box_, 3.0, rgba(*c));
@@ -601,14 +614,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     painter.rect_filled(rect, 4.0, pal.panel);
     let ctx = ui.ctx().clone();
     let id = egui::Id::unique(("chart", cx.index));
+    let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
+    let raw = &cx.bars[..total];
+    if !raw.is_empty() && std::mem::take(&mut view.empty) {
+        view.born = std::time::Instant::now();
+    }
     let shown = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.45);
     painter.multiply_opacity(0.15 + 0.85 * shown);
     if cx.active {
         painter.hline(rect.x_range().shrink(rect.width() * 0.35), rect.top() + 1.5, Stroke::new(3.0, pal.accent));
     }
     let tf = TIMEFRAMES[pane.tf].2;
-    let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
-    let raw = &cx.bars[..total];
     let load = ui.scope_id().with(("load", cx.index, &pane.symbol.name, pane.tf));
     if !raw.is_empty() {
         let gone = view.waiting.map_or(1.0, |t| t.elapsed().as_secs_f32() / 0.35);
@@ -618,14 +634,33 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             skeleton(ui, &fading, rect, pal, load, Some(1.0));
         }
     } else {
-        view.born = std::time::Instant::now();
-        view.waiting = Some(view.born);
         match cx.nodata {
-            Some(why) => {
-                painter.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, "MetaTrader has no candles for this timeframe", bold(14.0), pal.ink);
-                painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, format!("{why}. Try a smaller timeframe."), ui_font(12.0), pal.mute);
+            // An answer, not a wait: nothing here moves, so nothing asks for a repaint.
+            Some(_) => {
+                view.empty = true;
+                view.waiting = None;
+                let source = match pane.symbol.src {
+                    Source::Binance => "Binance",
+                    Source::Mt5 => "MetaTrader 5",
+                };
+                // Both lines wrap, so a small chart shows them whole.
+                let lines = [(format!("{source} has no candles for this timeframe"), bold(14.0), pal.ink), ("Try a smaller timeframe.".to_string(), ui_font(12.0), pal.mute)].map(|(text, font, ink)| {
+                    let mut job = egui::text::LayoutJob::simple(text, font, ink, (rect.width() - 24.0).max(60.0));
+                    job.halign = egui::Align::Center;
+                    painter.layout_job(job)
+                });
+                let mut y = rect.center().y - lines.iter().map(|g| g.size().y + 6.0).sum::<f32>() / 2.0;
+                for g in lines {
+                    let high = g.size().y;
+                    painter.galley(pos2(rect.center().x, y), g, pal.ink);
+                    y += high + 6.0;
+                }
             }
-            None => skeleton(ui, &ui.painter_at(rect), rect, pal, load, cx.loading),
+            None => {
+                view.born = std::time::Instant::now();
+                view.waiting = Some(view.born);
+                skeleton(ui, &ui.painter_at(rect), rect, pal, load, cx.loading);
+            }
         }
         painter.text(rect.left_top() + vec2(34.0, 8.0), Align2::LEFT_TOP, &pane.symbol.name, bold(14.0), pal.ink);
         if ui.interact(rect, ui.scope_id().with(("cell", cx.index)), Sense::click()).clicked() {
@@ -644,7 +679,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         raw
     };
 
-    let plot_right = rect.right() - AXIS_W;
+    // Wide enough for the longest tag. Counted in characters, so it does not move with each tick.
+    let prefix = if cx.smc.extremes.on { "High ".len() } else { "Ask ".len() };
+    let chars = cx.alerts.iter().map(|&a| "Alert ".len() + price(a).len()).chain(bars.last().map(|b| prefix + price(b.c).len())).max().unwrap_or(0);
+    let axis_w = (painter.layout_no_wrap("0".repeat(chars), mono(11.0), pal.mute).size().x + 12.0).max(AXIS_W);
+    let plot_right = (rect.right() - axis_w).max(rect.left());
     let width = (plot_right - rect.left()).max(50.0);
     // Oscillator panes under the price pane.
     let subs: Vec<usize> = pane
@@ -712,10 +751,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let off = view.offset;
     let x = move |i: f32| plot_right - ((n as f32 - 1.0 + off - i) + 0.5) * bw;
     let index_at = move |px: f32| n as f32 - 1.0 + off - ((plot_right - px) / bw - 0.5);
-    let from = index_at(rect.left()).floor().max(0.0) as usize;
     let to = (index_at(plot_right).ceil().max(0.0) as usize + 1).min(n);
+    // In a pane with no room for a plot, the left edge can fall after the right one.
+    let from = (index_at(rect.left()).floor().max(0.0) as usize).min(to);
     let half = (bw * 0.35).max(0.5);
-    view.visible = (from.min(to), to);
+    view.visible = (from, to);
 
     // Price scale from bars, overlays and compare line.
     let compare: Vec<f64> = match cx.compare {
@@ -744,7 +784,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .zip(&view.studies)
         .filter(|(s, _)| !s.hidden_on(pane.tf) && custom::info(cx.custom, &s.id).is_some_and(|d| d.1))
         .flat_map(|(_, o)| o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()));
-    let visible = bars[from.min(n)..to].iter().flat_map(|b| [b.h, b.l]);
+    let visible = bars[from..to].iter().flat_map(|b| [b.h, b.l]);
     let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
     // Indicators may widen the scale a little, never flatten the candles.
     if let Some((a, b)) = range(overlay_values.chain(compare.iter().copied())) {
@@ -882,7 +922,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let px = x(i as f32);
         if px > rect.left() + 30.0 && px < plot_right - 30.0 {
             painter.vline(px, plot.y_range(), grid);
-            painter.text(pos2(px, rect.bottom() - TIME_H / 2.0), Align2::CENTER_CENTER, time_label(bars[i].t, tf, false), mono(10.5), pal.mute);
+            painter.text(pos2(px, rect.bottom() - TIME_H / 2.0), Align2::CENTER_CENTER, time_label(bars[i].t, tf, false), mono(11.0), pal.mute);
         }
     }
 
@@ -950,7 +990,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         for &(i, v, high, name) in view.swings.iter().filter(|s| s.0 >= from && s.0 < to) {
             let at = pos2(x(i as f32), scale.y(v) + if high { -9.0 } else { 9.0 });
             if sw.label {
-                p.text(at, Align2::CENTER_CENTER, name, bold(10.0), extras::rgb(sw.color));
+                p.text(at, Align2::CENTER_CENTER, name, bold(11.0), extras::rgb(sw.color));
             } else {
                 p.circle_filled(at, 2.5, extras::rgb(sw.color));
             }
@@ -973,13 +1013,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
 
-    // The forming candle glides to each new tick.
-    let mut last = bars[n - 1];
-    last.c = motion::follow(&ctx, id.with(("last", last.t, &pane.symbol.name, pane.tf)), last.c, 12.0);
-    let eased = |i: usize| if i == n - 1 { last } else { bars[i] };
+    // The newest candle shows the real price at once: a glide would show prices that never traded.
+    let last = bars[n - 1];
 
     // Price.
-    let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(eased(i).c)));
+    let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(bars[i].c)));
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
             paint_art(&clip, &o.art, true, &|i| x(i as f32), &|v| scale.y(v), half);
@@ -992,7 +1030,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             // New history is drawn in from the left.
             let drawn = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.7);
             for i in from..from + ((to.saturating_sub(from)) as f32 * drawn).ceil() as usize {
-                let b = &eased(i);
+                let b = &bars[i];
                 let up = b.c >= b.o;
                 let [color, wick, border] = recolor.and_then(|c| c.get(i).copied().flatten()).map_or(pal.candle[usize::from(!up)], |c| [rgba(c); 3]);
                 let cx_ = x(i as f32).round() + 0.5;
@@ -1130,7 +1168,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let color = if now.over { color.gamma_multiply(0.45) } else { color };
                 let y = scale.y(price_at);
                 over.line_segment([pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.6)));
-                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}{closed}", price(price_at)), mono(10.5), color);
+                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}{closed}", price(price_at)), mono(11.0), color);
             }
         }
         for s in r.signals.iter().filter(|s| s.index >= from && s.index < to && s.index < n) {
@@ -1228,7 +1266,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Choosing where replay starts: what would be hidden is greyed.
     if view.pick {
         if let Some(p) = hover {
-            let i = index_at(p.x).round().clamp(1.0, (n - 1) as f32);
+            let i = within(index_at(p.x).round(), 1.0, (n - 1) as f32);
             let at = x(i) + bw / 2.0;
             painter.rect_filled(Rect::from_min_max(pos2(at, rect.top()), pos2(plot_right, rect.bottom() - TIME_H)), 0.0, pal.bg.gamma_multiply(0.72));
             painter.vline(at, rect.top()..=rect.bottom() - TIME_H, Stroke::new(2.0, pal.accent));
@@ -1280,7 +1318,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let stroke = Stroke::new(if res.hovered() || dragged.is_some() { 1.8 } else { 1.0 }, color);
                 painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], stroke);
                 let text = match k {
-                    0 => format!("{side} {}   {total:+.2}", p.volume),
+                    0 => format!("{side} {}   {total:+.2}", crate::app::trade::lots(p.volume)),
                     _ => {
                         let at = scale.value(y);
                         let money = (at - p.open) * if p.buy { 1.0 } else { -1.0 } * p.volume * t.per_unit;
@@ -1326,7 +1364,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             let ink = look.color.map_or(pal.line, extras::rgb);
             extras::stroked(&c, vec![pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(look.width.unwrap_or(1.0), ink), look.dash);
-            painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(10.0), pal.mute);
+            painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(11.0), pal.mute);
         }
         paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
         let rsi = pane.studies[si].id == "rsi";
@@ -1363,11 +1401,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let dir = if bull { 1.0 } else { -1.0 };
                 let at = pos2(to_at.x, (to_at.y + 14.0 * dir).clamp(r.top() + 9.0, r.bottom() - 9.0));
                 c.rect_filled(Rect::from_center_size(at, vec2(32.0, 15.0)), 3.0, color);
-                c.text(at, Align2::CENTER_CENTER, if bull { "Bull" } else { "Bear" }, bold(10.0), pal.panel);
+                c.text(at, Align2::CENTER_CENTER, if bull { "Bull" } else { "Bear" }, bold(11.0), pal.panel);
             }
         }
         if o.levels.is_empty() {
-            painter.text(pos2(plot_right + 6.0, r.top() + 10.0), Align2::LEFT_CENTER, compact(b), mono(10.0), pal.mute);
+            painter.text(pos2(plot_right + 6.0, r.top() + 10.0), Align2::LEFT_CENTER, compact(b), mono(11.0), pal.mute);
         }
         readout.push((r, s));
     }
@@ -1478,7 +1516,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 Prim::Level(a, b, k) => {
                     stroke(&[pt(a), pt(b)], extras::rgb(cx.smc.fib_levels[*k].color));
                 }
-                Prim::Fill(q) => {
+                Prim::Fill(q) | Prim::Wash(q) => {
                     clip.add(Shape::convex_polygon(q.iter().map(pt).collect(), line.gamma_multiply(0.12), Stroke::NONE));
                 }
                 Prim::Band(q, k) => {
@@ -1486,16 +1524,20 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 }
                 Prim::Tag(a, t, k, before) => {
                     let (at, side) = if *before { (pos2(a.0 - 6.0, a.1 - 1.0), Align2::RIGHT_BOTTOM) } else { (pos2(a.0 + 8.0, a.1 - 1.0), Align2::LEFT_BOTTOM) };
-                    clip.text(at, side, t, mono(10.5), look.text.map_or(extras::rgb(cx.smc.fib_levels[*k].color), rgba));
+                    clip.text(at, side, t, mono(11.0), look.text.map_or(extras::rgb(cx.smc.fib_levels[*k].color), rgba));
                 }
                 Prim::Path(v) => {
                     stroke(&v.iter().map(pt).collect::<Vec<_>>(), line);
                 }
-                Prim::Label(a, t) => label(&clip, pos2(a.0, a.1), t, look, ink, plot_right),
+                Prim::Label(a, t) => {
+                    // The words and price of a horizontal line always end at the right edge.
+                    let look = if d.tool == Tool::HLine { draw::Look { align: 2, ..look } } else { look };
+                    label(&clip, pos2(a.0, a.1), t, look, ink, plot_right);
+                }
             }
         }
         // Words typed on any other drawing sit at the middle of its first two points.
-        let own = cx.drawings.get(i).filter(|d| d.tool != Tool::Text && !d.text.is_empty());
+        let own = cx.drawings.get(i).filter(|d| !matches!(d.tool, Tool::Text | Tool::HLine | Tool::PriceLabel) && !d.text.is_empty());
         if let (Some(d), Some(a)) = (own, pts.first()) {
             let b = pts.get(1).unwrap_or(a);
             label(&clip, pos2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), &d.text, look, ink, plot_right);
@@ -1534,7 +1576,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         let label = time_label(time_of(bars, tf, i), tf, true);
         let g = painter.layout_no_wrap(label, mono(11.0), pal.panel);
-        let r = Rect::from_center_size(pos2(px.clamp(rect.left() + 70.0, plot_right - 40.0), rect.bottom() - TIME_H / 2.0), g.size() + vec2(10.0, 4.0));
+        let r = Rect::from_center_size(pos2(within(px, rect.left() + 70.0, plot_right - 40.0), rect.bottom() - TIME_H / 2.0), g.size() + vec2(10.0, 4.0));
         painter.rect_filled(r, 3.0, pal.ink);
         painter.galley(r.min + vec2(5.0, 2.0), g, pal.panel);
     }
@@ -1638,7 +1680,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         // Long rows stop at the price scale.
         let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(plot_right - 2.0, rect.bottom())));
         let g = painter.layout_no_wrap(text, mono(11.0), color);
-        let row = Rect::from_min_size(pos, vec2(g.size().x + 62.0, 17.0));
+        let row = Rect::from_min_size(pos, vec2(g.size().x + 80.0, 17.0));
         let over = ui.rect_contains_pointer(row);
         if over {
             painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
@@ -1649,15 +1691,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if over || on == Some(false) {
             let mut bx = pos.x + g.size().x + 8.0;
             let eye_glyph = if on == Some(false) { icon::EYE_SLASH } else { icon::EYE };
-            for (glyph, show, out) in [(eye_glyph, on.is_some(), &mut eye), (icon::GEAR_SIX, edit, &mut e), (icon::X, true, &mut r)] {
+            for (glyph, verb, show, out) in [(eye_glyph, "Show or hide", on.is_some(), &mut eye), (icon::GEAR_SIX, "Settings of", edit, &mut e), (icon::X, "Remove", true, &mut r)] {
                 if !show {
                     continue;
                 }
-                let at = Rect::from_min_size(pos2(bx, pos.y), vec2(16.0, 17.0));
+                let at = Rect::from_min_size(pos2(bx, pos.y), vec2(24.0, 18.0));
                 let res = ui.interact(at, ui.scope_id().with((cx.index, pos.y as i32, glyph)), Sense::click());
                 painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(12.0), if res.hovered() { pal.ink } else { pal.mute });
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {}", g.text())));
                 *out = res.clicked();
-                bx += 18.0;
+                bx += 24.0;
             }
         }
         (eye, e, r)
@@ -1680,11 +1723,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             // One press leaves only the lines; it stays in view, past the hover buttons.
             let wide = painter.layout_no_wrap(name.to_string(), mono(11.0), pal.ink).size().x;
-            let at = Rect::from_min_size(pos2(pos.x + wide + 48.0, pos.y), vec2(58.0, 17.0));
+            let at = Rect::from_min_size(pos2(pos.x + wide + 60.0, pos.y), vec2(58.0, 18.0));
             let res = ui.interact(at, ui.scope_id().with((cx.index, "fib-fill", ext)), Sense::click()).on_hover_text("Turn the colour between the lines on or off");
             painter.rect_filled(at, 8.0, pal.panel2);
             let (glyph, ink) = if smc.fib_style.fill { (icon::PAINT_BUCKET, pal.ink) } else { (icon::LINE_SEGMENTS, pal.mute) };
-            painter.text(at.center(), Align2::CENTER_CENTER, format!("{glyph} {}", if smc.fib_style.fill { "Fill" } else { "Lines" }), ui_font(10.5), ink);
+            painter.text(at.center(), Align2::CENTER_CENTER, format!("{glyph} {}", if smc.fib_style.fill { "Fill" } else { "Lines" }), ui_font(11.0), ink);
             if res.clicked() {
                 actions.push(Action::FibFill);
             }
@@ -1753,6 +1796,13 @@ mod tests {
         for i in [-3.0f32, 0.0, 4.5, 9.0, 14.0] {
             assert!((index_of(&bars, 60, time_of(&bars, 60, i)) - i).abs() < 0.02, "{i}");
         }
+    }
+
+    #[test]
+    fn within_never_panics_without_room() {
+        assert_eq!(within(5.0, 0.0, 10.0), 5.0);
+        assert_eq!(within(-5.0, 0.0, 10.0), 0.0);
+        assert_eq!(within(5.0, 70.0, 20.0), 45.0);
     }
 
     #[test]

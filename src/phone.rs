@@ -15,8 +15,9 @@ impl App {
             if self.home {
                 ui.label(RichText::new(format!("{}  Home", icon::HOUSE)).font(bold(16.0)));
             } else {
-                let text = RichText::new(format!("      {}", symbol.name)).font(bold(15.0));
+                let text = RichText::new(format!("      {}", short(&symbol.name))).font(bold(15.0));
                 let res = ui.add(egui::Button::new(text).fill(pal.panel2).min_size(vec2(0.0, 40.0)));
+                let res = named(res, &format!("Change symbol, now {}", symbol.name));
                 let path = self.path_of(&symbol).to_string();
                 self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
                 if res.clicked() {
@@ -37,7 +38,7 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let big = |glyph: &str| egui::Button::new(RichText::new(glyph).size(20.0)).min_size(vec2(40.0, 40.0));
-                ui.menu_button(RichText::new(icon::LIST).size(20.0), |ui| {
+                let menu = ui.menu_button(RichText::new(icon::LIST).size(20.0), |ui| {
                     ui.set_min_width(220.0);
                     let item = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(210.0, 40.0))).clicked();
                     if item(ui, &format!("{}  {}", icon::HOUSE, if self.home { "Back to chart" } else { "Home dashboard" })) {
@@ -87,7 +88,8 @@ impl App {
                         ui.close();
                     }
                 });
-                if !self.home && ui.add(big(icon::FUNCTION)).on_hover_text("Indicators").clicked() {
+                named(menu.response, "Menu");
+                if !self.home && named(ui.add(big(icon::FUNCTION)).on_hover_text("Indicators"), "Indicators").clicked() {
                     self.indicators_open = true;
                 }
             });

@@ -355,26 +355,45 @@ impl App {
 
     /// Who is signed in, and what the account does.
     pub(super) fn account_body(&mut self, ui: &mut egui::Ui) {
-        let Some(a) = &mut self.account else {
-            ui.label("The demo has no account.");
-            return;
-        };
-        let Some(email) = a.email.clone() else {
-            ui.label("Sign in to keep layouts, drawings and settings on all your devices.");
-            if ui.button(format!("{}  Sign in or create an account", icon::USER_CIRCLE)).clicked() {
-                self.account_open = true;
-            }
-            return;
-        };
-        ui.label(format!("{}  Signed in as {email}", icon::USER_CIRCLE));
-        ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
-        if cfg!(not(target_os = "android")) {
-            ui.horizontal(|ui| {
-                kit::toggle(ui, icon::DEVICE_MOBILE, "Send prices to my phone", "Gold and forex, while this PC is on", &mut self.state.phone_relay);
-                help(ui, "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.");
+        let email = self.account.as_ref().and_then(|a| a.email.clone());
+        let Some(email) = email else {
+            // One group: two thirds of the box, not one long line.
+            ui.set_max_width(ui.available_width().min(520.0));
+            kit::group(ui, "Your account", |ui| {
+                if self.account.is_none() {
+                    ui.label("The demo has no account.");
+                    return;
+                }
+                ui.label("Sign in to keep layouts, drawings and settings on all your devices.");
+                if ui.button(format!("{}  Sign in or create an account", icon::USER_CIRCLE)).clicked() {
+                    self.account_open = true;
+                }
             });
-        }
-        ui.add_space(8.0);
+            return;
+        };
+        super::settings::two(ui, |ui, side| {
+            if side == 0 {
+                kit::group(ui, "Your account", |ui| {
+                    ui.label(format!("{}  Signed in as {email}", icon::USER_CIRCLE));
+                    ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
+                    if cfg!(not(target_os = "android")) {
+                        let help_text = "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.";
+                        kit::toggle(ui, icon::DEVICE_MOBILE, "Send prices to my phone", "Gold and forex, while this PC is on", &mut self.state.phone_relay);
+                        // Under the row: the row takes the whole width.
+                        ui.horizontal(|ui| {
+                            help(ui, help_text);
+                            ui.label(RichText::new("How the phone gets prices").size(12.0));
+                        });
+                    }
+                });
+            } else {
+                kit::group(ui, "Manage", |ui| self.account_actions(ui));
+            }
+        });
+    }
+
+    fn account_actions(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = &mut self.account else { return };
         ui.horizontal_wrapped(|ui| {
             if ui.button(format!("{}  Delete account", icon::TRASH)).on_hover_text("Opens a mail that asks us to delete the account and its data").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("mailto:support@360framed.com?subject=Delete%20my%20OpenView%20account"));
@@ -470,7 +489,7 @@ impl App {
             let eye_id = egui::Id::unique("show-password");
             let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
             ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(!shown).desired_width(200.0));
-            if ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }).on_hover_text("Show or hide the password").clicked() {
+            if kit::name(ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }), "Show or hide the password").on_hover_text("Show or hide the password").clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(eye_id, !shown));
             }
             if ui.add_enabled(self.login[1].len() >= 8, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
@@ -494,7 +513,7 @@ impl App {
             behind.set_clip_rect(ui.ctx().viewport_rect());
             behind.rect_filled(ui.ctx().viewport_rect(), 0.0, pal.bg);
             ui.interact(screen, ui.scope_id().with("shield"), Sense::click_and_drag());
-            let back = Rect::from_min_size(screen.min + vec2(16.0, 16.0), vec2(90.0, 30.0));
+            let back = Rect::from_min_size(screen.min + vec2(16.0, 16.0), vec2(90.0, if kit::phone(ctx) { 44.0 } else { 30.0 }));
             close = ui.put(back, egui::Button::new(format!("{}  Back", icon::ARROW_LEFT))).clicked();
             let wide = (screen.width() - 32.0).min(400.0);
             let column = Rect::from_min_size(pos2(screen.center().x - wide / 2.0, screen.top() + (screen.height() * 0.08).max(48.0)), vec2(wide, screen.height()));
@@ -557,7 +576,7 @@ impl App {
             }
         }
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("By continuing you accept the terms and privacy policy, in Settings, Legal.").size(11.5).color(pal.mute));
+            ui.label(RichText::new("By continuing you accept the terms and privacy policy, in Settings, Legal.").size(12.0).color(pal.mute));
             ui.label(RichText::new("or with email").size(12.0).color(pal.mute));
         });
         let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hide: bool| {
@@ -570,7 +589,7 @@ impl App {
         let eye = Rect::from_center_size(pos2(typed.rect.right() - 20.0, typed.rect.center().y), vec2(34.0, typed.rect.height()));
         let glyph = if shown { icon::EYE_SLASH } else { icon::EYE };
         let tip = if shown { "Hide the password" } else { "Show the password" };
-        if ui.put(eye, egui::Button::new(RichText::new(glyph).size(17.0).color(pal.mute)).frame(false)).on_hover_text(tip).clicked() {
+        if kit::name(ui.put(eye, egui::Button::new(RichText::new(glyph).size(17.0).color(pal.mute)).frame(false)), tip).on_hover_text(tip).clicked() {
             shown = !shown;
             ui.ctx().data_mut(|d| d.insert_temp(eye_id, shown));
         }

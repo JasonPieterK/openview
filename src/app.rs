@@ -107,6 +107,8 @@ pub struct App {
     alert_price: String,
     layout_name: String,
     toast: Option<(String, Instant)>,
+    /// Drawings the trash button removed, under which symbol and when, for Undo.
+    wiped: Option<(String, Vec<openview::draw::Drawing>, Instant)>,
     replayed: Instant,
     speed: f32,
     /// The newest deal seen, to notice a stop or target being hit.
@@ -118,7 +120,8 @@ pub struct App {
     styled: (f32, bool, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
-    toast_text: String,
+    /// The toast's text and the Undo offer's count, kept while they fade out.
+    toast_shown: (Option<String>, Option<usize>),
     picking_last: &'static str,
     editing_last: usize,
     ghosts: motion::Ghosts,
@@ -201,6 +204,7 @@ fn tool_glyph(t: Tool) -> &'static str {
         Tool::FibFan => icon::ANGLE,
         Tool::FibTimeZones => icon::COLUMNS,
         Tool::Rect => icon::RECTANGLE,
+        Tool::Highlight => icon::HIGHLIGHTER,
         Tool::Ellipse => icon::CIRCLE,
         Tool::Triangle => icon::TRIANGLE,
         Tool::Brush => icon::PAINT_BRUSH,
@@ -230,7 +234,54 @@ fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool
     if on {
         b = b.fill(pal.accent);
     }
-    ui.add(b).on_hover_text(tip).clicked()
+    named(ui.add(b).on_hover_text(tip), tip).clicked()
+}
+
+/// Gives an icon-only control a name for screen readers.
+fn named(res: egui::Response, name: &str) -> egui::Response {
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, res.enabled(), name));
+    res
+}
+
+/// A symbol name cut to what the top bar has room for.
+fn short(name: &str) -> String {
+    match name.char_indices().nth(14) {
+        Some(_) => name.chars().take(13).chain(['\u{2026}']).collect(),
+        None => name.to_string(),
+    }
+}
+
+/// The buttons at the right of the top bar, beside the gear.
+#[derive(Clone, Copy, PartialEq)]
+enum Extra {
+    Watchlist,
+    Theme,
+    Tags,
+    Ticket,
+    Layouts,
+    Setup,
+    Percent,
+    Log,
+}
+
+/// How many of the top bar's extras fit beside the gear, most wanted first. Once one
+/// is left out, the "more" button needs room too.
+fn fitting(room: f32, widths: &[f32]) -> usize {
+    const ICON: f32 = 42.0;
+    if ICON + widths.iter().sum::<f32>() <= room {
+        return widths.len();
+    }
+    let mut used = 2.0 * ICON;
+    widths.iter().take_while(|&&w| {
+        used += w;
+        used <= room
+    }).count()
+}
+
+/// Puts deleted drawings back under `key`, before any drawn since.
+fn put_back<T>(all: &mut BTreeMap<String, Vec<T>>, key: String, mut old: Vec<T>) {
+    old.append(all.entry(key.clone()).or_default());
+    all.insert(key, old);
 }
 
 /// A window that eases in from just below its place and eases out again.
@@ -345,7 +396,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
     let origin_id = egui::Id::unique((id, "origin"));
     let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
     let origin = ctx.data_mut(|d| {
-        if t < 0.15 && *open && d.get_temp::<f32>(origin_id.with("t")).is_none_or(|was| was <= 0.15) {
+        if t < 0.5 && *open && d.get_temp::<f32>(origin_id.with("t")).is_none_or(|was| was < 0.5 && was <= t) {
             d.insert_temp(origin_id, pressed);
         }
         d.insert_temp(origin_id.with("t"), if t >= 1.0 { 1.0_f32 } else { t });
@@ -503,6 +554,7 @@ impl App {
             alert_price: String::new(),
             layout_name: String::new(),
             toast: None,
+            wiped: None,
             replayed: Instant::now(),
             speed: 1.0,
             last_deal: None,
@@ -510,7 +562,7 @@ impl App {
             signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
-            toast_text: String::new(),
+            toast_shown: (None, None),
             picking_last: "",
             editing_last: 0,
             ghosts: Default::default(),
@@ -728,7 +780,8 @@ impl App {
                 return;
             }
             let symbol = self.state.layout.panes[i].symbol.clone();
-            let res = ui.add(egui::Button::new(RichText::new(format!("      {}", symbol.name)).font(bold(14.0))).fill(pal.panel2)).on_hover_text("Change symbol");
+            let res = ui.add(egui::Button::new(RichText::new(format!("      {}", short(&symbol.name))).font(bold(14.0))).fill(pal.panel2)).on_hover_text(format!("Change symbol: {}", symbol.name));
+            let res = named(res, &format!("Change symbol, now {}", symbol.name));
             let path = self.path_of(&symbol).to_string();
             self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
             if res.clicked() {
@@ -771,25 +824,27 @@ impl App {
             }
             ui.separator();
             let kind = self.state.layout.panes[i].kind;
-            let named = |k: ChartType| format!("{}  {}", kind_glyph(k), k.name());
-            let kinds = egui::ComboBox::from_id_salt("kind").height(360.0).selected_text(named(kind)).show_ui(ui, |ui| {
+            let kind_row = |k: ChartType| format!("{}  {}", kind_glyph(k), k.name());
+            // 520: the seven buttons after it, then the gear and "more".
+            let face = if ui.available_width() < 520.0 { kind_glyph(kind).to_string() } else { kind_row(kind) };
+            let kinds = egui::ComboBox::from_id_salt("kind").height(360.0).selected_text(face).show_ui(ui, |ui| {
                 for k in ChartType::ALL {
-                    ui.selectable_value(&mut self.state.layout.panes[i].kind, k, named(k));
+                    ui.selectable_value(&mut self.state.layout.panes[i].kind, k, kind_row(k));
                 }
             });
-            kinds.response.on_hover_text("Chart type");
+            kinds.response.on_hover_text(format!("Chart type: {}", kind.name()));
             if self.state.layout.panes[i].kind != kind {
                 self.views[i].born = Instant::now();
             }
-            if ui.button(label(icon::NEWSPAPER, "News")).on_hover_text("Economic news: coming and past").clicked() {
+            if named(ui.button(label(icon::NEWSPAPER, "News")).on_hover_text("Economic news: coming and past"), "News").clicked() {
                 self.news_open = !self.news_open;
             }
-            if ui.button(label(icon::FUNCTION, "Indicators")).on_hover_text("Indicators").clicked() {
+            if named(ui.button(label(icon::FUNCTION, "Indicators")).on_hover_text("Indicators"), "Indicators").clicked() {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
             let on = self.state.signals.on;
-            if ui.selectable_label(on, label(icon::SIGNPOST, "Signals")).on_hover_text("Buy and sell signals on or off").clicked() {
+            if named(ui.selectable_label(on, label(icon::SIGNPOST, "Signals")).on_hover_text("Buy and sell signals on or off"), "Buy and sell signals").clicked() {
                 self.state.signals.on = !on;
                 self.views.iter_mut().for_each(|v| {
                     v.dirty = true;
@@ -799,101 +854,161 @@ impl App {
             if tool_button(ui, pal, icon::SLIDERS_HORIZONTAL, "Signal settings", false) {
                 self.signals_open = !self.signals_open;
             }
-            if ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare").clicked() {
+            if named(ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare"), "Compare").clicked() {
                 self.picking = Some(Picking::Compare);
                 self.query.clear();
             }
-            if ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert").clicked() {
+            if named(ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert"), "Price alert").clicked() {
                 self.alert_open = true;
                 let key = self.key(i);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
             }
             let replaying = self.views[i].replay.is_some() || self.views[i].pick;
-            if ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there").clicked() {
+            if named(ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there"), "Replay").clicked() {
                 let v = &mut self.views[i];
                 v.pick = !replaying;
                 v.replay = None;
                 v.playing = false;
                 v.dirty = true;
             }
+            // What does not fit goes into "more", so the two ends never overlap.
+            use Extra::*;
+            const WANTED: [Extra; 8] = [Watchlist, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            let widths = WANTED.map(|e| match e {
+                Setup if roomy => 112.0,
+                Percent => 36.0,
+                _ => 42.0,
+            });
+            let shown = &WANTED[..fitting(ui.available_width(), &widths)];
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                if tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) {
-                    self.state.show_watch = !self.state.show_watch;
+                const ORDER: [Extra; 8] = [Watchlist, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
+                    self.top_extra(ui, pal, e, false, roomy);
                 }
-                let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
-                if tool_button(ui, pal, glyph, tip, false) {
-                    self.state.dark = !self.state.dark;
-                }
-                if tool_button(ui, pal, icon::TAG, "Hide or show indicator names", self.state.hide_tags) {
-                    self.state.hide_tags = !self.state.hide_tags;
-                }
-                if tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", self.state.hide_ticket) {
-                    self.state.hide_ticket = !self.state.hide_ticket;
-                }
-                ui.menu_button(RichText::new(icon::LAYOUT).size(18.0), |ui| {
-                    for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
-                        if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
-                            self.set_count(n);
-                        }
-                    }
-                    ui.checkbox(&mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
-                        if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
-                            self.state.saved.insert(self.layout_name.trim().to_string(), self.state.layout.clone());
-                            self.layout_name.clear();
+                if shown.len() < ORDER.len() {
+                    let more = ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
+                        for e in ORDER.into_iter().filter(|e| !shown.contains(e)) {
+                            self.top_extra(ui, pal, e, true, roomy);
                         }
                     });
-                    let names: Vec<String> = self.state.saved.keys().cloned().collect();
-                    for name in names {
-                        ui.horizontal(|ui| {
-                            if ui.button(&name).clicked() {
-                                if let Some(l) = self.state.saved.get(&name) {
-                                    self.state.layout = l.clone();
-                                    self.state.sanitize();
-                                    self.active = 0;
-                                    self.views.iter_mut().for_each(View::reset);
-                                }
-                            }
-                            if ui.small_button(icon::TRASH).on_hover_text("Delete layout").clicked() {
-                                self.state.saved.remove(&name);
-                            }
-                        });
+                    let p = &self.state.layout.panes[self.active];
+                    let hides = p.log && !shown.contains(&Log) || p.percent && !shown.contains(&Percent);
+                    if hides {
+                        ui.painter().circle_filled(more.response.rect.right_top() + vec2(-5.0, 5.0), 3.0, pal.accent);
                     }
-                });
-                ui.menu_button(label(icon::STAR, "My setup"), |ui| {
-                    if ui.button(format!("{}  Apply my daily setup", icon::MAGIC_WAND)).on_hover_text("MA cross, RSI, structure, zones, Fibonacci and levels in one tap").clicked() {
-                        self.state.apply_setup(self.active);
-                        self.views.iter_mut().for_each(|v| v.dirty = true);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(format!("{}  Structure and zones", icon::STACK)).on_hover_text("BOS, CHoCH, FVG, order blocks, zones, pivot: switches and colours").clicked() {
-                        self.smc_open = true;
-                        ui.close();
-                    }
-                    if ui.button(format!("{}  Colours", icon::PALETTE)).on_hover_text("Candles, background, lines: your own colours, saved by name").clicked() {
-                        self.colours_open = true;
-                        ui.close();
-                    }
-                    if ui.button(format!("{}  Edit levels", icon::RULER)).on_hover_text("Type your own support, pivot and resistance prices").clicked() {
-                        let set = self.state.levels.get(&drawing_key(&self.state.layout.panes[self.active].symbol)).copied().unwrap_or_default();
-                        self.level_text = set.map(|v| if v > 0.0 { v.to_string() } else { String::new() });
-                        self.levels_open = true;
-                        ui.close();
-                    }
-                })
-                .response
-                .on_hover_text("My setup, structure and zones");
-                let p = &mut self.state.layout.panes[self.active];
-                ui.toggle_value(&mut p.percent, "%").on_hover_text("Percent scale");
-                ui.toggle_value(&mut p.log, "Log").on_hover_text("Logarithmic scale");
+                    let tip = if hides { "More. A percent or logarithmic scale is on." } else { "More" };
+                    named(more.response.on_hover_text(tip), tip);
+                }
             });
         });
+    }
+
+    /// One of the top bar's extras: a button in the bar, or a row in the "more" menu.
+    fn top_extra(&mut self, ui: &mut egui::Ui, pal: Palette, extra: Extra, menu: bool, roomy: bool) {
+        let i = self.active;
+        let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
+        let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
+        match extra {
+            Extra::Watchlist => {
+                let hit = if menu { item(ui, icon::SIDEBAR_SIMPLE, "Show or hide watchlist") } else { tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) };
+                self.state.show_watch ^= hit;
+            }
+            Extra::Theme => {
+                let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
+                let hit = if menu { item(ui, glyph, tip) } else { tool_button(ui, pal, glyph, tip, false) };
+                self.state.dark ^= hit;
+            }
+            Extra::Tags => {
+                let hidden = self.state.hide_tags;
+                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", hidden) };
+                self.state.hide_tags ^= hit;
+            }
+            Extra::Ticket => {
+                let hidden = self.state.hide_ticket;
+                let hit = if menu { item(ui, icon::ARROWS_DOWN_UP, &format!("{} buy and sell", verb(hidden))) } else { tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", hidden) };
+                self.state.hide_ticket ^= hit;
+            }
+            Extra::Layouts => {
+                let face = if menu { RichText::new(format!("{}  Layouts", icon::LAYOUT)) } else { RichText::new(icon::LAYOUT).size(18.0) };
+                let res = ui.menu_button(face, |ui| self.layouts_menu(ui)).response;
+                named(res.on_hover_text("Layouts"), "Layouts");
+            }
+            Extra::Setup => {
+                let face = if menu || roomy { format!("{}  My setup", icon::STAR) } else { icon::STAR.to_string() };
+                let res = ui.menu_button(face, |ui| self.setup_menu(ui)).response;
+                named(res.on_hover_text("My setup, structure and zones"), "My setup");
+            }
+            Extra::Percent => {
+                let p = &mut self.state.layout.panes[i];
+                let face = if menu { "%  Percent scale" } else { "%" };
+                named(ui.toggle_value(&mut p.percent, face).on_hover_text("Percent scale"), "Percent scale");
+            }
+            Extra::Log => {
+                let p = &mut self.state.layout.panes[i];
+                let face = if menu { "Logarithmic scale" } else { "Log" };
+                named(ui.toggle_value(&mut p.log, face).on_hover_text("Logarithmic scale"), "Logarithmic scale");
+            }
+        }
+    }
+
+    fn layouts_menu(&mut self, ui: &mut egui::Ui) {
+        for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
+            if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
+                self.set_count(n);
+            }
+        }
+        ui.checkbox(&mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
+            if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
+                self.state.saved.insert(self.layout_name.trim().to_string(), self.state.layout.clone());
+                self.layout_name.clear();
+            }
+        });
+        let names: Vec<String> = self.state.saved.keys().cloned().collect();
+        for name in names {
+            theme::need_glyphs(ui.ctx(), &name);
+            ui.horizontal(|ui| {
+                if ui.button(&name).clicked() {
+                    if let Some(l) = self.state.saved.get(&name) {
+                        self.state.layout = l.clone();
+                        self.state.sanitize();
+                        self.active = 0;
+                        self.views.iter_mut().for_each(View::reset);
+                    }
+                }
+                if named(ui.small_button(icon::TRASH).on_hover_text("Delete layout"), "Delete layout").clicked() {
+                    self.state.saved.remove(&name);
+                }
+            });
+        }
+    }
+
+    fn setup_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button(format!("{}  Apply my daily setup", icon::MAGIC_WAND)).on_hover_text("MA cross, RSI, structure, zones, Fibonacci and levels in one tap").clicked() {
+            self.state.apply_setup(self.active);
+            self.views.iter_mut().for_each(|v| v.dirty = true);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(format!("{}  Structure and zones", icon::STACK)).on_hover_text("BOS, CHoCH, FVG, order blocks, zones, pivot: switches and colours").clicked() {
+            self.smc_open = true;
+            ui.close();
+        }
+        if ui.button(format!("{}  Colours", icon::PALETTE)).on_hover_text("Candles, background, lines: your own colours, saved by name").clicked() {
+            self.colours_open = true;
+            ui.close();
+        }
+        if ui.button(format!("{}  Edit levels", icon::RULER)).on_hover_text("Type your own support, pivot and resistance prices").clicked() {
+            let set = self.state.levels.get(&drawing_key(&self.state.layout.panes[self.active].symbol)).copied().unwrap_or_default();
+            self.level_text = set.map(|v| if v > 0.0 { v.to_string() } else { String::new() });
+            self.levels_open = true;
+            ui.close();
+        }
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -911,7 +1026,7 @@ impl App {
                     (icon::LINE_SEGMENT, "Lines", &[Tool::Trend, Tool::Ray, Tool::Extended, Tool::Arrow, Tool::HLine, Tool::HRay, Tool::VLine, Tool::Cross]),
                     (icon::GIT_FORK, "Channels", &[Tool::Channel, Tool::Pitchfork]),
                     (icon::CHART_BAR_HORIZONTAL, "Fibonacci", &[Tool::FibRetracement, Tool::FibExtension, Tool::FibFan, Tool::FibTimeZones]),
-                    (icon::RECTANGLE, "Shapes", &[Tool::Rect, Tool::Ellipse, Tool::Triangle, Tool::Brush]),
+                    (icon::RECTANGLE, "Shapes", &[Tool::Rect, Tool::Highlight, Tool::Ellipse, Tool::Triangle, Tool::Brush]),
                     (icon::TEXT_T, "Labels", &[Tool::Text, Tool::PriceLabel]),
                     (icon::RULER, "Measure", &[Tool::Measure]),
                 ];
@@ -927,11 +1042,13 @@ impl App {
                     if on {
                         b = b.fill(pal.accent);
                     }
-                    let res = ui.add(b).on_hover_text(format!("{title}: {}", shown.name()));
+                    let tip = format!("{title}: {}", shown.name());
+                    let res = named(ui.add(b).on_hover_text(&tip), &tip);
                     let mut picked = res.clicked().then_some(shown);
                     if tools.len() > 1 {
-                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(if flat { vec2(10.0, 28.0) } else { vec2(32.0, 10.0) }).small();
-                        let more = ui.add(more).on_hover_text(format!("All {}", title.to_lowercase()));
+                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(if flat { vec2(24.0, 28.0) } else { vec2(32.0, 24.0) }).small();
+                        let all = format!("All {}", title.to_lowercase());
+                        let more = named(ui.add(more).on_hover_text(&all), &all);
                         egui::Popup::menu(&more).align(if flat { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::RIGHT_START }).show(|ui| {
                             for &t in tools {
                                 if ui.selectable_label(self.tool == Some(t), format!("{}   {}", tool_glyph(t), t.name())).clicked() {
@@ -956,7 +1073,9 @@ impl App {
                     self.delete_selected();
                 }
                 if tool_button(ui, pal, icon::TRASH, "Delete all drawings on this symbol", false) {
-                    self.state.drawings.remove(&key);
+                    if let Some(list) = self.state.drawings.remove(&key).filter(|l| !l.is_empty()) {
+                        self.wiped = Some((key, list, Instant::now()));
+                    }
                     self.selected = None;
                 }
             });
@@ -1029,7 +1148,7 @@ impl App {
                 if !shown[i] {
                     continue;
                 }
-                let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::TIME));
+                let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::CLOSE));
                 if closing >= 1.0 {
                     remove = Some(s.clone());
                 }
@@ -1080,17 +1199,17 @@ impl App {
                 self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
                 p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0 * grow), pal.ink);
                 let under = if fixed { format!("{}  {}", icon::LOCK_SIMPLE, src_name(s.src)) } else { src_name(s.src).to_string() };
-                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(10.5 * grow), pal.mute);
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), pal.mute);
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
-                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(motion::follow(ui.ctx(), egui::Id::unique(("quote", s)), last, 12.0)), mono(12.5 * grow), pal.ink);
+                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5 * grow), pal.ink);
                         if self.state.watch_change {
                             p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0 * grow), color);
                         }
                     }
                     None => {
-                        p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "no data", theme::ui_font(11.0), pal.mute);
+                        p.text(rect.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, "no data", theme::ui_font(12.0), pal.mute);
                     }
                 }
                 if me {
@@ -1098,6 +1217,10 @@ impl App {
                 } else if res.hovered() && !fixed && !self.state.trending {
                     p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
+                res.widget_info(|| {
+                    let quote = self.quotes.get(s).map_or_else(|| "no data".to_string(), |&(last, change)| format!("{}, {change:+.2}%", price(last)));
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}", s.name))
+                });
                 if res.clicked() {
                     pick = Some(s.clone());
                 }
@@ -1148,23 +1271,23 @@ impl App {
             }
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(11.5)).color(pal.mute));
+                ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(12.0)).color(pal.mute));
                 if ui.ctx().content_rect().width() < 700.0 {
                     return;
                 }
-                if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(11.5)).on_hover_text("Sign in to keep your devices in step").clicked() {
+                if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
                 }
-                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(11.5)).on_hover_text("Positions and history").clicked() {
+                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
                     self.trade.prefs.panel = !self.trade.prefs.panel;
                 }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;
                 let label = if trading { "Agent can trade" } else if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if trading { theme::SELL } else if self.state.agent_control { pal.accent } else { pal.mute };
-                if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(11.5).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
+                if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(12.0).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
                     self.agent_open = !self.agent_open;
                 }
-                ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(11.5), |ui| {
+                ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
                     if self.state.alerts.is_empty() {
                         ui.label("No alerts. Use Alert in the top bar.");
                     }
@@ -1231,8 +1354,23 @@ impl App {
             // What is left for the list once the added ones are shown.
             let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(300.0, 440.0);
             let q = self.query.to_lowercase();
-            let side = if width > 460.0 { 150.0 } else { 110.0 };
+            // Wide enough for "Moving averages".
+            let side = 184.0;
+            let small = width <= 460.0;
+            let (star_size, high) = if small { (vec2(44.0, 44.0), 44.0) } else { (vec2(24.0, 28.0), 30.0) };
+            if small {
+                // A phone puts the groups above, so that the names get the full width.
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().interact_size.y = 44.0;
+                        for c in &cats {
+                            ui.selectable_value(&mut self.category, *c, *c);
+                        }
+                    });
+                });
+            }
             ui.horizontal_top(|ui| {
+                if !small {
                 ui.vertical(|ui| {
                     ui.set_width(side);
                     ui.spacing_mut().button_padding = vec2(10.0, 7.0);
@@ -1253,13 +1391,14 @@ impl App {
                             "Statistics" => icon::CHART_SCATTER,
                             _ => icon::STACK,
                         });
-                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(if side > 110.0 { count.to_string() } else { String::new() }).size(11.0).color(pal.mute));
+                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
                         if ui.add(chip).clicked() {
                             self.category = c;
                         }
                     }
                 });
                 ui.separator();
+                }
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 let favorites = &mut self.state.favorites;
                 let fib_on = self.state.smc.fib.on;
@@ -1281,14 +1420,23 @@ impl App {
                     let extension = "auto fib extension";
                     if matches!(self.category, "All" | "Structure") && q.is_empty() || !q.is_empty() && extension.contains(&q) {
                         ui.horizontal(|ui| {
-                            ui.add_space(26.0);
-                            if ui.add(egui::Button::new(format!("{}  Auto Fib Extension", icon::STAIRS)).frame_when_inactive(false).min_size(vec2(200.0, 30.0)).right_text("")).clicked() {
+                            // The same columns as the rows below: star, icon, name, note.
+                            ui.add_visible(false, egui::Button::new(RichText::new(icon::STAR)).frame(false).min_size(star_size));
+                            ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
+                            let tail = if width > 460.0 { 90.0 } else { 26.0 };
+                            let room = (ui.available_width() - tail).max(80.0);
+                            let row = egui::Button::new("Auto Fib Extension").frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
+                            if ui.add_sized(vec2(room, high), row).clicked() {
                                 *fib_ext = true;
                                 self.views[self.active].dirty = true;
                             }
-                            if *fib_ext {
-                                ui.label(RichText::new(format!("{} added", icon::CHECK)).size(11.0).color(pal.mute));
-                            }
+                            let note = match *fib_ext {
+                                false if width > 460.0 => "Structure".to_string(),
+                                false => String::new(),
+                                true if width > 460.0 => format!("{} added", icon::CHECK),
+                                true => icon::CHECK.to_string(),
+                            };
+                            ui.label(RichText::new(note).size(12.0).color(pal.mute));
                         });
                     }
                     for ind in &list {
@@ -1296,7 +1444,7 @@ impl App {
                         ui.horizontal(|ui| {
                             let starred = favorites.iter().position(|f| f == ind.id);
                             let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
-                            if ui.add(egui::Button::new(star).frame(false)).on_hover_text("Favorite").clicked() {
+                            if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
                                 match starred {
                                     Some(at) => _ = favorites.remove(at),
                                     None => favorites.push(ind.id.to_string()),
@@ -1306,8 +1454,8 @@ impl App {
                             // On a phone the category column has no room, and long names are cut.
                             let tail = if width > 460.0 { 90.0 } else { 26.0 };
                             let room = (ui.available_width() - tail).max(80.0);
-                            let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, 30.0)).right_text("");
-                            if ui.add_sized(vec2(room, 30.0), row).clicked() && studies.len() < 12 {
+                            let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
+                            if ui.add_sized(vec2(room, high), row).clicked() && studies.len() < 12 {
                                 studies.push(Study::new(ind.id, ind.defaults()));
                                 self.views[self.active].dirty = true;
                             }
@@ -1317,7 +1465,7 @@ impl App {
                                 _ if width > 460.0 => format!("{} added", icon::CHECK),
                                 _ => icon::CHECK.to_string(),
                             };
-                            ui.label(RichText::new(note).size(11.0).color(pal.mute));
+                            ui.label(RichText::new(note).size(12.0).color(pal.mute));
                         });
                     }
                     if list.is_empty() {
@@ -1351,7 +1499,7 @@ impl App {
             for (on, name) in [(&mut *fib, "Auto Fib Retracement"), (&mut *ext, "Auto Fib Extension")] {
                 if *on {
                     ui.horizontal(|ui| {
-                        changed |= kit::switch(ui, on).on_hover_text("Turn off").changed();
+                        changed |= kit::switch(ui, on, name).on_hover_text("Turn off").changed();
                         ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
                         ui.label(name);
                     });
@@ -1361,24 +1509,23 @@ impl App {
                 let Some(ind) = by_id(&s.id) else { continue };
                 ui.horizontal(|ui| {
                     let mut on = !s.off;
-                    if kit::switch(ui, &mut on).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
+                    if kit::switch(ui, &mut on, ind.name).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
                         s.off = !on;
                         changed = true;
                     }
                     kind_icon(ui, ind);
                     let values: Vec<String> = s.params.iter().map(|v| v.to_string()).collect();
-                    let room = (ui.available_width() - 68.0).max(60.0);
                     let name = RichText::new(format!("{}  {}", ind.name, values.join(" "))).color(if on { pal.ink } else { pal.mute });
-                    ui.allocate_ui_with_layout(vec2(room, 24.0), Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_width(room);
-                        ui.add(egui::Label::new(name).truncate());
+                    // Buttons first from the right, so they line up in every row.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if named(ui.add(egui::Button::new(icon::X).frame_when_inactive(false)).on_hover_text("Remove"), &format!("Remove {}", ind.name)).clicked() {
+                            gone = Some(k);
+                        }
+                        if named(ui.add(egui::Button::new(icon::GEAR_SIX).frame_when_inactive(false)).on_hover_text("Settings"), &format!("{} settings", ind.name)).clicked() {
+                            *edit = Some(k);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(name).truncate()));
                     });
-                    if ui.add(egui::Button::new(icon::GEAR_SIX).frame_when_inactive(false)).on_hover_text("Settings").clicked() {
-                        *edit = Some(k);
-                    }
-                    if ui.add(egui::Button::new(icon::X).frame_when_inactive(false)).on_hover_text("Remove").clicked() {
-                        gone = Some(k);
-                    }
                 });
             }
         });
@@ -1541,7 +1688,7 @@ impl App {
                     }
                 }
                 _ => {
-                    ui.label(RichText::new("Show on these timeframes").size(11.5));
+                    ui.label(RichText::new("Show on these timeframes").size(12.0));
                     ui.horizontal_wrapped(|ui| {
                         for (k, t) in TIMEFRAMES.iter().enumerate() {
                             let mut on = !study.hidden_on(k);
@@ -1671,7 +1818,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(name).font(bold(14.0))).on_hover_text(explain);
                             help(ui, explain);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut item.on));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut item.on, name));
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
@@ -1733,22 +1880,36 @@ impl App {
                 ui.add_space(6.0);
                 fib_controls(ui, if drawn { &mut smc.fib_drawn } else { &mut smc.fib_style });
                 kit::heading(ui, "Fibonacci levels");
-                egui::ScrollArea::horizontal().id_salt("fib").show(ui, |ui| {
-                egui::Grid::new("fib-levels").num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for head in ["Level", "Colour", "Retracement", "Extension", "Line"] {
-                        ui.label(head);
-                    }
-                    ui.end_row();
+                if kit::phone(ui.ctx()) {
+                    // Two lines a level: a phone has no room for five columns.
                     for l in smc.fib_levels.iter_mut() {
-                        ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
-                        ui.color_edit_button_srgb(&mut l.color);
-                        ui.checkbox(&mut l.on, "");
-                        ui.checkbox(&mut l.ext, "");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
+                            ui.color_edit_button_srgb(&mut l.color);
+                            ui.checkbox(&mut l.on, "Retracement");
+                            ui.checkbox(&mut l.ext, "Extension");
+                        });
                         ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
-                        ui.end_row();
+                        ui.add_space(8.0);
                     }
-                });
-                });
+                } else {
+                    egui::ScrollArea::horizontal().id_salt("fib").show(ui, |ui| {
+                    egui::Grid::new("fib-levels").num_columns(5).spacing([12.0, 4.0]).show(ui, |ui| {
+                        for head in ["Level", "Colour", "Retracement", "Extension", "Line"] {
+                            ui.label(head);
+                        }
+                        ui.end_row();
+                        for l in smc.fib_levels.iter_mut() {
+                            ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
+                            ui.color_edit_button_srgb(&mut l.color);
+                            ui.checkbox(&mut l.on, "");
+                            ui.checkbox(&mut l.ext, "");
+                            ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
+                            ui.end_row();
+                        }
+                    });
+                    });
+                }
                 if ui.button(format!("{}  Reset Fibonacci", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                     let fresh = openview::smc::Smc::default();
                     (smc.fib_levels, smc.fib_style, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_style, fresh.fib_drawn);
@@ -1774,57 +1935,53 @@ impl App {
         let state = &mut self.state;
         let name = &mut self.look_name;
         dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            let tall = ui.ctx().content_rect().height() - 160.0;
-            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (label, look) in openview::look::builtin() {
-                        if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
-                            state.look = look;
-                        }
-                    }
-                });
-                if !state.looks.is_empty() {
-                    let mut gone = None;
-                    for (label, look) in &state.looks {
-                        ui.horizontal(|ui| {
-                            if ui.button(label).on_hover_text("Use your saved look").clicked() {
-                                state.look = look.clone();
-                            }
-                            if ui.small_button(icon::TRASH).on_hover_text("Delete this look").clicked() {
-                                gone = Some(label.clone());
-                            }
-                        });
-                    }
-                    if let Some(g) = gone {
-                        state.looks.remove(&g);
+            ui.horizontal_wrapped(|ui| {
+                for (label, look) in openview::look::builtin() {
+                    if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
+                        state.look = look;
                     }
                 }
-                ui.separator();
-                egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for (id, label) in openview::look::SLOTS {
-                        ui.label(label);
-                        // Every slot but the accent belongs to the chart.
-                        let now = if id == "accent" { pal } else { theme::chart(light).with(&state.look) }.slot(id);
-                        let mut c = [now.r(), now.g(), now.b()];
-                        if ui.color_edit_button_srgb(&mut c).changed() {
-                            state.look.insert(id.to_string(), c);
-                        }
-                        if state.look.contains_key(id) && ui.small_button(icon::ARROW_COUNTER_CLOCKWISE).on_hover_text("Back to the theme colour").clicked() {
-                            state.look.remove(id);
-                        }
-                        ui.end_row();
-                    }
-                });
-                ui.label(RichText::new("Zone and structure colours are under Structure and zones.").size(11.0));
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(name).hint_text("Name this look").desired_width(170.0));
-                    if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep these colours under that name").clicked() && !name.trim().is_empty() {
-                        state.looks.insert(name.trim().to_string(), state.look.clone());
-                        name.clear();
-                    }
-                });
             });
+            if !state.looks.is_empty() {
+                let mut gone = None;
+                for (label, look) in &state.looks {
+                    ui.horizontal(|ui| {
+                        if ui.button(label).on_hover_text("Use your saved look").clicked() {
+                            state.look = look.clone();
+                        }
+                        if named(ui.add(egui::Button::new(icon::TRASH).min_size(vec2(24.0, 24.0))).on_hover_text("Delete this look"), &format!("Delete the look {label}")).clicked() {
+                            gone = Some(label.clone());
+                        }
+                    });
+                }
+                if let Some(g) = gone {
+                    state.looks.remove(&g);
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(name).hint_text("Name this look").desired_width(170.0));
+                if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep these colours under that name").clicked() && !name.trim().is_empty() {
+                    state.looks.insert(name.trim().to_string(), state.look.clone());
+                    name.clear();
+                }
+            });
+            ui.separator();
+            egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                for (id, label) in openview::look::SLOTS {
+                    ui.label(label);
+                    // Every slot but the accent belongs to the chart.
+                    let now = if id == "accent" { pal } else { theme::chart(light).with(&state.look) }.slot(id);
+                    let mut c = [now.r(), now.g(), now.b()];
+                    if named(ui.color_edit_button_srgb(&mut c), label).changed() {
+                        state.look.insert(id.to_string(), c);
+                    }
+                    if state.look.contains_key(id) && named(ui.add(egui::Button::new(icon::ARROW_COUNTER_CLOCKWISE).min_size(vec2(24.0, 24.0))).on_hover_text("Back to the theme colour"), &format!("{label}: back to the theme colour")).clicked() {
+                        state.look.remove(id);
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new("Zone and structure colours are under Structure and zones.").size(12.0));
         });
         self.colours_open &= open;
     }
@@ -1918,6 +2075,8 @@ impl App {
             if let Some(back) = self.past.pop() {
                 self.state.drawings = back.clone();
                 self.present = back;
+                // Ctrl+Z has stepped back already; Undo must not add them again.
+                self.wiped = None;
                 self.selected = None;
             }
         }
@@ -2011,13 +2170,7 @@ impl App {
         let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
         for i in 0..count {
             let at = full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0));
-            let target = Rect::from_min_size(pos2(at.x, at.y), size);
-            // Cells glide to their new place when the layout changes.
-            let glide = |k: u8, v: f32| motion::follow(ui.ctx(), egui::Id::unique(("cell", i, k)), v.into(), 16.0) as f32;
-            let rect = Rect::from_min_max(
-                pos2(glide(0, target.min.x), glide(1, target.min.y)),
-                pos2(glide(2, target.max.x), glide(3, target.max.y)),
-            );
+            let rect = Rect::from_min_size(pos2(at.x, at.y), size);
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
@@ -2252,43 +2405,69 @@ impl App {
     }
 
     fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let small = phone::compact(ui.ctx());
         let v = &mut self.views[self.active];
         let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), v.replay.is_some() || v.pick);
         ui.set_opacity(t);
         ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = vec2(10.0, 6.0);
-            if ui.selectable_label(v.pick, format!("{}  Select bar", icon::SCISSORS)).clicked() {
-                v.pick = !v.pick;
-                v.playing = false;
+            // A phone keeps icons only, and one menu for the speed, so all fit.
+            ui.spacing_mut().button_padding = if small { vec2(11.0, 10.0) } else { vec2(10.0, 6.0) };
+            if small {
+                ui.spacing_mut().interact_size.y = 44.0;
             }
-            ui.separator();
-            ui.add_enabled_ui(v.replay.is_some(), |ui| {
-                let play = if v.playing { format!("{}  Pause", icon::PAUSE) } else { format!("{}  Play", icon::PLAY) };
-                if ui.button(play).clicked() {
-                    v.playing = !v.playing;
-                }
-                if ui.button(icon::SKIP_BACK).on_hover_text("Back one bar").clicked() {
-                    v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
-                    v.dirty = true;
-                }
-                if ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar").clicked() {
-                    v.replay = v.replay.map(|n| n + 1);
-                    v.dirty = true;
-                }
-                for (speed, name) in [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")] {
-                    ui.selectable_value(&mut self.speed, speed, name);
-                }
-            });
-            if v.replay.is_none() {
-                ui.label(RichText::new("Click a bar on the chart to start there.").color(pal.mute));
-            }
+            let word = |glyph: &str, text: &str| if small { glyph.to_string() } else { format!("{glyph}  {text}") };
+            // The close button takes its place first, so nothing pushes it off.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(icon::X).on_hover_text("Back to live prices").clicked() {
+                if named(ui.button(icon::X).on_hover_text("Back to live prices"), "Back to live prices").clicked() {
                     v.replay = None;
                     v.pick = false;
                     v.playing = false;
                     v.dirty = true;
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if named(ui.selectable_label(v.pick, word(icon::SCISSORS, "Select bar")), "Select bar").clicked() {
+                        v.pick = !v.pick;
+                        v.playing = false;
+                    }
+                    if !small {
+                        ui.separator();
+                    }
+                    // Before a bar is picked these do nothing; a phone shows the hint in their place.
+                    if !small || v.replay.is_some() {
+                        ui.add_enabled_ui(v.replay.is_some(), |ui| {
+                            let (glyph, text) = if v.playing { (icon::PAUSE, "Pause") } else { (icon::PLAY, "Play") };
+                            if named(ui.button(word(glyph, text)), text).clicked() {
+                                v.playing = !v.playing;
+                            }
+                            if named(ui.button(icon::SKIP_BACK).on_hover_text("Back one bar"), "Back one bar").clicked() {
+                                v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
+                                v.dirty = true;
+                            }
+                            if named(ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar"), "Forward one bar").clicked() {
+                                v.replay = v.replay.map(|n| n + 1);
+                                v.dirty = true;
+                            }
+                            let speeds = [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")];
+                            if small {
+                                let face = format!("{}x {}", self.speed, icon::CARET_UP);
+                                let res = ui.menu_button(face, |ui| {
+                                    for (speed, name) in speeds {
+                                        ui.selectable_value(&mut self.speed, speed, name);
+                                    }
+                                });
+                                named(res.response, "Replay speed");
+                            } else {
+                                for (speed, name) in speeds {
+                                    ui.selectable_value(&mut self.speed, speed, name);
+                                }
+                            }
+                        });
+                    }
+                    if v.replay.is_none() {
+                        let hint = if small { "Tap a bar to start." } else { "Click a bar on the chart to start there." };
+                        ui.add(egui::Label::new(RichText::new(hint).color(pal.mute)).truncate());
+                    }
+                });
             });
         });
     }
@@ -2389,7 +2568,7 @@ impl eframe::App for App {
         }
         self.keys(&ctx);
         self.replay_step(&ctx);
-        let light = motion::presence(&ctx, egui::Id::unique("theme"), !self.state.dark);
+        let light = if self.state.dark { 0.0 } else { 1.0 };
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("blur-on"), self.state.blur));
         let zoom = [1.0, 0.9, 1.12][usize::from(self.state.size.min(2))];
         if ctx.zoom_factor() != zoom {
@@ -2398,6 +2577,8 @@ impl eframe::App for App {
         let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
         if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
             theme::apply(&ctx, light, self.state.motion, &self.state.look, self.state.compact, self.state.corners);
+            // This frame's page was made with the old style.
+            ui.set_style(ctx.global_style());
             self.styled = (light, self.state.motion, look);
         }
         let pal = theme::blend(light).with(&self.state.look);
@@ -2427,13 +2608,13 @@ impl eframe::App for App {
             egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
-            // The dashboard and the charts fade into each other.
+            // Only the page in use is drawn. It fades in from a visible start, so no frame is blank.
             let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
             if self.home {
-                ui.set_opacity(t);
+                ui.set_opacity(0.6 + 0.4 * t);
                 egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
             } else {
-                ui.set_opacity(1.0 - t);
+                ui.set_opacity(1.0 - 0.4 * t);
                 self.charts(ui, pal);
             }
         });
@@ -2459,19 +2640,38 @@ impl eframe::App for App {
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);
-        let live = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8));
-        if let Some((text, _)) = live {
-            self.toast_text = text.clone();
+        let text = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(text, _)| text.clone());
+        let offer = self.wiped.as_ref().filter(|w| w.2.elapsed() < Duration::from_secs(6)).map(|w| w.1.len());
+        let live = text.is_some() || offer.is_some();
+        if live {
+            self.toast_shown = (text, offer);
             ctx.request_repaint_after(Duration::from_millis(250));
         }
-        let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live.is_some());
+        let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live);
         if t > 0.0 {
+            let mut back = false;
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::BELL_RINGING, self.toast_text)).color(Color32::from(pal.ink)).size(14.0)).extend());
+                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).extend();
+                    if let Some(text) = &self.toast_shown.0 {
+                        ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
+                    }
+                    if let Some(n) = self.toast_shown.1 {
+                        ui.horizontal(|ui| {
+                            ui.add(line(format!("{}  Deleted {n} drawing{}", icon::TRASH, if n == 1 { "" } else { "s" })));
+                            back = ui.add(egui::Button::new(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).min_size(if phone::compact(&ctx) { vec2(88.0, 44.0) } else { vec2(64.0, 28.0) })).clicked();
+                        });
+                    }
                 });
             });
+            // `offer` is None once the time is up, so a fading button does nothing.
+            if back && offer.is_some() {
+                if let Some((key, list, _)) = self.wiped.take() {
+                    put_back(&mut self.state.drawings, key, list);
+                    self.toast_shown.1 = None;
+                }
+            }
         }
         if !self.typed_tf.is_empty() {
             egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
@@ -2492,7 +2692,33 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod tests {
-    use super::timeframe;
+    use super::{fitting, put_back, short, timeframe};
+
+    #[test]
+    fn extras_that_do_not_fit_leave_room_for_more() {
+        let widths = [42.0; 8];
+        assert_eq!(fitting(1000.0, &widths), 8);
+        assert_eq!(fitting(378.0, &widths), 8);
+        assert_eq!(fitting(377.0, &widths), 6);
+        assert_eq!(fitting(210.0, &widths), 3);
+        assert_eq!(fitting(0.0, &widths), 0);
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        assert_eq!(short("BTCUSDT"), "BTCUSDT");
+        assert_eq!(short("ABCDEFGHIJKLMN"), "ABCDEFGHIJKLMN");
+        assert_eq!(short("ABCDEFGHIJKLMNOP"), "ABCDEFGHIJKLM\u{2026}");
+    }
+
+    #[test]
+    fn undo_puts_drawings_back_first() {
+        let mut all = std::collections::BTreeMap::from([("a".to_string(), vec![3])]);
+        put_back(&mut all, "a".to_string(), vec![1, 2]);
+        put_back(&mut all, "b".to_string(), vec![4]);
+        assert_eq!(all["a"], [1, 2, 3]);
+        assert_eq!(all["b"], [4]);
+    }
 
     #[test]
     fn typed_timeframes() {
