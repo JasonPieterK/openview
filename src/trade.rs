@@ -241,11 +241,10 @@ fn amount(text: &str) -> Option<f64> {
 
 /// A typed price; empty means none.
 fn level(text: &str) -> Option<f64> {
-    let t = text.trim().replace(',', "");
-    if t.is_empty() {
+    if text.trim().is_empty() {
         return Some(0.0);
     }
-    t.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+    openview::core::parse_price(text)
 }
 
 /// Price or money for stops. True when the person just changed it.
@@ -746,7 +745,7 @@ impl App {
                     }
                 }
                 if !usable {
-                    ui.label(RichText::new(if per_unit > 0.0 { "That amount puts the price below zero or is not a number. Type it like 10,312.90 or 50.5." } else { "Waiting for MetaTrader to value this symbol." }).color(pal.down).size(12.0));
+                    ui.label(RichText::new(if !in_money { openview::core::PRICE_HELP } else if per_unit > 0.0 { "That amount puts the price below zero or is not a number. Type it like 10,312.90 or 50.5." } else { "Waiting for MetaTrader to value this symbol." }).color(pal.down).size(12.0));
                 }
             }
             ui.label(RichText::new(format!("{} position(s), now {} {}", chosen.len(), money(total), account.currency)).font(bold(13.0)));
@@ -902,9 +901,12 @@ impl App {
                 });
             }
             levels = text.iter().filter(|t| !t.trim().is_empty()).map(|t| level(t).unwrap_or(0.0)).collect();
+            if text.iter().any(|t| level(t).is_none()) {
+                ui.label(RichText::new(openview::core::PRICE_HELP).size(12.0).color(pal.down));
+            }
             // Every level must still lie ahead, each further than the one before.
             let ahead = |a: f64, b: f64| if p.buy { b > a } else { b < a && b > 0.0 };
-            let ok = !levels.is_empty() && ahead(p.now, levels[0]) && levels.windows(2).all(|w| ahead(w[0], w[1]));
+            let ok = !levels.is_empty() && text.iter().all(|t| level(t).is_some()) && ahead(p.now, levels[0]) && levels.windows(2).all(|w| ahead(w[0], w[1]));
             if armed > 0 {
                 ui.label(RichText::new(format!("On now with {armed} level(s) left.")).size(12.0));
             }
@@ -997,12 +999,17 @@ impl App {
             let mut ok = true;
             if editing {
                 let was = in_money;
-                if mode_row(ui, &mut in_money) && was != in_money {
+                let volume = held.unwrap_or(ticket.volume);
+                let read = |text: &str, stop: bool| stop_price(text, was, stop, entry, buy, volume, per_unit, spec.digits);
+                if mode_row(ui, &mut in_money) && was != in_money && (read(&ticket.sl, true).is_none() || read(&ticket.tp, false).is_none()) {
+                    // A box that cannot be read stays, with its message: emptying it would drop the stop.
+                    in_money = was;
+                }
+                if was != in_money {
                     switched = true;
                     // Carry what is typed over to the other way of saying it.
-                    let volume = held.unwrap_or(ticket.volume);
                     for (k, text) in [&mut ticket.sl, &mut ticket.tp].into_iter().enumerate() {
-                        let at = stop_price(text, was, k == 0, entry, buy, volume, per_unit, spec.digits).unwrap_or(0.0);
+                        let at = read(text, k == 0).unwrap_or(0.0);
                         *text = if at <= 0.0 || per_unit <= 0.0 {
                             String::new()
                         } else if in_money {
@@ -1012,7 +1019,6 @@ impl App {
                         };
                     }
                 }
-                let volume = held.unwrap_or(ticket.volume);
                 let mut out = [0.0; 2];
                 let names = if in_money { ["Lose at most", "Take profit of"] } else { ["Stop loss", "Take profit"] };
                 for (k, (name, text)) in names.into_iter().zip([&mut ticket.sl, &mut ticket.tp]).enumerate() {
@@ -1033,7 +1039,7 @@ impl App {
                         }
                         None => {
                             ok = false;
-                            let why = if per_unit <= 0.0 { "Waiting for MetaTrader to value this symbol." } else if in_money { "Not a usable amount. Type it like 10,312.90 or 50.5." } else { "Not a usable price." };
+                            let why = if !in_money { openview::core::PRICE_HELP } else if per_unit <= 0.0 { "Waiting for MetaTrader to value this symbol." } else { "Not a usable amount. Type it like 10,312.90 or 50.5." };
                             ui.label(RichText::new(why).size(12.0).color(pal.down));
                         }
                     }
