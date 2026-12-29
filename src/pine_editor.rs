@@ -15,10 +15,6 @@ impl App {
     pub(super) fn add_script(&mut self, name: &str) {
         let id = format!("custom:{name}");
         let studies = &mut self.state.layout.panes[self.active].studies;
-        if studies.len() >= crate::state::MAX_STUDIES {
-            self.toast = Some((format!("The chart already has {} indicators. Remove one to add another.", crate::state::MAX_STUDIES), Instant::now()));
-            return;
-        }
         studies.push(Study::new(&id, Vec::new()));
         self.views[self.active].dirty = true;
     }

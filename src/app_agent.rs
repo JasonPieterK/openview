@@ -132,9 +132,6 @@ impl App {
                 }
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 if !studies.iter().any(|s| s.id == id) {
-                    if studies.len() >= crate::state::MAX_STUDIES {
-                        return Err(format!("saved, but the chart already has {} indicators", crate::state::MAX_STUDIES));
-                    }
                     studies.push(Study::new(&id, Vec::new()));
                 }
                 self.refresh();
@@ -319,9 +316,6 @@ impl App {
             "add" => {
                 let id = a["id"].as_str().ok_or("give id")?;
                 custom::info(&customs, id).ok_or("unknown id; use action catalog")?;
-                if studies.len() >= crate::state::MAX_STUDIES {
-                    return Err(format!("the chart already has {} indicators", crate::state::MAX_STUDIES));
-                }
                 let defaults = openview::indicators::by_id(id).map(|d| d.defaults()).unwrap_or_default();
                 studies.push(Study::new(id, params.unwrap_or(defaults)));
             }
