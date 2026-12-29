@@ -12,8 +12,9 @@ fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palet
             ui.set_max_width((bounds.width() - 16.0).max(120.0));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if phone::compact(ui.ctx()) {
+                if phone::compact(ui.ctx()) || crate::kit::finger() {
                     ui.spacing_mut().interact_size = vec2(44.0, 44.0);
+                    ui.spacing_mut().button_padding.x = 13.0;
                 }
                 // A button moves to the next row whole; its words do not break.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -90,7 +91,7 @@ impl App {
             }).response;
             named(menu.on_hover_text("Templates"), "Templates");
             if d.tool == Tool::Highlight {
-                let size = if phone::compact(ui.ctx()) { vec2(34.0, 44.0) } else { vec2(24.0, 24.0) };
+                let size = if phone::compact(ui.ctx()) || crate::kit::finger() { vec2(44.0, 44.0) } else { vec2(24.0, 24.0) };
                 for (name, [r, g, b]) in COLOURS {
                     if named(ui.add(egui::Button::new("").fill(Color32::from_rgb(r, g, b)).min_size(size)).on_hover_text(name), name).clicked() {
                         d.look.color = Some([r, g, b, 255]);

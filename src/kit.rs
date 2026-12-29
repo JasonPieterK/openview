@@ -12,6 +12,19 @@ pub fn phone(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < PHONE
 }
 
+/// A screen this low (a phone on its side) keeps its headings small.
+pub const SHORT: f32 = 500.0;
+
+/// Judged by the whole screen, so that the keyboard coming up does not change the layout.
+pub fn short(ctx: &egui::Context) -> bool {
+    ctx.viewport_rect().height() < SHORT
+}
+
+/// A touch screen: things to press are made for a finger.
+pub fn finger() -> bool {
+    cfg!(target_os = "android")
+}
+
 /// The icon and the line under the title, by popup.
 pub fn about(id: &str) -> (&'static str, &'static str) {
     match id {
@@ -112,14 +125,17 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
     // The title, and the copy sign in egui's colour picker.
     need_glyphs(ui.ctx(), title);
     need_glyphs(ui.ctx(), "\u{1F4CB}");
+    let short = short(ui.ctx());
+    let side = if finger() { 44.0 } else { 36.0 };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         match back {
             Some(back) => {
-                if name(ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))), "Back").on_hover_text("Back").clicked() {
+                if name(ui.add_sized([side, side], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))), "Back").on_hover_text("Back").clicked() {
                     *back = true;
                 }
             }
+            None if short => {}
             None => {
                 let (pair, ink) = soft(ui);
                 let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
@@ -128,15 +144,17 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = name(ui.add_sized([36.0, 36.0], egui::Button::new(RichText::new(icon::X).size(18.0))), "Close").on_hover_text("Close").clicked();
+            close = name(ui.add_sized([side, side], egui::Button::new(RichText::new(icon::X).size(18.0))), "Close").on_hover_text("Close").clicked();
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new(title).font(bold(20.0))).selectable(false).truncate());
-                ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).selectable(false).truncate());
+                if !short {
+                    ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(ui.visuals().weak_text_color())).selectable(false).truncate());
+                }
             });
         });
     });
-    ui.add_space(8.0);
+    ui.add_space(if short { 2.0 } else { 8.0 });
     close
 }
 
@@ -165,7 +183,7 @@ pub fn group<R>(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui) -> R) -> R 
 
 fn row_height(ui: &Ui) -> f32 {
     // Roomy rows are 52 tall, compact ones 40; see `theme::apply`.
-    (ui.spacing().interact_size.y * 1.85).max(40.0)
+    (ui.spacing().interact_size.y * 1.85).clamp(40.0, 66.0)
 }
 
 /// An icon, a name with a line of help, and a control at the right.
@@ -201,7 +219,7 @@ pub fn row<R>(ui: &mut Ui, glyph: &str, title: &str, sub: &str, control: impl Fn
 /// The on/off switch: the knob slides and the track fills.
 pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     // The place to touch is larger than the switch on a phone.
-    let (hit, mut res) = ui.allocate_exact_size(if phone(ui.ctx()) { vec2(44.0, 44.0) } else { vec2(40.0, 24.0) }, Sense::click());
+    let (hit, mut res) = ui.allocate_exact_size(if phone(ui.ctx()) || finger() { vec2(44.0, 44.0) } else { vec2(40.0, 24.0) }, Sense::click());
     let rect = Rect::from_center_size(hit.center(), vec2(40.0, 24.0));
     if res.clicked() {
         *on = !*on;
@@ -251,7 +269,8 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)])
             let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
             for k in 0..choices.len() {
                 let (value, name) = choices[if backwards { choices.len() - 1 - k } else { k }];
-                if ui.selectable_label(*now == value, name).clicked() && *now != value {
+                let choice = egui::Button::selectable(*now == value, name).min_size(vec2(if finger() { 44.0 } else { 0.0 }, 0.0));
+                if ui.add(choice).clicked() && *now != value {
                     *now = value;
                     changed = true;
                 }

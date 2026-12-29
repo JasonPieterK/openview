@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Phones: the chart opens full of candles (it showed five), also after changing symbol or timeframe. Yesterday's table and the price tags no longer cover the chart or the panes below; level names that lie together share one.
+- Phones on their side: the menu and the pop-ups scroll, all timeframes show at once, and the status and alerts move into the top bar so the chart is taller. Alerts are reachable on every phone.
+- Tablets and unfolded Folds get the desktop layout: drawing tools, replay, compare, chart types, several charts and the watchlist. Buttons are made for a finger; tap an indicator's name to show its eye, settings and remove buttons.
+- Narrow and tall windows: the app fits a 1080p monitor turned upright at 125% and 150% scaling; positions keep Close, Buy / Sell and Profit on a narrow card; news and watchlist text no longer overlap or run off the edge; on a tall screen positions stay low until dragged.
+- The indicator names no longer show rows of raw switch numbers.
 - New Smart Money Concept indicator: internal and swing structure (BOS / CHoCH), internal and swing order blocks, equal highs and lows, fair value gaps, MSB & OB and support / resistance in one, each part with its switch and LuxAlgo's settings (order block filter Atr or cumulative mean range, mitigation High/Low or Close, EQH/EQL bars and threshold, FVG auto threshold and extend).
 - Order Blocks now include swing (major) blocks as well as internal ones, as LuxAlgo draws them: green bullish, magenta bearish, swing blocks darker, internal lighter. Fair value gaps: blue bullish, orange bearish, extended to the right edge by default.
 - MSB-OB: switches for the zigzag and for deleting broken boxes; breaker and mitigation block names in black.

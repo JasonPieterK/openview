@@ -116,7 +116,7 @@ impl App {
                             let top = movers.first().map_or(1.0, |m| m.1.abs().max(0.01));
                             for (s, change) in movers.into_iter().take(6) {
                                 let path = self.path_of(s).to_string();
-                                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), if crate::kit::finger() { 44.0 } else { 30.0 }), Sense::click());
                                 let color = if change >= 0.0 { pal.up } else { pal.down };
                                 let grow = motion::follow(ui.ctx(), res.id, change.abs() / top, 8.0) as f32;
                                 let p = ui.painter();

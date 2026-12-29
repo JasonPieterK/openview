@@ -18,12 +18,24 @@ pub static UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// The narrowest price axis; long prices make it wider.
 const AXIS_W: f32 = 86.0;
+const AXIS_W_NARROW: f32 = 56.0;
+/// From one indicator name to the next on a touch screen.
+const LEGEND_FINGER: f32 = 30.0;
 const TIME_H: f32 = 22.0;
 
-/// Per-cell view state that is not saved.
 /// Empty bars right of the newest one at first: room for the level and Fib tags, as on
 /// a TradingView chart with its labels on the right.
 const ROOM: f32 = 46.0;
+
+/// A chart narrower than this writes prices without their names on the axis.
+const NARROW: f32 = 500.0;
+
+/// Per-cell view state that is not saved.
+
+/// Empty bars kept right of the newest one: `ROOM`, but a third of the chart at the most.
+fn room(width: f32, bar_w: f32) -> f32 {
+    (width / bar_w / 3.0).floor().clamp(0.0, ROOM)
+}
 
 pub struct View {
     /// Pixels per bar, and the value it eases toward.
@@ -31,6 +43,8 @@ pub struct View {
     pub bar_w_to: f32,
     /// Empty bars to the right of the newest one (negative: scrolled back).
     pub offset: f32,
+    /// The offset this view set for itself; the person has not panned while `offset` equals it.
+    auto: f32,
     /// Pixels left of the price axis that a zoom keeps still.
     anchor: f32,
     /// Bars per second the chart keeps sliding after a flick.
@@ -75,7 +89,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, auto: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
     }
 }
 
@@ -88,6 +102,7 @@ impl View {
         self.bar_w_to = 8.0;
         self.anchor = 0.0;
         self.offset = ROOM;
+        self.auto = ROOM;
         self.fling = 0.0;
         self.manual = None;
     }
@@ -711,9 +726,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     };
 
     // Wide enough for the longest tag. Counted in characters, so it does not move with each tick.
-    let prefix = if cx.smc.extremes.on { "High ".len() } else { "Ask ".len() };
-    let chars = cx.alerts.iter().map(|&a| "Alert ".len() + price(a).len()).chain(bars.last().map(|b| prefix + price(b.c).len())).max().unwrap_or(0);
-    let axis_w = (painter.layout_no_wrap("0".repeat(chars), mono(11.0), pal.mute).size().x + 12.0).max(AXIS_W);
+    let narrow = rect.width() < NARROW;
+    let prefix = if narrow { 0 } else if cx.smc.extremes.on { "High ".len() } else { "Ask ".len() };
+    let alert = if narrow { 0 } else { "Alert ".len() };
+    let chars = cx.alerts.iter().map(|&a| alert + price(a).len()).chain(bars.last().map(|b| prefix + price(b.c).len())).max().unwrap_or(0);
+    let axis_w = (painter.layout_no_wrap("0".repeat(chars), mono(11.0), pal.mute).size().x + 12.0).max(if narrow { AXIS_W_NARROW } else { AXIS_W });
     let plot_right = (rect.right() - axis_w).max(rect.left());
     let width = (plot_right - rect.left()).max(50.0);
     // Oscillator panes under the price pane.
@@ -725,7 +742,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .map(|(i, _)| i)
         .collect();
     let avail = rect.height() - TIME_H;
-    let sub_h = if subs.is_empty() { 0.0 } else { (avail * 0.5 / subs.len() as f32).min(avail * 0.2).max(40.0) };
+    // A short chart (a phone on its side) leaves the price pane most of the height.
+    let sub_h = if subs.is_empty() { 0.0 } else if avail < 360.0 { (avail * 0.34 / subs.len() as f32).min(avail * 0.2).max(28.0) } else { (avail * 0.5 / subs.len() as f32).min(avail * 0.2).max(40.0) };
     let price_bottom = (rect.bottom() - TIME_H - sub_h * subs.len() as f32).max(rect.top() + 80.0);
     let main = Rect::from_min_max(rect.min, pos2(plot_right, price_bottom));
     let plot = Rect::from_min_max(rect.min, pos2(plot_right, rect.bottom() - TIME_H));
@@ -777,6 +795,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         ui.ctx().request_repaint();
     }
     let n = bars.len();
+    if view.offset == view.auto {
+        // A narrow chart keeps less room, or it would open on a handful of candles.
+        view.offset = room(width, view.bar_w);
+        view.auto = view.offset;
+    }
     view.offset = view.offset.clamp(-(n as f32 - 5.0).max(0.0), (width / view.bar_w - 5.0).max(0.0));
     let bw = view.bar_w;
     let off = view.offset;
@@ -1024,6 +1047,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Zones under the candles. Pivot levels of the running period also give a price tag
     // on the axis, added with the others further down.
     let mut level_tags: Vec<Tag> = Vec::new();
+    let mut names: Vec<extras::Named> = Vec::new();
     let light = pal.bg.r() as u32 + pal.bg.g() as u32 + pal.bg.b() as u32 > 3 * 128;
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
@@ -1053,7 +1077,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let ink = look.color.map_or(ink, extras::rgb);
                 if open {
                     let w = look.width.unwrap_or(if z.label == "P" { 4.0 } else { 2.4 });
-                    extras::tagged_level(&clip, a..=plot_right, y, &name, Stroke::new(w, line), ink, diamond, look.dash);
+                    extras::stroked(&clip, vec![pos2(a, y), pos2(plot_right, y)], Stroke::new(w, line), look.dash);
+                    if y > main.top() && y < main.bottom() {
+                        names.push(extras::Named { x: a, y, name, ink, diamond });
+                    }
                     if y > main.top() && y < main.bottom() {
                         level_tags.push(Tag { y, text: price(z.top), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
                     }
@@ -1235,14 +1262,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let y = scale.y(*level);
         if y > main.top() && y < main.bottom() {
             painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0].gamma_multiply(0.8)));
-            tag(&painter, pos2(plot_right, y), &format!("Alert {}", price(*level)), pal.series[0], pal.panel);
+            tag(&painter, pos2(plot_right, y), &named_price(rect.width() < NARROW, "Alert", *level), pal.series[0], pal.panel);
         }
     }
 
     // Key levels, then every price label on the axis, last price included.
     let level_items = [show_of("resistance", smc.resistance), show_of("pivot", smc.pivot), show_of("support", smc.support)];
     let values: [Option<f64>; 7] = std::array::from_fn(|k| cx.levels.get(k).copied().filter(|v| *v > 0.0).or(view.levels[k]));
-    let mut list = extras::levels(&area, values, |v| scale.y(v), level_items);
+    let mut list = extras::levels(&area, values, |v| scale.y(v), level_items, &mut names);
+    extras::level_names(&painter.with_clip_rect(main), pal.bg, plot_right, names);
     let table = cx.table && smc.pivot.on && view.day.is_some();
     let shown = motion::presence(ui.ctx(), egui::Id::unique(("pivot-table", cx.index)), table);
     if let Some(d) = view.day.filter(|_| shown > 0.0) {
@@ -1252,14 +1280,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if smc.extremes.on {
         if let Some((lo_, hi_)) = range(visible.clone()) {
             for (name, v) in [("High", hi_), ("Low", lo_)] {
-                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill: pal.cross[1], ink: Color32::BLACK });
+                list.push(Tag { y: scale.y(v), text: named_price(narrow, name, v), fill: pal.cross[1], ink: Color32::BLACK });
             }
         }
     }
     if let Some((bid, ask)) = cx.bid_ask.filter(|_| view.replay.is_none()) {
         for (name, v, fill) in [("Ask", ask, pal.down), ("Bid", bid, pal.accent)] {
             if inside(v) {
-                list.push(Tag { y: scale.y(v), text: format!("{name} {}", price(v)), fill, ink: pal.panel });
+                list.push(Tag { y: scale.y(v), text: named_price(narrow, name, v), fill, ink: pal.panel });
             }
         }
     }
@@ -1281,7 +1309,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         list.push(Tag { y, text, fill: color, ink: pal.panel });
     }
     list.extend(level_tags);
-    extras::tags(&painter, plot_right, list);
+    extras::tags(&painter, plot_right, list, main.top(), main.bottom());
 
     // Choosing where replay starts: what would be hidden is greyed.
     if view.pick {
@@ -1617,14 +1645,24 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let b = bars[hovered_index];
     let color = pal.candle[usize::from(b.c < b.o)][0];
     let mut pos = rect.left_top() + vec2(10.0, 8.0);
-    let title = painter.text(pos + vec2(24.0, 0.0), Align2::LEFT_TOP, format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
+    let title = painter.layout_no_wrap(format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
     let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
-    let ohlc = format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c));
-    if rect.width() > 560.0 {
-        painter.text(pos2(title.right() + 12.0, pos.y + 2.0), Align2::LEFT_TOP, ohlc, mono(11.5), color);
-    } else {
+    let wide = rect.width() > 560.0;
+    let ohlc = if wide { format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c)) } else { format!("C {}  {change:+.2}%", price(b.c)) };
+    let ohlc = painter.layout_no_wrap(ohlc, mono(11.5), color);
+    // A backing, so that zones and level lines do not run through the words.
+    let back = pal.bg.gamma_multiply(0.82);
+    let title_at = pos + vec2(24.0, 0.0);
+    let ohlc_at = if wide { pos2(title_at.x + title.size().x + 12.0, pos.y + 2.0) } else { pos + vec2(0.0, 19.0) };
+    let head = Rect::from_min_size(pos, vec2(24.0 + title.size().x, title.size().y));
+    let line = Rect::from_min_size(ohlc_at, ohlc.size());
+    for r in if wide { vec![head.union(line)] } else { vec![head, line] } {
+        painter.rect_filled(r.expand2(vec2(4.0, 2.0)).intersect(main), 4.0, back);
+    }
+    painter.galley(title_at, title, pal.ink);
+    painter.galley(ohlc_at, ohlc, color);
+    if !wide {
         pos.y += 17.0;
-        painter.text(pos + vec2(0.0, 2.0), Align2::LEFT_TOP, format!("C {}  {change:+.2}%", price(b.c)), mono(11.5), color);
     }
     pos.y += 22.0;
 
@@ -1713,6 +1751,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         pos.x += 4.0;
     }
 
+    // Rows stand further apart under a finger, and so do their buttons.
+    let finger = crate::kit::finger();
+    let step = if finger { LEGEND_FINGER } else { 18.0 };
+    let button = if finger { vec2(40.0, LEGEND_FINGER - 1.0) } else { vec2(24.0, 18.0) };
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
     // `cover`: the indicator's group, whose colour fills behind its name.
     let dark = pal.bg.r() as u32 + pal.bg.g() as u32 + pal.bg.b() as u32 <= 3 * 128;
@@ -1726,7 +1768,22 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(plot_right - 2.0, rect.bottom())));
         let g = painter.layout_no_wrap(text, mono(11.0), color);
         let row = Rect::from_min_size(pos, vec2(g.size().x + 80.0, 17.0));
-        let over = ui.rect_contains_pointer(row);
+        // A finger has no hover: a tap on the name shows the row's buttons, another hides them.
+        let picked = finger && {
+            let id = ui.scope_id().with(("legend-pick", cx.index));
+            let me = pos.y as i32;
+            let mut now = ui.data(|d| d.get_temp::<i32>(id));
+            let name = Rect::from_min_size(pos - vec2(3.0, 6.0), vec2(g.size().x + 10.0, LEGEND_FINGER - 1.0));
+            if ui.interact(name, id.with(me), Sense::click()).clicked() {
+                now = (now != Some(me)).then_some(me);
+                match now {
+                    Some(v) => _ = ui.data_mut(|d| d.insert_temp(id, v)),
+                    None => _ = ui.data_mut(|d| d.remove::<i32>(id)),
+                }
+            }
+            now == Some(me)
+        };
+        let over = if finger { picked } else { ui.rect_contains_pointer(row) };
         if over {
             painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
         }
@@ -1744,12 +1801,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 if !show {
                     continue;
                 }
-                let at = Rect::from_min_size(pos2(bx, pos.y), vec2(24.0, 18.0));
+                let at = Rect::from_min_size(pos2(bx, pos.y - if finger { 6.0 } else { 0.0 }), button);
                 let res = ui.interact(at, ui.scope_id().with((cx.index, pos.y as i32, glyph)), Sense::click());
-                painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(12.0), if res.hovered() { pal.ink } else { pal.mute });
+                if finger {
+                    painter.rect_filled(at.shrink(2.0), 6.0, pal.panel2);
+                }
+                painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(if finger { 16.0 } else { 12.0 }), if res.hovered() { pal.ink } else { pal.mute });
                 res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {}", g.text())));
                 *out = res.clicked();
-                bx += 24.0;
+                bx += button.x;
             }
         }
         (eye, e, r)
@@ -1764,7 +1824,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if remove {
             actions.push(Action::RemoveCompare);
         }
-        pos.y += 18.0;
+        pos.y += step;
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
         if on && !cx.hide_tags {
@@ -1778,7 +1838,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             // One press leaves only the lines; it stays in view, past the hover buttons.
             let wide = painter.layout_no_wrap(name.to_string(), mono(11.0), pal.ink).size().x;
-            let at = Rect::from_min_size(pos2(pos.x + wide + 60.0, pos.y), vec2(58.0, 18.0));
+            // Past the hover buttons, which are wider under a finger.
+            let at = Rect::from_min_size(pos2(pos.x + wide + if finger { 96.0 } else { 60.0 }, pos.y), vec2(58.0, 18.0));
             let res = ui.interact(at, ui.scope_id().with((cx.index, "fib-fill", ext)), Sense::click()).on_hover_text("Turn the colour between the lines on or off");
             painter.rect_filled(at, 8.0, pal.panel2);
             let (glyph, ink) = if smc.fib_style.fill { (icon::PAINT_BUCKET, pal.ink) } else { (icon::LINE_SEGMENTS, pal.mute) };
@@ -1789,7 +1850,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             if remove {
                 actions.push(Action::HideFib(ext));
             }
-            pos.y += 18.0;
+            pos.y += step;
         }
     }
     let mut k = 0;
@@ -1803,10 +1864,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let tf = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == code).map_or("Daily", |l| l.1);
             params = vec![tf.to_string()];
         }
+        // These two keep their switches as numbers, which say nothing in a legend.
+        match s.id.as_str() {
+            "smc" => params.clear(),
+            "msb_ob" => params.truncate(2),
+            _ => {}
+        }
         let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         // TradingView's legend: the short title, the inputs, then the values.
         let name = openview::indicators::short_name(&s.id).unwrap_or(name);
-        let text = format!("{} {}   {}{note}", name, params.join(" "), values.join("  "));
+        let inputs = if params.is_empty() { String::new() } else { format!(" {}", params.join(" ")) };
+        let text = format!("{name}{inputs}   {}{note}", values.join("  "));
         if cx.hide_tags {
             k += usize::from(!(overlay || s.hidden_on(pane.tf)));
             continue;
@@ -1818,7 +1886,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 continue;
             }
             let at = pos;
-            pos.y += 18.0;
+            pos.y += step;
             at
         } else {
             let at = pos2(rect.left() + 10.0, price_bottom + sub_h * k as f32 + 4.0);
@@ -1847,6 +1915,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     actions
+}
+
+/// "Ask 99.10", or only the price where the axis has no room for the name.
+fn named_price(narrow: bool, name: &str, v: f64) -> String {
+    if narrow { price(v) } else { format!("{name} {}", price(v)) }
 }
 
 /// How wide a legend row is, with the buttons that show under the pointer.

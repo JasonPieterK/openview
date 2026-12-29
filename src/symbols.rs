@@ -251,7 +251,9 @@ impl App {
                 res.request_focus();
             }
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+            // A low screen keeps the chips on one row that slides, so that the list has room.
+            let short = crate::kit::short(ui.ctx());
+            let mut chips = |ui: &mut egui::Ui| {
                 // Rounded chips, as TradingView's.
                 let widgets = &mut ui.visuals_mut().widgets;
                 for w in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
@@ -267,12 +269,18 @@ impl App {
                 for k in Kind::ALL {
                     ui.selectable_value(&mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
                 }
-            });
+            };
+            if short {
+                egui::ScrollArea::horizontal().id_salt("kinds").show(ui, |ui| ui.horizontal(|ui| chips(ui)));
+            } else {
+                ui.horizontal_wrapped(chips);
+            }
             ui.separator();
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 chosen = found.iter().find(|x| x.1.name.eq_ignore_ascii_case(&q)).or(found.first()).map(|x| x.1.clone());
             }
-            egui::ScrollArea::vertical().max_height(430.0).min_scrolled_height(360.0).auto_shrink([false, false]).show(ui, |ui| {
+            let high = if short { (ui.ctx().content_rect().height() - 220.0).max(100.0) } else { 430.0 };
+            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high.min(360.0)).auto_shrink([false, false]).show(ui, |ui| {
                 let mut provider = None;
                 for (k, s, desc) in &found {
                     if provider != Some(s.src) {

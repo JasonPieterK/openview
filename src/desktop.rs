@@ -9,7 +9,7 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
         .with_title("OpenView")
         .with_app_id("openview")
         .with_inner_size(if std::env::var_os("OPENVIEW_PHONE").is_some() { [412.0, 880.0] } else { [1440.0, 880.0] })
-        .with_min_inner_size(if std::env::var_os("OPENVIEW_PHONE").is_some() { [360.0, 640.0] } else { [900.0, 560.0] })
+        .with_min_inner_size(if std::env::var_os("OPENVIEW_PHONE").is_some() { [360.0, 640.0] } else { [700.0, 560.0] })
         .with_icon(icon);
     // For a script that must not disturb the person: opens outside the screen, without focus.
     if std::env::var_os("OPENVIEW_QUIET").is_some() {

@@ -231,7 +231,7 @@ fn kind_glyph(k: ChartType) -> &'static str {
 /// Square icon button with a tooltip; lit when `on`.
 fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
     let text = RichText::new(glyph).size(18.0).color(if on { pal.on } else { pal.mute });
-    let mut b = egui::Button::new(text).min_size(vec2(30.0, 28.0));
+    let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
     if on {
         b = b.fill(pal.accent);
     }
@@ -268,11 +268,11 @@ enum Extra {
 /// How many of the top bar's extras fit beside the gear, most wanted first. Once one
 /// is left out, the "more" button needs room too.
 fn fitting(room: f32, widths: &[f32]) -> usize {
-    const ICON: f32 = 42.0;
-    if ICON + widths.iter().sum::<f32>() <= room {
+    let icon = if kit::finger() { 52.0 } else { 42.0 };
+    if icon + widths.iter().sum::<f32>() <= room {
         return widths.len();
     }
-    let mut used = 2.0 * ICON;
+    let mut used = 2.0 * icon;
     widths.iter().take_while(|&&w| {
         used += w;
         used <= room
@@ -296,7 +296,7 @@ fn help(ui: &mut egui::Ui, explain: &str) {
 fn dash_picker(ui: &mut egui::Ui, dash: &mut u8) {
     ui.spacing_mut().item_spacing.x = 2.0;
     for (k, name) in ["Solid", "Dashed", "Dotted"].into_iter().enumerate() {
-        let (rect, res) = ui.allocate_exact_size(vec2(30.0, ui.spacing().interact_size.y), Sense::click());
+        let (rect, res) = ui.allocate_exact_size(vec2(if kit::finger() { 44.0 } else { 30.0 }, ui.spacing().interact_size.y), Sense::click());
         let chosen = usize::from(*dash) == k;
         let visuals = ui.visuals();
         let (back, ink) = if chosen { (visuals.selection.bg_fill, visuals.selection.stroke.color) } else { (visuals.widgets.inactive.bg_fill.gamma_multiply(0.5), visuals.text_color()) };
@@ -403,7 +403,8 @@ fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
 
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let phone = kit::phone(ctx);
-    let mut frame = egui::Frame::window(&ctx.global_style()).inner_margin(16);
+    let short = kit::short(ctx);
+    let mut frame = egui::Frame::window(&ctx.global_style()).inner_margin(if short { 10 } else { 16 });
     frame.fill = ctx.global_style().visuals.panel_fill;
     // Where the press that opened it landed.
     let origin_id = egui::Id::unique((id, "origin"));
@@ -438,7 +439,14 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect().size();
     // A sheet rises from the bottom; a box keeps its place.
-    let (anchor, y) = if phone { (Align2::CENTER_BOTTOM, (1.0 - t) * 80.0) } else { (anchor, y) };
+    let (anchor, y) = if phone {
+        (Align2::CENTER_BOTTOM, (1.0 - t) * 80.0)
+    } else if short {
+        // A low screen gives the box all of its height.
+        (Align2::CENTER_TOP, 4.0)
+    } else {
+        (anchor, y)
+    };
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .title_bar(false)
@@ -460,7 +468,8 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
-            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(screen.y - 130.0).min_scrolled_height(screen.y - 130.0).show(ui, body);
+            let high = screen.y - if short { 90.0 } else { 130.0 };
+            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, body);
             if !closing {
                 let size = ui.min_size();
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
@@ -802,8 +811,19 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
+            // An unfolded phone held upright: every button still has to fit on one line.
+            let tight = kit::finger() && ui.available_width() < 760.0;
+            if kit::finger() {
+                // Wide enough to press, also where a button is only its icon.
+                ui.spacing_mut().button_padding.x = 14.0;
+            }
+            if tight {
+                ui.spacing_mut().item_spacing.x = 3.0;
+            }
             let i = self.active;
-            self.grip(ui, pal, dock::Part::Top);
+            if !tight {
+                self.grip(ui, pal, dock::Part::Top);
+            }
             if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
                 self.home = !self.home;
             }
@@ -871,8 +891,14 @@ impl App {
             let kind = self.state.layout.panes[i].kind;
             let kind_row = |k: ChartType| format!("{}  {}", kind_glyph(k), k.name());
             // 520: the seven buttons after it, then the gear and "more".
-            let face = if ui.available_width() < 520.0 { kind_glyph(kind).to_string() } else { kind_row(kind) };
-            let kinds = egui::ComboBox::from_id_salt("kind").height(360.0).selected_text(face).show_ui(ui, |ui| {
+            let small = ui.available_width() < 520.0;
+            let face = if small { kind_glyph(kind).to_string() } else { kind_row(kind) };
+            let mut kinds = egui::ComboBox::from_id_salt("kind").height(360.0).selected_text(face);
+            if small {
+                // As wide as its icon, with no blank box after it.
+                kinds = kinds.width(24.0);
+            }
+            let kinds = kinds.show_ui(ui, |ui| {
                 for k in ChartType::ALL {
                     ui.selectable_value(&mut self.state.layout.panes[i].kind, k, kind_row(k));
                 }
@@ -908,7 +934,8 @@ impl App {
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
             const WANTED: [Extra; 8] = [Watchlist, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
-            let widths = WANTED.map(|e| match e {
+            let finger = if kit::finger() { 10.0 } else { 0.0 };
+            let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
                 Percent => 36.0,
                 _ => 42.0,
@@ -1072,7 +1099,7 @@ impl App {
                     let shown = if on { self.tool.unwrap_or(last) } else { last };
                     let face = if tools.len() == 1 { glyph } else { tool_glyph(shown) };
                     let text = RichText::new(face).size(18.0).color(if on { pal.on } else { pal.mute });
-                    let mut b = egui::Button::new(text).min_size(vec2(32.0, 28.0));
+                    let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(32.0, 28.0) });
                     if on {
                         b = b.fill(pal.accent);
                     }
@@ -1080,7 +1107,13 @@ impl App {
                     let res = named(ui.add(b).on_hover_text(&tip), &tip);
                     let mut picked = res.clicked().then_some(shown);
                     if tools.len() > 1 {
-                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(if flat { vec2(24.0, 28.0) } else { vec2(32.0, 24.0) }).small();
+                        let more = egui::Button::new(RichText::new(if flat { icon::CARET_DOWN } else { icon::CARET_RIGHT }).size(9.0).color(pal.mute)).min_size(match (flat, kit::finger()) {
+                            (true, false) => vec2(24.0, 28.0),
+                            (false, false) => vec2(32.0, 24.0),
+                            (true, true) => vec2(32.0, 44.0),
+                            (false, true) => vec2(44.0, 32.0),
+                        });
+                        let more = if kit::finger() { more } else { more.small() };
                         let all = format!("All {}", title.to_lowercase());
                         let more = named(ui.add(more).on_hover_text(&all), &all);
                         egui::Popup::menu(&more).align(if flat { egui::RectAlign::BOTTOM_START } else { egui::RectAlign::RIGHT_START }).show(|ui| {
@@ -1168,7 +1201,7 @@ impl App {
                     let fib = ind.id == "autofib";
                     let studies = &mut self.state.layout.panes[self.active].studies;
                     let on = if fib { self.state.smc.fib.on } else { studies.iter().any(|s| s.id == ind.id) };
-                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), 24.0));
+                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 24.0 }));
                     if ui.add(row).clicked() {
                         if fib {
                             self.state.smc.fib.on = !on;
@@ -1223,7 +1256,8 @@ impl App {
                 if closing >= 1.0 {
                     remove = Some(s.clone());
                 }
-                let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click_and_drag());
+                let tall = if kit::finger() { 44.0 } else { 38.0 };
+                let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), tall * (1.0 - closing)), Sense::click_and_drag());
                 let fixed = locked.contains(s);
                 if res.drag_started() && !fixed {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
@@ -1240,7 +1274,7 @@ impl App {
                 // Where the row is drawn glides to its slot; the held one follows the pointer.
                 let top = slot.top() - ui.min_rect().top();
                 let pointer = ui.input(|i| i.pointer.interact_pos()).filter(|_| me);
-                let target = pointer.map_or(top, |p| p.y - ui.min_rect().top() - 19.0);
+                let target = pointer.map_or(top, |p| p.y - ui.min_rect().top() - tall / 2.0);
                 let at = motion::follow(ui.ctx(), egui::Id::unique(("watch-y", s)), target.into(), if me { 30.0 } else { 14.0 }) as f32;
                 let lift = motion::presence(ui.ctx(), egui::Id::unique(("watch-lift", s)), me);
                 let grow = 1.0 + 0.05 * lift;
@@ -1268,13 +1302,27 @@ impl App {
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
                 self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
-                p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0 * grow), pal.ink);
+                // The name and the line under it stop short of the figures at the right.
+                let quote = self.quotes.get(s).copied();
+                let figure = |text: String, size: f32| p.layout_no_wrap(text, mono(size), pal.ink).size().x;
+                let (last_wide, change_wide) = match quote {
+                    Some((last, change)) => (figure(price(last), 12.5 * grow), if self.state.watch_change { figure(format!("{change:+.2}%"), 11.0 * grow) } else { 0.0 }),
+                    None => (figure("no data".into(), 12.0), 0.0),
+                };
+                let cut = |text: String, font: egui::FontId, color: Color32, right: f32| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 32.0 - right - 14.0).max(0.0));
+                    p.layout_job(job)
+                };
+                p.galley(rect.left_top() + vec2(32.0, 5.0), cut(s.name.clone(), bold(13.0 * grow), pal.ink, last_wide), pal.ink);
                 let closed = self.market_closed(s, &paths[i]);
                 let note = if closed { "Market closed" } else { src_name(s.src) };
                 let under = if fixed { format!("{}  {note}", icon::LOCK_SIMPLE) } else { note.to_string() };
                 // Amber dark enough to read on a light theme.
                 let amber = if self.state.dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) };
-                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), if closed { amber } else { pal.mute });
+                let color = if closed { amber } else { pal.mute };
+                let under = cut(under, theme::ui_font(11.5 * grow), color, change_wide);
+                p.galley(rect.left_bottom() + vec2(32.0, -4.0 - under.size().y), under, color);
                 // A line under the three that stay on top.
                 if fixed && rows.get(i + 1).is_some_and(|next| !locked.contains(next)) {
                     p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)));
@@ -1334,25 +1382,15 @@ impl App {
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
-            self.update_chip(ui);
-            for (src, (ok, text)) in &self.status {
-                let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
-                let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
-                // Long errors show what happened and the code; hovering gives the fix.
-                let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
-                    (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
-                    _ => text.chars().take(60).collect(),
-                };
-                // A phone has room for the source's name only; a hold shows the rest.
-                let line = if ui.ctx().content_rect().width() < 900.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
-                let color = if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
-                let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
-                home::pill(ui, glyph, rest, color, false).on_hover_text(text);
-            }
+            self.connection(ui, pal);
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(12.0)).color(pal.mute));
-                if ui.ctx().content_rect().width() < 700.0 {
+                // A narrow phone needs the room for Alerts more than for the clock.
+                if ui.ctx().content_rect().width() >= 520.0 {
+                    ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(12.0)).color(pal.mute));
+                }
+                if kit::phone(ui.ctx()) {
+                    self.alerts_menu(ui, waiting);
                     return;
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
@@ -1367,27 +1405,55 @@ impl App {
                 if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(12.0).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
                     self.agent_open = !self.agent_open;
                 }
-                ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
-                    if self.state.alerts.is_empty() {
-                        ui.label("No alerts. Use Alert in the top bar.");
-                    }
-                    let mut remove = None;
-                    for (i, a) in self.state.alerts.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
-                            let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
-                            self.marks.inline(ui, &a.symbol, path);
-                            ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
-                            if ui.small_button(icon::TRASH).on_hover_text("Delete this alert").clicked() {
-                                remove = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove {
-                        self.state.alerts.remove(i);
-                    }
-                });
+                self.alerts_menu(ui, waiting);
             });
+        });
+    }
+
+    /// The update notice, then each data source and whether it is connected.
+    fn connection(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        self.update_chip(ui);
+        for (src, (ok, text)) in &self.status {
+            let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
+            let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
+            // Long errors show what happened and the code; hovering gives the fix.
+            let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
+                (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
+                _ => text.chars().take(60).collect(),
+            };
+            // A phone has room for the source's name only; a hold shows the rest.
+            let line = if ui.ctx().content_rect().width() < 900.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
+            let color = if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
+            let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
+            home::pill(ui, glyph, rest, color, false).on_hover_text(text);
+        }
+    }
+
+    /// The waiting and reached alerts, each with its delete button.
+    fn alerts_menu(&mut self, ui: &mut egui::Ui, waiting: usize) {
+        ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
+            if self.state.alerts.is_empty() {
+                ui.label(if phone::compact(ui.ctx()) { "No alerts. Hold on the chart to set one." } else { "No alerts. Use Alert in the top bar." });
+            }
+            let mut remove = None;
+            let high = ui.ctx().content_rect().height() - 100.0;
+            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
+                for (i, a) in self.state.alerts.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
+                        let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
+                        self.marks.inline(ui, &a.symbol, path);
+                        ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
+                        let bin = if kit::finger() { egui::Button::new(icon::TRASH).min_size(vec2(44.0, 44.0)) } else { egui::Button::new(icon::TRASH).small() };
+                        if ui.add(bin).on_hover_text("Delete this alert").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = remove {
+                self.state.alerts.remove(i);
+            }
         });
     }
 
@@ -1439,12 +1505,13 @@ impl App {
             // Wide enough for "Moving averages".
             let side = 184.0;
             let small = width <= 460.0;
-            let (star_size, high) = if small { (vec2(44.0, 44.0), 44.0) } else { (vec2(24.0, 28.0), 30.0) };
+            let (star_size, high) = if small || kit::finger() { (vec2(44.0, 44.0), 44.0) } else { (vec2(24.0, 28.0), 30.0) };
             if small {
                 // A phone puts the groups above, so that the names get the full width.
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 44.0;
+                        ui.spacing_mut().button_padding.x = 14.0;
                         for c in &cats {
                             ui.selectable_value(&mut self.category, *c, *c);
                         }
@@ -2412,7 +2479,7 @@ impl App {
         ui.set_opacity(t);
         ui.horizontal(|ui| {
             // A phone keeps icons only, and one menu for the speed, so all fit.
-            ui.spacing_mut().button_padding = if small { vec2(11.0, 10.0) } else { vec2(10.0, 6.0) };
+            ui.spacing_mut().button_padding = if small { vec2(if kit::finger() { 14.0 } else { 11.0 }, 10.0) } else { vec2(if kit::finger() { 14.0 } else { 10.0 }, 6.0) };
             if small {
                 ui.spacing_mut().interact_size.y = 44.0;
             }
@@ -2586,7 +2653,10 @@ impl eframe::App for App {
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);
         if phone::compact(&ctx) {
             egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
-            egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            // A phone on its side has no height for a second bar: the top one carries it.
+            if !kit::short(&ctx) {
+                egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
+            }
         } else {
             dock::panel("top", self.state.docks.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
@@ -2651,7 +2721,7 @@ impl eframe::App for App {
                     if let Some(n) = self.toast_shown.1 {
                         ui.horizontal(|ui| {
                             ui.add(line(format!("{}  Deleted {n} drawing{}", icon::TRASH, if n == 1 { "" } else { "s" })));
-                            back = ui.add(egui::Button::new(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).min_size(if phone::compact(&ctx) { vec2(88.0, 44.0) } else { vec2(64.0, 28.0) })).clicked();
+                            back = ui.add(egui::Button::new(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).min_size(if phone::compact(&ctx) || kit::finger() { vec2(88.0, 44.0) } else { vec2(64.0, 28.0) })).clicked();
                         });
                     }
                 });

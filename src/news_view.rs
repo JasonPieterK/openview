@@ -59,7 +59,7 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, tab: news::Tab, utc: bool, n
                     line = format!("{line}  ·  in {} h {} m", left / 3600, left % 3600 / 60);
                 }
                 let weight = ["Small", "Medium", "Big"][usize::from(e.weight()) - 1];
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(weight).font(bold(12.0)).color(if e.weight() == 3 { Color32::from_rgb(245, 158, 11) } else { pal.mute })).on_hover_text("How much it usually moves the market");
                     ui.label(RichText::new(line).size(12.0).color(pal.mute));
                 });

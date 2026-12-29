@@ -43,6 +43,7 @@ const KEYS: [(&str, &str); 17] = [
 /// The phone's first page: the list of the others. On a wide screen it shows Appearance.
 pub(super) const HOME: usize = 9;
 const DATA: usize = 4;
+const KEYS_PAGE: usize = 5;
 
 impl App {
     pub(super) fn app_settings_window(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -84,7 +85,8 @@ impl App {
                     let color = ui.visuals().selection.bg_fill;
                     let mut chosen = None;
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                    for (k, (glyph, name)) in PAGES.iter().enumerate() {
+                    // A touch screen has no keys to list.
+                    for (k, (glyph, name)) in PAGES.iter().enumerate().filter(|p| p.0 != KEYS_PAGE || !kit::finger()) {
                         let res = ui.add(egui::Button::selectable(shown == k, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
                         res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, shown == k, *name));
                         if shown == k {
@@ -117,11 +119,11 @@ impl App {
         let groups: [(&str, &[(usize, &str)]); 3] = [
             ("Look and feel", &[(0, &look), (1, "Time, scale, sound"), (2, "What is on screen")]),
             ("Trading and data", &[(3, trading), (DATA, "Sources and updates")]),
-            ("You", &[(ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (5, "Keyboard and mouse"), (8, "Terms, privacy")]),
+            ("You", &[(ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (8, "Terms, privacy")]),
         ];
         for (title, rows) in groups {
             kit::group(ui, title, |ui| {
-                for &(k, sub) in rows {
+                for &(k, sub) in rows.iter().filter(|r| r.0 != KEYS_PAGE || !kit::finger()) {
                     if kit::link(ui, PAGES[k].0, PAGES[k].1, sub) {
                         *page = k;
                     }
@@ -319,13 +321,16 @@ impl App {
                     kit::seg(ui, &mut self.state.start_home, &[(true, "Home"), (false, "Chart")]);
                 });
             });
-            kit::group(ui, "Arrange", |ui| {
-                ui.label("Drag the dots on a card to move it. It snaps beside another card or to an edge, and the rest slide over.");
-                if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
-                    self.state.docks = Default::default();
-                    self.state.tiles = None;
-                }
-            });
+            // A phone has no cards to drag.
+            if !super::phone::compact(ui.ctx()) {
+                kit::group(ui, "Arrange", |ui| {
+                    ui.label("Drag the dots on a card to move it. It snaps beside another card or to an edge, and the rest slide over.");
+                    if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
+                        self.state.docks = Default::default();
+                        self.state.tiles = None;
+                    }
+                });
+            }
         });
     }
 
@@ -409,7 +414,8 @@ fn preview(ui: &mut egui::Ui, pal: Palette) {
 
 /// A colour to pick, ringed when chosen.
 fn dot(ui: &mut egui::Ui, color: egui::Color32, on: bool, name: &str) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let side = if kit::finger() { 44.0 } else { 30.0 };
+    let (r, res) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     let ring = ui.ctx().animate_bool(res.id, on);
     ui.painter().circle_filled(r.center(), 10.0, color);
     ui.painter().circle_stroke(r.center(), 12.0 + ring, egui::Stroke::new(1.5 * ring, ui.visuals().text_color()));

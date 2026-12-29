@@ -374,8 +374,8 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
         s.animation_time = if motion { crate::motion::MENU } else { 0.0 };
         s.spacing.item_spacing = egui::vec2(6.0, if compact { 3.0 } else { 6.0 });
         s.spacing.button_padding = egui::vec2(8.0, 5.0);
-        let finger = if cfg!(target_os = "android") { 8.0 } else { 0.0 };
-        s.spacing.interact_size.y = if compact { 24.0 } else { 28.0 } + finger;
+        // A finger needs 44, whatever the density.
+        s.spacing.interact_size.y = if cfg!(target_os = "android") { 44.0 } else if compact { 24.0 } else { 28.0 };
         s.text_styles.insert(egui::TextStyle::Body, ui_font(13.5));
         s.text_styles.insert(egui::TextStyle::Button, ui_font(13.5));
         s.text_styles.insert(egui::TextStyle::Small, ui_font(11.5));

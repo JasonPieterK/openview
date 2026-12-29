@@ -34,8 +34,14 @@ impl Card {
     }
 }
 
-/// How thick the drawing tools strip is: standing, then lying flat.
-const TOOLS: [f32; 2] = [46.0, 40.0];
+/// How thick the drawing tools strip is: standing, then lying flat. Thicker for a finger.
+fn tools_thickness() -> [f32; 2] {
+    if cfg!(target_os = "android") { [56.0, 52.0] } else { [46.0, 40.0] }
+}
+/// The share `standard` gives positions and history when it lies along the bottom or top,
+/// and the most it takes of a tall screen until the person drags its edge.
+const TRADE_FLAT: f32 = 190.0;
+const TRADE_HIGH: f32 = 260.0;
 /// The room between two cards.
 pub const GAP: f32 = 4.0;
 
@@ -112,7 +118,7 @@ impl Node {
         // Shares are the pixels of a usual window, so they come out near these sizes.
         all = beside(all, group(&[Card::Watch, Card::News, Card::Indicators]), watch, if flat(watch) { [160.0, 630.0] } else { [270.0, 1120.0] });
         all = beside(all, group(&[Card::Tools]), tools, [1.0, 1.0]);
-        beside(all, group(&[Card::Trade]), trade, if flat(trade) { [190.0, 630.0] } else { [400.0, 990.0] })
+        beside(all, group(&[Card::Trade]), trade, if flat(trade) { [TRADE_FLAT, 630.0] } else { [400.0, 990.0] })
     }
 
     fn has(&self, card: Card) -> bool {
@@ -358,7 +364,7 @@ impl Node {
     /// Its set thickness along one way, when all it shows is the tools strip.
     fn fixed(&self, down: bool, open: &dyn Fn(Card) -> f32) -> Option<f32> {
         match self {
-            Node::Cards { cards, .. } => (cards.as_slice() == [Card::Tools]).then(|| TOOLS[usize::from(down)]),
+            Node::Cards { cards, .. } => (cards.as_slice() == [Card::Tools]).then(|| tools_thickness()[usize::from(down)]),
             Node::Split { kids, .. } => {
                 let mut shown = kids.iter().filter(|k| k.node.open(open) > 0.0);
                 let only = shown.next()?;
@@ -398,7 +404,16 @@ impl Node {
                 let length = (area[axis + 2] - area[axis] - gap.iter().sum::<f32>()).max(0.0);
                 let fixed: Vec<Option<f32>> = shown.iter().map(|k| k.1.node.fixed(down, open).map(|t| t * k.2)).collect();
                 let least: Vec<f32> = shown.iter().map(|k| k.1.node.least(down, open)).collect();
-                let size = share_out(length, &shown.iter().map(|k| k.1.share * k.2).collect::<Vec<_>>(), &fixed, &least);
+                let mut shares: Vec<f32> = shown.iter().map(|k| k.1.share * k.2).collect();
+                // A trade card that was never resized stays low on a tall screen: the chart wants the height.
+                let low = |k: &Kid| k.share == TRADE_FLAT && matches!(&k.node, Node::Cards { cards, .. } if cards.contains(&Card::Trade));
+                if let Some(n) = shown.iter().position(|k| down && low(k.1)) {
+                    let (all, want) = (shares.iter().sum::<f32>(), TRADE_HIGH * shown[n].2);
+                    if length * shares[n] / all > want {
+                        shares[n] = (all - shares[n]) * want / (length - want);
+                    }
+                }
+                let size = share_out(length, &shares, &fixed, &least);
                 let mut from = area[axis];
                 for (n, (i, kid, _)) in shown.iter().enumerate() {
                     if n > 0 {
@@ -466,6 +481,20 @@ fn share_out(length: f32, shares: &[f32], fixed: &[Option<f32>], least: &[f32]) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tall_screen_keeps_positions_low() {
+        use super::*;
+        let tree = Node::standard(Side::Left, Side::Right, Side::Bottom);
+        let high = |screen: f32| {
+            let (spots, _) = tree.solve([0.0, 0.0, 1080.0, screen], &|c| if matches!(c, Card::Chart(1..)) { 0.0 } else { 1.0 });
+            let a = spots.iter().find(|s| s.on == Card::Trade).unwrap().area;
+            a[3] - a[1]
+        };
+        assert!(high(1840.0) <= 260.5, "{}", high(1840.0));
+        // A usual window keeps its own share.
+        assert!(high(820.0) > 180.0 && high(820.0) < 195.0, "{}", high(820.0));
+    }
+
     use super::*;
 
     fn all(_: Card) -> f32 {

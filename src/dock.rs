@@ -69,7 +69,8 @@ fn aim(tree: &Node, card: Card, all: Rect, spots: &[Spot], p: egui::Pos2) -> Opt
 impl App {
     pub(super) fn grip(&mut self, ui: &mut egui::Ui, pal: Palette, part: Part) {
         let dots = egui::Label::new(RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(pal.mute.gamma_multiply(0.7))).selectable(false).sense(Sense::drag());
-        let res = ui.add(dots).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
+        let res = if kit::finger() { ui.add_sized([28.0, 44.0], dots) } else { ui.add(dots) };
+        let res = res.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
         let res = named(res, &format!("Move {}", name(part)));
         if res.drag_started() {
             self.dragging = Some(part);
@@ -150,7 +151,7 @@ impl App {
 
     /// A small handle at a chart's left edge; the chart itself takes all other drags.
     fn chart_grip(&mut self, ui: &mut egui::Ui, pal: Palette, i: usize, rect: Rect) {
-        let at = Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(11.0, 16.0));
+        let at = Rect::from_min_size(rect.min + vec2(0.0, 8.0), if kit::finger() { vec2(22.0, 32.0) } else { vec2(11.0, 16.0) });
         let res = ui.interact(at, egui::Id::unique(("chart-grip", i)), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
         let res = named(res, "Move chart");
         let ink = if res.hovered() { pal.ink } else { pal.mute.gamma_multiply(0.6) };

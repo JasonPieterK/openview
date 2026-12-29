@@ -1326,12 +1326,14 @@ impl App {
         let mut show = None;
         let mut one = None;
         let mut splitting = None;
-        // A panel docked at the side is narrow: the table keeps its width and scrolls sideways.
-        let avail = ui.available_width().max(760.0);
+        // A narrow card drops the columns that matter least; below this width it scrolls sideways.
+        let avail = ui.available_width().max(420.0);
         // Only the rows in view are drawn.
         let table = egui::ScrollArea::vertical().id_salt(("trade-rows", self.trade.history)).auto_shrink([false, false]);
         if self.trade.history {
-            let w = widths(avail, &[1.3, 1.1, 1.1, 0.7, 0.8, 0.7, 1.0, 1.0, 1.1]);
+            let (all, when_too) = (avail > 660.0, avail > 480.0);
+            let at = |shown: bool, share: f32| if shown { share } else { 0.0 };
+            let w = widths(avail, &[at(when_too, 1.3), 1.1, at(all, 1.1), 0.7, at(all, 0.8), 0.7, 1.0, at(all, 1.0), 1.1]);
             line(ui, 18.0, &w, |ui, k| {
                 head(ui, pal, ["Time", "Symbol", "Ticket", "Side", "Deal", "Volume", "Price", "Result", "Profit"][k]);
             });
@@ -1371,12 +1373,17 @@ impl App {
         } else if self.trade.positions.is_empty() {
             ui.label(RichText::new("No open positions. Pick a MetaTrader symbol and press Buy or Sell on the chart.").color(pal.mute));
         } else {
-            // Narrow windows drop the ticket and time.
-            let wide = avail > 900.0;
-            // The tick box and the row buttons keep a fixed width; the figures share the rest.
-            let mut w = widths(avail - 168.0, &[1.5, if wide { 1.1 } else { 0.0 }, if wide { 1.1 } else { 0.0 }, 0.6, 0.7, 1.0, 1.0, 1.0, 1.0, 1.3]);
+            // Narrow windows drop the ticket and time first, then the stops, then the prices,
+            // and keep three of the five row buttons in a menu. Side, Profit and Close stay.
+            let at = |width: f32, share: f32| if avail > width { share } else { 0.0 };
+            let every = avail > 720.0;
+            let tools = if every { 5.0 * ROW + 16.0 } else { 3.0 * ROW + 8.0 };
+            // The tick box, Buy or Sell and the row buttons keep a fixed width; the figures share the rest.
+            let side = 44.0;
+            let mut w = widths(avail - ROW - side - tools - 16.0, &[1.5, at(900.0, 1.1), at(900.0, 1.1), 0.7, at(560.0, 1.0), at(660.0, 1.0), at(660.0, 1.0), at(560.0, 1.0), 1.3]);
             w.insert(0, ROW);
-            w.push(5.0 * ROW + 16.0);
+            w.insert(4, side);
+            w.push(tools);
             line(ui, 18.0, &w, |ui, k| {
                 head(ui, pal, ["", "Symbol", "Ticket", "Time", "Type", "Volume", "Price", "S / L", "T / P", "Current", "Profit", ""][k]);
             });
@@ -1442,17 +1449,34 @@ impl App {
                                     ask = Some(Ask::Close(p.ticket));
                                 }
                                 let armed = self.trade.prefs.splits.contains_key(&p.ticket);
-                                if tool(ui, icon::STAIRS, "Split take profit", &p.symbol, true, armed) {
-                                    splitting = Some(p.ticket);
-                                }
-                                if tool(ui, icon::ARROWS_LEFT_RIGHT, "Reverse", &p.symbol, true, false) {
-                                    one = Some((Bulk::Reverse, p.ticket));
-                                }
-                                if tool(ui, icon::DIVIDE, "Close half", &p.symbol, half(p.volume, &spec).is_some(), false) {
-                                    one = Some((Bulk::Half, p.ticket));
+                                let halves = half(p.volume, &spec).is_some();
+                                if every {
+                                    if tool(ui, icon::STAIRS, "Split take profit", &p.symbol, true, armed) {
+                                        splitting = Some(p.ticket);
+                                    }
+                                    if tool(ui, icon::ARROWS_LEFT_RIGHT, "Reverse", &p.symbol, true, false) {
+                                        one = Some((Bulk::Reverse, p.ticket));
+                                    }
+                                    if tool(ui, icon::DIVIDE, "Close half", &p.symbol, halves, false) {
+                                        one = Some((Bulk::Half, p.ticket));
+                                    }
                                 }
                                 if tool(ui, icon::PENCIL_SIMPLE, "Stop loss and take profit", &p.symbol, true, false) {
                                     ask = Some(Ask::Modify { ticket: p.ticket, sl: p.sl, tp: p.tp });
+                                }
+                                if !every {
+                                    let more = ui.menu_button(icon::DOTS_THREE, |ui| {
+                                        if ui.button(format!("{}  Split take profit", icon::STAIRS)).clicked() {
+                                            splitting = Some(p.ticket);
+                                        }
+                                        if ui.button(format!("{}  Reverse", icon::ARROWS_LEFT_RIGHT)).clicked() {
+                                            one = Some((Bulk::Reverse, p.ticket));
+                                        }
+                                        if ui.add_enabled(halves, egui::Button::new(format!("{}  Close half", icon::DIVIDE))).clicked() {
+                                            one = Some((Bulk::Half, p.ticket));
+                                        }
+                                    });
+                                    named(more.response.on_hover_text("More"), &format!("More for {}", p.symbol));
                                 }
                             }),
                         }
