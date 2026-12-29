@@ -90,6 +90,9 @@ impl Study {
     }
 }
 
+/// The most indicators one chart takes.
+pub const MAX_STUDIES: usize = 24;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pane {

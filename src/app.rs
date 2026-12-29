@@ -1419,6 +1419,7 @@ impl App {
                 });
                 ui.separator();
                 }
+                let mut full = false;
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 let favorites = &mut self.state.favorites;
                 let fib_on = self.state.smc.fib.on;
@@ -1476,9 +1477,14 @@ impl App {
                             let tail = if width > 460.0 { 90.0 } else { 26.0 };
                             let room = (ui.available_width() - tail).max(80.0);
                             let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
-                            if ui.add_sized(vec2(room, high), row).clicked() && studies.len() < 12 {
-                                studies.push(Study::new(ind.id, ind.defaults()));
-                                self.views[self.active].dirty = true;
+                            if ui.add_sized(vec2(room, high), row).clicked() {
+                                // A full chart says so, so a press is never lost without a word.
+                                if studies.len() < crate::state::MAX_STUDIES {
+                                    studies.push(Study::new(ind.id, ind.defaults()));
+                                    self.views[self.active].dirty = true;
+                                } else {
+                                    full = true;
+                                }
                             }
                             let note = match used {
                                 0 if width > 460.0 => ind.category.to_string(),
@@ -1494,6 +1500,9 @@ impl App {
                     }
                 });
                 });
+                if full {
+                    self.toast = Some((format!("The chart already has {} indicators. Remove one to add another.", crate::state::MAX_STUDIES), Instant::now()));
+                }
             });
         });
         self.indicators_open &= open && self.pine.is_none();
