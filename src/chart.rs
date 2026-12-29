@@ -1696,7 +1696,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     pos.y += 22.0;
 
     // A grip that moves a block of the chart; it snaps to the edges and the middle.
-    let area = [rect.left() + 4.0, rect.top() + 4.0, plot_right - rect.left() - 8.0, price_bottom - rect.top() - 8.0];
+    // The blocks stay under the title, so they never cover it.
+    let area = [rect.left() + 4.0, pos.y, plot_right - rect.left() - 8.0, price_bottom - pos.y - 4.0];
     let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
         let id = ui.scope_id().with((cx.index, "grip", what));
         let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
@@ -1718,9 +1719,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     };
 
     let mut pos_y = pos.y;
+    // Where the order buttons are, so that the indicator names can make way for them.
+    let mut ticket: Option<Rect> = None;
     // One press to the order box: sell at bid, volume, buy at ask.
     if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
-        if view.replay.is_none() && rect.width() > 320.0 {
+        if view.replay.is_none() && rect.width() > 320.0 && area[3] >= 48.0 {
             let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
                 let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let down = res.is_pointer_button_down_on();
@@ -1739,6 +1742,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let below = pos.y + 54.0;
             let moved = cx.ticket_at;
             let pos = moved.map_or(pos, |at| place(at, block));
+            ticket = Some(Rect::from_min_size(pos, block));
             if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
                 actions.push(Action::MoveTicket(at));
             }
@@ -1761,12 +1765,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     pos.y = pos_y;
+    // A row that would lie under the order buttons slides below them.
+    let clear = |at: Pos2, wide: f32| pos2(at.x, below(ticket, at, wide));
     // The indicator names, wherever they were put.
     if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some() || smc.fib.on || smc.fib_ext.on) {
         let block = vec2(220.0, 90.0);
         if let Some(at) = cx.tags_at {
             pos = place(at, block);
         }
+        pos = clear(pos - vec2(8.0, 0.0), block.x) + vec2(8.0, 0.0);
         if let Some(at) = grip(ui, Rect::from_min_size(pos - vec2(8.0, 0.0), vec2(10.0, 17.0)), "tags", pos, block) {
             actions.push(Action::MoveTags(at));
         }
@@ -1808,13 +1815,19 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
     let mut left_out = 0;
     if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
-        let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None);
+        let text = format!("Compare {}", other.name);
+        pos = clear(pos, row_width(&painter, &text));
+        let (_, _, remove) = legend(ui, pos, text, pal.series[3], false, None);
         if remove {
             actions.push(Action::RemoveCompare);
         }
         pos.y += 18.0;
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
+        if on && !cx.hide_tags {
+            // Its Fill switch sits past the hover buttons.
+            pos = clear(pos, row_width(&painter, name) + 38.0);
+        }
         if on && !cx.hide_tags && !full(pos) {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
             if edit {
@@ -1856,6 +1869,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             continue;
         }
         let at = if overlay || s.hidden_on(pane.tf) {
+            pos = clear(pos, row_width(&painter, &text));
             if full(pos) {
                 left_out += 1;
                 continue;
@@ -1881,7 +1895,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             actions.push(Action::RemoveStudy(i));
         }
     }
-    if left_out > 0 {
+    pos = clear(pos, 80.0);
+    if left_out > 0 && pos.y + 16.0 <= price_bottom {
         painter.text(pos + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("+{left_out} more"), mono(11.0), pal.mute);
     }
     if drawing_tool && resp.hovered() {
@@ -1890,9 +1905,38 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     actions
 }
 
+/// How wide a legend row is, with the buttons that show under the pointer.
+fn row_width(painter: &egui::Painter, text: &str) -> f32 {
+    painter.layout_no_wrap(text.to_string(), mono(11.0), Color32::WHITE).size().x + 80.0
+}
+
+/// The top for a 17 high row at `at`: below `block` if it would lie on it, else unchanged.
+fn below(block: Option<Rect>, at: Pos2, wide: f32) -> f32 {
+    match block {
+        Some(b) if b.expand(3.0).intersects(Rect::from_min_size(at, vec2(wide, 17.0))) => b.bottom() + 4.0,
+        _ => at.y,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legend_rows_slide_below_the_order_buttons() {
+        let buttons = Rect::from_min_size(pos2(10.0, 50.0), vec2(300.0, 48.0));
+        let block = Some(buttons);
+        for y in 0..160 {
+            for x in [0.0, 12.0, 200.0, 320.0] {
+                let at = pos2(x, y as f32);
+                let row = Rect::from_min_size(pos2(x, below(block, at, 120.0)), vec2(120.0, 17.0));
+                assert!(!row.intersects(buttons), "{at:?}");
+            }
+        }
+        // Clear of them, a row stays put.
+        assert_eq!(below(block, pos2(400.0, 60.0), 120.0), 60.0);
+        assert_eq!(below(None, pos2(0.0, 60.0), 120.0), 60.0);
+    }
 
     #[test]
     fn time_and_index_round_trip() {

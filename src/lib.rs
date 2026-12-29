@@ -19,6 +19,7 @@ pub mod signals;
 pub mod smc;
 pub mod state;
 pub mod study;
+pub mod tiles;
 
 mod app;
 mod blur;

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Every part of the window is a card: each chart, the watchlist, News, Indicators, Positions and history, and the drawing tools. Drag its dots: near a card's edge it snaps beside it, near the window's edge it takes that side, in the middle it becomes a tab (charts trade places). The other cards slide out of the way and no card can lie over another. Drag the line between two cards to resize; it clicks into line with other lines.
+- New Indicators card: the indicators by group under the group's colour; press one to add it or take it off.
+- Saved layouts keep the arrangement. Settings > Layout > "Put everything back" resets it. A phone looks as before.
+- The indicator names on a chart move below the buy and sell buttons instead of lying under them.
 - Support / Resistance can be locked to a timeframe: Auto, 1 hour, 4 hours, Daily, Weekly, Monthly or Yearly. The levels come from that timeframe's own candles, so 4-hour pivots keep the same numbers on every chart; on a chart with longer candles only the running period is drawn. New charts use Daily (the day before, D-1).
 - Support / Resistance rounds like a hand-kept sheet: the pivot to cents first, then each level from it (prices of 100 and more). "Rounding: None" gives TradingView's unrounded numbers. R1–R3 and S1–S3 by default; "Levels" shows up to R5 and S5.
 - The chart looks like a TradingView daily setup (drawing only; every number is unchanged):

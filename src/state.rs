@@ -159,6 +159,10 @@ pub struct State {
     pub utc: bool,
     pub layout: Layout,
     pub saved: BTreeMap<String, Layout>,
+    /// Where the cards sit in the window; None until `sanitize` builds it from `docks`.
+    pub tiles: Option<crate::tiles::Node>,
+    /// The arrangement kept with each saved layout.
+    pub saved_tiles: BTreeMap<String, crate::tiles::Node>,
     pub watch: Vec<Symbol>,
     /// Keyed by `drawing_key`.
     pub drawings: BTreeMap<String, Vec<Drawing>>,
@@ -272,6 +276,8 @@ impl Default for State {
             utc: false,
             layout: Layout { count: 1, panes: vec![Pane::default()] },
             saved: BTreeMap::new(),
+            tiles: None,
+            saved_tiles: BTreeMap::new(),
             watch: vec![
                 b("BTCUSDT"), b("ETHUSDT"), b("SOLUSDT"), b("BNBUSDT"), b("XRPUSDT"), b("PAXGUSDT"),
                 m("XAUUSD"), m("XAGUSD"), m("EURUSD"), m("GBPUSD"), m("USDJPY"),
@@ -321,9 +327,28 @@ impl State {
         self.smc.switch_all_on();
     }
 
+    /// The card arrangement, built from the old side settings the first time.
+    pub fn tiles(&mut self) -> &mut crate::tiles::Node {
+        let d = self.docks;
+        self.tiles.get_or_insert_with(|| crate::tiles::Node::standard(d.tools, d.watch, d.trade))
+    }
+
+    /// Open a saved layout: its charts, and its arrangement if it kept one.
+    pub fn open_layout(&mut self, name: &str) -> bool {
+        let Some(layout) = self.saved.get(name) else { return false };
+        self.layout = layout.clone();
+        if let Some(tiles) = self.saved_tiles.get(name) {
+            self.tiles = Some(tiles.clone());
+        }
+        self.sanitize();
+        true
+    }
+
     /// Clamp anything a hand-edited or old file could get wrong.
     pub fn sanitize(&mut self) {
         self.smc.sanitize();
+        self.tiles = self.tiles.take().filter(|t| t.valid());
+        self.saved_tiles.retain(|_, t| t.valid());
         self.opening_tf = self.opening_tf.filter(|k| *k < crate::core::TIMEFRAMES.len());
         let l = &mut self.layout;
         if ![1, 2, 4].contains(&l.count) {

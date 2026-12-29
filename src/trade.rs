@@ -1183,7 +1183,7 @@ impl App {
         // Line 1: what you are trading and what it is worth now.
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            self.grip(ui, pal, crate::app::dock::Part::Trade);
+            self.grip(ui, pal, crate::app::dock::Part::Card(openview::tiles::Card::Trade));
             if ui.selectable_label(!self.trade.history, format!("{}  Trade {}", icon::BRIEFCASE, self.trade.positions.len())).clicked() {
                 self.trade.history = false;
             }

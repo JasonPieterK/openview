@@ -8,7 +8,6 @@ use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
-use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
@@ -45,8 +44,6 @@ pub struct App {
     fib_open: bool,
     news: news_view::News,
     news_open: bool,
-    /// The side panel shows the news in place of the market watch.
-    side_news: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
     colours_open: bool,
@@ -92,8 +89,10 @@ pub struct App {
     settings: Option<usize>,
     settings_page: usize,
     drawing_open: bool,
-    /// The part of the window being dragged to a new side.
+    /// The part of the window being dragged to a new place.
     dragging: Option<dock::Part>,
+    /// The card just let go, which grows into its place.
+    dropped: Option<(openview::tiles::Card, Instant)>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -362,6 +361,17 @@ fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     });
 }
 
+/// Where one, two or four charts go on a phone.
+fn grid(full: Rect, count: usize) -> Vec<(usize, Rect)> {
+    let (cols, rows) = match count {
+        2 => (2, 1),
+        4 => (2, 2),
+        _ => (1, 1),
+    };
+    let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
+    (0..count).map(|i| (i, Rect::from_min_size(full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0)), size))).collect()
+}
+
 /// One colour per group, readable on light and dark.
 fn group_colour(group: &str) -> Color32 {
     let (r, g, b) = match group {
@@ -505,7 +515,6 @@ impl App {
             fib_open: false,
             news: Default::default(),
             news_open: false,
-            side_news: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
             agent: {
@@ -543,6 +552,7 @@ impl App {
             settings_page: 0,
             drawing_open: false,
             dragging: None,
+            dropped: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
@@ -981,7 +991,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
             if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
-                self.state.saved.insert(self.layout_name.trim().to_string(), self.state.layout.clone());
+                let name = self.layout_name.trim().to_string();
+                let tiles = self.state.tiles().clone();
+                self.state.saved_tiles.insert(name.clone(), tiles);
+                self.state.saved.insert(name, self.state.layout.clone());
                 self.layout_name.clear();
             }
         });
@@ -989,16 +1002,13 @@ impl App {
         for name in names {
             theme::need_glyphs(ui.ctx(), &name);
             ui.horizontal(|ui| {
-                if ui.button(&name).clicked() {
-                    if let Some(l) = self.state.saved.get(&name) {
-                        self.state.layout = l.clone();
-                        self.state.sanitize();
-                        self.active = 0;
-                        self.views.iter_mut().for_each(View::reset);
-                    }
+                if ui.button(&name).clicked() && self.state.open_layout(&name) {
+                    self.active = 0;
+                    self.views.iter_mut().for_each(View::reset);
                 }
                 if named(ui.small_button(icon::TRASH).on_hover_text("Delete layout"), "Delete layout").clicked() {
                     self.state.saved.remove(&name);
+                    self.state.saved_tiles.remove(&name);
                 }
             });
         }
@@ -1033,7 +1043,7 @@ impl App {
         scroll.show(ui, |ui| {
             let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
             ui.with_layout(line, |ui| {
-                self.grip(ui, pal, dock::Part::Tools);
+                self.grip(ui, pal, dock::Part::Card(openview::tiles::Card::Tools));
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -1125,30 +1135,66 @@ impl App {
         rows
     }
 
+    fn watch_buttons(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
+            self.picking = Some(Picking::Watch);
+            self.query.clear();
+        }
+        if tool_button(ui, pal, icon::FIRE, "Sort by today's biggest move", self.state.trending) {
+            self.state.trending = !self.state.trending;
+        }
+    }
+
+    /// The indicators by group, each under its group's colour. A press adds or takes off.
+    fn indicator_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let mut groups: Vec<&str> = vec!["Momentum", "Moving averages", "Structure", "Volume"];
+        for ind in ALL.iter().filter(|i| !archived(i.id)) {
+            if !groups.contains(&ind.category) {
+                groups.push(ind.category);
+            }
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for group in groups {
+                let fill = group_colour(group);
+                let ink = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };
+                egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(group).font(bold(12.0)).color(ink));
+                });
+                for ind in ALL.iter().filter(|i| i.category == group && !archived(i.id)) {
+                    // Auto Fib is the chart's own set, with a switch of its own.
+                    let fib = ind.id == "autofib";
+                    let studies = &mut self.state.layout.panes[self.active].studies;
+                    let on = if fib { self.state.smc.fib.on } else { studies.iter().any(|s| s.id == ind.id) };
+                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), 24.0));
+                    if ui.add(row).clicked() {
+                        if fib {
+                            self.state.smc.fib.on = !on;
+                        } else if on {
+                            studies.retain(|s| s.id != ind.id);
+                            self.editing = None;
+                        } else if studies.len() < 12 {
+                            studies.push(Study::new(ind.id, ind.defaults()));
+                        } else {
+                            self.toast = Some(("A chart holds 12 indicators. Take one off first.".to_string(), Instant::now()));
+                        }
+                        self.views[self.active].dirty = true;
+                    }
+                }
+                ui.add_space(6.0);
+            }
+            if ui.button(format!("{}  All indicators", icon::FUNCTION)).clicked() {
+                self.indicators_open = true;
+            }
+            ui.add_space(2.0);
+            ui.label(RichText::new("For the chart you last clicked.").size(11.0).color(pal.mute));
+        });
+    }
+
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         // Ranked every few seconds, not on every price, so rows can be tapped.
         if self.rank.0.is_none_or(|t| t.elapsed().as_secs() >= 5) && !self.quotes.is_empty() {
             self.rank = (Some(Instant::now()), self.quotes.iter().map(|(s, q)| (s.clone(), q.1.abs())).collect());
-        }
-        ui.horizontal(|ui| {
-            self.grip(ui, pal, dock::Part::Watch);
-            kit::seg(ui, &mut self.side_news, &[(false, "Watch"), (true, "News")]);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.side_news {
-                    return;
-                }
-                if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
-                    self.picking = Some(Picking::Watch);
-                    self.query.clear();
-                }
-                if tool_button(ui, pal, icon::FIRE, "Sort by today's biggest move", self.state.trending) {
-                    self.state.trending = !self.state.trending;
-                }
-            });
-        });
-        if self.side_news {
-            self.news_list(ui, pal);
-            return;
         }
         let mut pick = None;
         let mut remove = None;
@@ -2197,7 +2243,7 @@ impl App {
         }
     }
 
-    fn charts(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    fn charts(&mut self, ui: &mut egui::Ui, pal: Palette, cells: &[(usize, Rect)]) {
         // "Auto Fib Retracement" from the list, an old layout or an agent is the
         // chart's own TradingView-style set, not a second indicator.
         for (k, pane) in self.state.layout.panes.iter_mut().enumerate() {
@@ -2207,17 +2253,10 @@ impl App {
                 self.views[k].dirty = true;
             }
         }
-        let full = ui.available_rect_before_wrap();
         let count = self.state.layout.count;
-        let (cols, rows) = match count {
-            2 => (2, 1),
-            4 => (2, 2),
-            _ => (1, 1),
-        };
-        let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
-        for i in 0..count {
-            let at = full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0));
-            let rect = Rect::from_min_size(pos2(at.x, at.y), size);
+        // The drawing bars and the label box sit over the chart in use.
+        let full = cells.iter().find(|c| c.0 == self.active).or(cells.first()).map_or_else(|| ui.available_rect_before_wrap(), |c| c.1);
+        for &(i, rect) in cells {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
@@ -2279,7 +2318,10 @@ impl App {
             let layer = ui.layer_id();
             let painted = |ui: &egui::Ui| ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
             let start = painted(ui);
-            let actions = chart::show(ui, rect, &mut pane, &mut self.views[i], cx);
+            // A chart draws nothing outside its own card.
+            let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("cell", i)).max_rect(rect));
+            cell.set_clip_rect(rect.intersect(ui.clip_rect()));
+            let actions = chart::show(&mut cell, rect, &mut pane, &mut self.views[i], cx);
             let path = self.path_of(&pane.symbol).to_string();
             self.marks.paint(&ui.painter_at(rect), rect.left_top() + vec2(20.0, 16.0), &pane.symbol, &path);
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
@@ -2636,35 +2678,26 @@ impl eframe::App for App {
             egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         } else {
-            let d = self.state.docks;
-            dock::panel("top", d.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            dock::panel("top", self.state.docks.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
-            let flat = |s: Side| matches!(s, Side::Top | Side::Bottom);
-            if self.trade.prefs.panel && !cfg!(target_os = "android") {
-                let (size, range) = if flat(d.trade) { (190.0, 90.0..=(ctx.content_rect().height() * 0.75).max(200.0)) } else { (400.0, 320.0..=560.0) };
-                dock::panel("trade", d.trade).resizable(true).default_size(size).size_range(range).frame(frame(6)).show(ui, |ui| {
-                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
-                });
-            }
-            let mut drawing = !self.home;
-            dock::panel("tools", d.tools).exact_size(if flat(d.tools) { 40.0 } else { 46.0 }).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
-            let mut open = self.state.show_watch;
-            let (size, range) = if flat(d.watch) { (160.0, 90.0..=320.0) } else { (250.0, 200.0..=360.0) };
-            dock::panel("watch", d.watch).default_size(size).size_range(range).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
-            self.state.show_watch = open;
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
             egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
-            // Only the page in use is drawn. It fades in from a visible start, so no frame is blank.
+            if !phone::compact(&ctx) {
+                self.cards(ui, pal);
+                return;
+            }
+            // A phone has one page at a time: the dashboard, or the charts in a grid.
             let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
             if self.home {
                 ui.set_opacity(0.6 + 0.4 * t);
                 egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
             } else {
                 ui.set_opacity(1.0 - 0.4 * t);
-                self.charts(ui, pal);
+                let cells = grid(ui.available_rect_before_wrap(), self.state.layout.count);
+                self.charts(ui, pal, &cells);
             }
         });
         self.dock_drag(&ctx, pal);
