@@ -39,8 +39,6 @@ pub struct App {
     trade: trade::Trading,
     levels_open: bool,
     updates: settings::Updates,
-    /// Today's move per symbol, and when it was last read, for the watch order.
-    rank: (Option<Instant>, HashMap<Symbol, f64>),
     smc_open: bool,
     fib_open: bool,
     news: news_view::News,
@@ -120,6 +118,8 @@ pub struct App {
     styled: (f32, bool, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
+    /// When each symbol's first price came in, to tell a price that stands still.
+    first_quote: HashMap<Symbol, Instant>,
     /// The toast's text and the Undo offer's count, kept while they fade out.
     toast_shown: (Option<String>, Option<usize>),
     picking_last: &'static str,
@@ -500,7 +500,6 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             updates: Default::default(),
-            rank: (None, HashMap::new()),
             smc_open: false,
             fib_open: false,
             news: Default::default(),
@@ -563,6 +562,7 @@ impl App {
             signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
+            first_quote: HashMap::new(),
             toast_shown: (None, None),
             picking_last: "",
             editing_last: 0,
@@ -628,6 +628,7 @@ impl App {
                             self.ticks.insert(symbol.clone(), (Instant::now(), last > before));
                         }
                     }
+                    self.first_quote.entry(symbol.clone()).or_insert_with(Instant::now);
                     self.quotes.insert(symbol, (last, change));
                 }
                 Event::BidAsk(symbol, bid, ask) => {
@@ -640,6 +641,9 @@ impl App {
                     if src == Source::Mt5 && !ok {
                         self.trade.account = None;
                         self.trade.positions.clear();
+                        // Silence while disconnected says nothing about the market.
+                        self.first_quote.retain(|s, _| s.src != src);
+                        self.ticks.retain(|s, _| s.src != src);
                     }
                     self.status.insert(src_id(src), (ok, text));
                 }
@@ -1114,22 +1118,28 @@ impl App {
         openview::core::locked(&mt5, true)
     }
 
-    /// The market watch as listed: the locked three, then the rest by today's move.
+    /// The market watch as listed: gold, bitcoin and US oil, then the rest in the person's order.
     pub(super) fn watch_rows(&self) -> Vec<Symbol> {
         let mut rows = self.locked();
-        let mut rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
-        if self.state.trending {
-            rest.sort_by(|a, b| self.rank.1.get(b).unwrap_or(&-1.0).total_cmp(self.rank.1.get(a).unwrap_or(&-1.0)));
-        }
+        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
         rows.extend(rest);
         rows
     }
 
-    fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        // Ranked every few seconds, not on every price, so rows can be tapped.
-        if self.rank.0.is_none_or(|t| t.elapsed().as_secs() >= 5) && !self.quotes.is_empty() {
-            self.rank = (Some(Instant::now()), self.quotes.iter().map(|(s, q)| (s.clone(), q.1.abs())).collect());
+    /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
+    /// connected nothing is claimed.
+    fn market_closed(&self, s: &Symbol, path: &str) -> bool {
+        if s.src != Source::Mt5 || !self.status.get(&src_id(s.src)).is_some_and(|x| x.0) {
+            return false;
         }
+        let Some(first) = self.first_quote.get(s) else { return false };
+        // A broker's bitcoin trades through the weekend, whatever folder it sits in.
+        let crypto = symbols::kind(s, path) == symbols::Kind::Crypto || s.name.starts_with("BTC");
+        let weekend = !crypto && openview::core::weekend(chrono::Utc::now().timestamp());
+        openview::core::market_closed(weekend, self.ticks.get(s).map(|t| t.0.elapsed().as_secs()), first.elapsed().as_secs())
+    }
+
+    fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
             self.grip(ui, pal, dock::Part::Watch);
             kit::seg(ui, &mut self.side_news, &[(false, "Watch"), (true, "News")]);
@@ -1140,9 +1150,6 @@ impl App {
                 if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
                     self.picking = Some(Picking::Watch);
                     self.query.clear();
-                }
-                if tool_button(ui, pal, icon::FIRE, "Sort by today's biggest move", self.state.trending) {
-                    self.state.trending = !self.state.trending;
                 }
             });
         });
@@ -1170,7 +1177,7 @@ impl App {
                 }
                 let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click_and_drag());
                 let fixed = locked.contains(s);
-                if res.drag_started() && !fixed && !self.state.trending {
+                if res.drag_started() && !fixed {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
                 }
                 let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
@@ -1214,12 +1221,20 @@ impl App {
                 }
                 self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
                 p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0 * grow), pal.ink);
-                let under = if fixed { format!("{}  {}", icon::LOCK_SIMPLE, src_name(s.src)) } else { src_name(s.src).to_string() };
-                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), pal.mute);
+                let closed = self.market_closed(s, &paths[i]);
+                let note = if closed { "Market closed" } else { src_name(s.src) };
+                let under = if fixed { format!("{}  {note}", icon::LOCK_SIMPLE) } else { note.to_string() };
+                // Amber dark enough to read on a light theme.
+                let amber = if self.state.dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) };
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), if closed { amber } else { pal.mute });
+                // A line under the three that stay on top.
+                if fixed && rows.get(i + 1).is_some_and(|next| !locked.contains(next)) {
+                    p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)));
+                }
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
-                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5 * grow), pal.ink);
+                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5 * grow), if closed { pal.mute } else { pal.ink });
                         if self.state.watch_change {
                             p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0 * grow), color);
                         }
@@ -1230,12 +1245,13 @@ impl App {
                 }
                 if me {
                     p.rect_stroke(rect, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                } else if res.hovered() && !fixed && !self.state.trending {
+                } else if res.hovered() && !fixed {
                     p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
                 res.widget_info(|| {
                     let quote = self.quotes.get(s).map_or_else(|| "no data".to_string(), |&(last, change)| format!("{}, {change:+.2}%", price(last)));
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}", s.name))
+                    let shut = if closed { ", market closed" } else { "" };
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}{shut}", s.name))
                 });
                 if res.clicked() {
                     pick = Some(s.clone());

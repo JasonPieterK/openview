@@ -19,6 +19,7 @@ pub(super) struct News {
     asked: Option<Instant>,
     past: bool,
     small: bool,
+    tab: news::Tab,
 }
 
 /// The sign that stands for a currency, on its colour.
@@ -43,7 +44,7 @@ fn when(e: &Event, utc: bool) -> String {
     if utc { t.format(format).to_string() } else { t.with_timezone(&chrono::Local).format(format).to_string() }
 }
 
-fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, utc: bool, now: i64) {
+fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, tab: news::Tab, utc: bool, now: i64) {
     egui::Frame::new().fill(pal.panel2).corner_radius(14).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -70,7 +71,7 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, utc: bool, now: i64) {
                 ui.label(RichText::new(e.figure(value)).font(mono(14.0)));
             }
         });
-        if let Some((words, moves)) = news::reading(e) {
+        if let Some((words, moves)) = news::reading_for(e, tab) {
             ui.label(RichText::new(words).size(12.0).color(pal.mute));
             ui.horizontal_wrapped(|ui| {
                 for (market, way) in moves {
@@ -142,6 +143,11 @@ impl App {
 
     pub(super) fn news_list(&mut self, ui: &mut egui::Ui, pal: Palette) {
         self.refresh_news(ui.ctx());
+        ui.horizontal_wrapped(|ui| {
+            for (tab, name) in news::TABS {
+                ui.selectable_value(&mut self.news.tab, tab, name);
+            }
+        });
         kit::seg(ui, &mut self.news.past, &[(false, "Upcoming"), (true, "Past")]);
         ui.checkbox(&mut self.news.small, "Show small releases");
         how_to_read(ui, pal);
@@ -162,17 +168,20 @@ impl App {
         };
         let now = chrono::Utc::now().timestamp();
         let utc = chart::UTC.load(std::sync::atomic::Ordering::Relaxed);
-        let (past, small) = (self.news.past, self.news.small);
-        let mut shown: Vec<&Event> = list.iter().filter(|e| e.kind != "holiday" && (small || e.weight() > 1) && (e.at() < now) == past).collect();
+        let (past, small, tab) = (self.news.past, self.news.small, self.news.tab);
+        let symbol = news::TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.1);
+        let mut shown: Vec<&Event> = list.iter().filter(|e| e.kind != "holiday" && (small || e.weight() > 1) && (e.at() < now) == past && tab.lists(e)).collect();
         if past {
             shown.reverse();
         }
-        egui::ScrollArea::vertical().id_salt("news").auto_shrink([false, true]).show(ui, |ui| {
+        let line = if past { format!("Past news that moved {symbol}") } else { format!("Upcoming news that moves {symbol}") };
+        ui.label(RichText::new(line).size(12.0).color(pal.mute));
+        egui::ScrollArea::vertical().id_salt(("news", symbol)).auto_shrink([false, true]).show(ui, |ui| {
             if shown.is_empty() {
-                ui.label(RichText::new("Nothing to show for these days.").color(pal.mute));
+                ui.label(RichText::new(format!("No {symbol} news for these days.")).color(pal.mute));
             }
             for e in shown.iter().take(80) {
-                card(ui, pal, e, utc, now);
+                card(ui, pal, e, tab, utc, now);
             }
             ui.label(RichText::new("Arrows show what usually happens, not what will. Not financial advice. Data: biquote.io").size(12.0).color(pal.mute));
         });

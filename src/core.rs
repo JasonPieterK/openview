@@ -54,7 +54,28 @@ pub fn locked(mt5: &[&str], crypto_btc: bool) -> Vec<Symbol> {
         families.iter().find_map(|f| mt5.iter().filter(|n| n.to_uppercase().starts_with(f)).min_by_key(|n| (n.len(), **n)).map(|n| Symbol::new(Source::Mt5, n)))
     };
     let btc = pick(&["BTCUSD"]).or_else(|| crypto_btc.then(|| Symbol::new(Source::Binance, "BTCUSDT")));
-    [pick(&["XAUUSD", "GOLD"]), btc, pick(&["USOIL", "XTIUSD", "WTI", "USCRUDE"])].into_iter().flatten().collect()
+    [pick(&["XAUUSD", "GOLD"]), btc, pick(&["USOIL", "XTIUSD", "WTI", "USCRUDE", "OILCASH"])].into_iter().flatten().collect()
+}
+
+/// Seconds without a new price after which a MetaTrader market counts as closed.
+pub const QUIET: u64 = 300;
+
+/// Whether forex, metals and oil are shut for the weekend. Friday 22:00 to Sunday 21:00 UTC is
+/// inside the break in summer and in winter.
+pub fn weekend(now: i64) -> bool {
+    // Hours since Monday 00:00; 1 January 1970 was a Thursday.
+    let hour = (now.div_euclid(3600) + 72).rem_euclid(168);
+    (4 * 24 + 22..6 * 24 + 21).contains(&hour)
+}
+
+/// Whether a MetaTrader market looks closed: the broker sends no opening hours, so this goes by
+/// the calendar and by how long the price has stood still. `changed` is the seconds since the
+/// last new price, `watched` the seconds since the first one.
+pub fn market_closed(weekend: bool, changed: Option<u64>, watched: u64) -> bool {
+    match changed {
+        Some(ago) if ago < QUIET => false,
+        _ => weekend || changed.unwrap_or(watched) >= QUIET,
+    }
 }
 
 /// Insert or update the newest bar, keeping the series sorted by time.
@@ -148,6 +169,32 @@ pub fn parse_price(text: &str) -> Option<f64> {
 
 /// What to say when `parse_price` refuses.
 pub const PRICE_HELP: &str = "Not a usable price. Use a dot for decimals, like 1.07 or 65,467.29.";
+
+#[cfg(test)]
+mod market_tests {
+    use super::*;
+
+    #[test]
+    fn gold_bitcoin_and_oil_stay_on_top() {
+        let names = |v: &[&str]| locked(v, true).into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(&["EURUSD", "OILCash#", "BTCUSD#", "GOLD.i#", "BRENTCash#"]), ["GOLD.i#", "BTCUSD#", "OILCash#"]);
+        assert_eq!(names(&["XAUUSD", "USOIL"]), ["XAUUSD", "BTCUSDT", "USOIL"]);
+    }
+
+    #[test]
+    fn knows_when_a_market_stands_still() {
+        // Friday 2 January 1970, 22:00 UTC, and Sunday 4 January 21:00.
+        let (shut, open) = (86_400 + 22 * 3600, 3 * 86_400 + 21 * 3600);
+        assert!(!weekend(shut - 1));
+        assert!(weekend(shut) && weekend(open - 1));
+        assert!(!weekend(open));
+        assert!(market_closed(true, None, 1));
+        assert!(!market_closed(true, Some(2), 900), "a price that moves is open");
+        assert!(!market_closed(false, None, QUIET - 1));
+        assert!(market_closed(false, None, QUIET));
+        assert!(market_closed(false, Some(QUIET), 9_000));
+    }
+}
 
 #[cfg(test)]
 mod money_tests {
