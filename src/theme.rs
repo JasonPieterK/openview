@@ -446,3 +446,26 @@ mod tests {
         assert_eq!(system_font('\u{1F4CB}'), Some("seguisym.ttf"));
     }
 }
+
+/// One colour per indicator group, used in the indicator list and the chart legend:
+/// purple Momentum, amber Moving averages, teal Structure, rose Volume. The groups kept in
+/// the Archive have their own.
+pub fn group_colour(group: &str) -> Color32 {
+    let (r, g, b) = match group {
+        "Momentum" => (156, 106, 222),
+        "Moving averages" => (245, 166, 35),
+        "Structure" => (38, 166, 154),
+        "Volume" => (224, 103, 154),
+        "Trend" => (20, 160, 130),
+        "Volatility" => (230, 120, 60),
+        "Statistics" => (215, 80, 130),
+        _ => (128, 128, 128),
+    };
+    Color32::from_rgb(r, g, b)
+}
+
+/// A group colour as text on its own light cover: lighter on dark themes, darker on light.
+pub fn group_ink(group: &str, dark: bool) -> Color32 {
+    let c = group_colour(group);
+    if dark { c.lerp_to_gamma(Color32::WHITE, 0.45) } else { c.lerp_to_gamma(Color32::BLACK, 0.35) }
+}

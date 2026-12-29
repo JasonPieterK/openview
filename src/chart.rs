@@ -1774,8 +1774,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
-    let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool, on: Option<bool>| -> (bool, bool, bool) {
-        let color = if on == Some(false) { pal.mute.gamma_multiply(0.6) } else { color };
+    // `cover`: the indicator's group, whose colour fills behind its name.
+    let dark = pal.bg.r() as u32 + pal.bg.g() as u32 + pal.bg.b() as u32 <= 3 * 128;
+    let legend = |ui: &mut egui::Ui, pos: Pos2, text: String, color: Color32, edit: bool, on: Option<bool>, cover: Option<&str>| -> (bool, bool, bool) {
+        let color = match cover {
+            Some(g) if on != Some(false) => crate::theme::group_ink(g, dark),
+            _ if on == Some(false) => pal.mute.gamma_multiply(0.6),
+            _ => color,
+        };
         // Long rows stop at the price scale.
         let painter = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(plot_right - 2.0, rect.bottom())));
         let g = painter.layout_no_wrap(text, mono(11.0), color);
@@ -1783,6 +1789,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let over = ui.rect_contains_pointer(row);
         if over {
             painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
+        }
+        if let Some(group) = cover {
+            let fade = if on == Some(false) { 0.08 } else { 0.2 };
+            painter.rect_filled(Rect::from_min_size(pos - vec2(3.0, 1.0), vec2(g.size().x + 10.0, 18.0)), 6.0, crate::theme::group_colour(group).gamma_multiply(fade));
         }
         painter.galley(pos + vec2(2.0, 1.0), g.clone(), color);
         let (mut eye, mut e, mut r) = (false, false, false);
@@ -1808,7 +1818,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
     let mut left_out = 0;
     if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
-        let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None);
+        let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None, None);
         if remove {
             actions.push(Action::RemoveCompare);
         }
@@ -1816,7 +1826,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
         if on && !cx.hide_tags && !full(pos) {
-            let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None);
+            let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None, Some("Structure"));
             if edit {
                 actions.push(Action::OpenFib);
             }
@@ -1870,7 +1880,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         };
         // TradingView writes the overlay names in the text colour.
         let color = if overlay { pal.ink } else { pal.mute };
-        let (eye, edit, remove) = legend(ui, at, text, color, true, Some(!s.off));
+        let group = openview::indicators::by_id(&s.id).map(|d| d.category);
+        let (eye, edit, remove) = legend(ui, at, text, color, true, Some(!s.off), group);
         if eye {
             actions.push(Action::ToggleStudy(i));
         }

@@ -131,8 +131,6 @@ pub fn fib(a: &Area, swing: &[egui::Pos2], end: f32, price_at: impl Fn(f64) -> f
             };
             let g = p.layout_no_wrap(style.label(level.ratio, &price(v)), ui_font(12.0), color);
             let r = side.anchor_size(pos2(spot, at - 1.0), g.size());
-            // A backing in the chart's colour keeps the label clear of lines that cross it.
-            p.rect_filled(r.expand2(vec2(2.0, 0.0)), 2.0, a.pal.bg.gamma_multiply(0.85));
             p.galley(r.min, g, color);
             written = at;
         }
