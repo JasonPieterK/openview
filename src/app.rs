@@ -52,6 +52,8 @@ pub struct App {
     colours_open: bool,
     agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
     agent_open: bool,
+    /// Agent calls waiting for data.
+    agent_waits: Vec<app_tools::Wait>,
     account: Option<account::Account>,
     account_open: bool,
     /// The Pine Script being written, if the editor is open.
@@ -136,6 +138,8 @@ mod typing;
 mod legal;
 #[path = "app_agent.rs"]
 mod app_agent;
+#[path = "app_tools.rs"]
+mod app_tools;
 
 #[path = "account.rs"]
 mod account;
@@ -514,6 +518,7 @@ impl App {
                 let ctx = cc.egui_ctx.clone();
                 wanted.then(|| openview::agent::serve(openview::agent::info_path(), move || ctx.request_repaint()).ok()).flatten()
             },
+            agent_waits: Vec::new(),
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
@@ -649,7 +654,9 @@ impl App {
                     self.trade.account = Some(a);
                 }
                 Event::Positions(p) => self.trade.positions = p,
+                Event::Resting(o) => self.trade.resting = o,
                 Event::Deals(d) => {
+                    self.trade.deals_at = Some(Instant::now());
                     let newest = d.iter().map(|d| d.ticket).max().unwrap_or(0);
                     if let Some(seen) = self.last_deal {
                         for deal in d.iter().filter(|x| x.ticket > seen && !x.entry && matches!(x.reason, 4 | 5)) {
@@ -738,6 +745,11 @@ impl App {
                 if !watch.contains(s) {
                     watch.push(s.clone());
                 }
+            }
+        }
+        for k in self.agent_charts() {
+            if !charts.contains(k) {
+                charts.push(k.clone());
             }
         }
         if self.home {

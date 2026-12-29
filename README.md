@@ -295,7 +295,7 @@ Buy and sell marks with a stop and three targets. Off by default, closed candles
 
 ## <img src="assets/icons/robot.svg" width="22" height="22" alt=""> Your agent can drive it
 
-Claude Code and other MCP clients read the chart as text and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each step, with undo. It can trade only if you switch that on as well; each order still asks you unless One-click is on.
+Claude Code and other MCP clients read the chart as text or as a picture and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. It can find symbols, read the economic calendar, size a position for a set risk, draw a trade plan, review your trade history and test a Pine strategy. Changes to the chart have undo. It can trade (market, limit and stop orders) only if you switch that on as well; each order still asks you unless One-click is on.
 
 ```powershell
 claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --mcp

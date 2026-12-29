@@ -7,13 +7,15 @@ import tempfile
 import time
 from types import SimpleNamespace as NS
 
-TRADE_ACTION_DEAL, TRADE_ACTION_SLTP = 1, 6
+TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_REMOVE = 1, 5, 6, 8
+ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT, ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 2, 3, 4, 5
 ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TIME_GTC = 0, 1, 0
 ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
 for _n in "M1 M3 M5 M15 M30 H1 H2 H4 H6 H12 D1 W1 MN1".split():
     globals()["TIMEFRAME_" + _n] = _n
 
 _positions, _deals, _next = [], [], [1000]
+_orders = []
 # Helpers started by one app share one pretend account, as they would one terminal.
 _FILE = os.path.join(tempfile.gettempdir(), "fake_mt5_%d.json" % os.getppid())
 
@@ -26,12 +28,13 @@ def _load():
         return
     _positions[:] = [NS(**p) for p in got["positions"]]
     _deals[:] = [NS(**d) for d in got["deals"]]
+    _orders[:] = [NS(**o) for o in got.get("orders", [])]
     _next[0] = got["next"]
 
 
 def _save():
     with open(_FILE + ".new", "w") as f:
-        json.dump({"positions": [vars(p) for p in _positions], "deals": [vars(d) for d in _deals], "next": _next[0]}, f)
+        json.dump({"positions": [vars(p) for p in _positions], "deals": [vars(d) for d in _deals], "orders": [vars(o) for o in _orders], "next": _next[0]}, f)
     os.replace(_FILE + ".new", _FILE)
 
 
@@ -119,6 +122,11 @@ def positions_get(ticket=None):
     return [p for p in _positions if ticket is None or p.ticket == ticket]
 
 
+def orders_get():
+    _load()
+    return _orders
+
+
 def history_deals_get(a, b):
     _load()
     return _deals
@@ -145,8 +153,16 @@ def _order(req):
             if p.ticket == req["position"]:
                 p.sl, p.tp = req["sl"], req["tp"]
         return NS(retcode=10009, comment="")
+    if req["action"] == TRADE_ACTION_REMOVE:
+        _orders[:] = [o for o in _orders if o.ticket != req["order"]]
+        return NS(retcode=10009, comment="")
     if req["volume"] > 50:
         return NS(retcode=10014, comment="Invalid volume")
+    if req["action"] == TRADE_ACTION_PENDING:
+        _next[0] += 1
+        _orders.append(NS(ticket=_next[0], symbol=req["symbol"], type=req["type"], volume_current=req["volume"],
+                          price_open=req["price"], sl=req.get("sl", 0.0), tp=req.get("tp", 0.0), magic=req["magic"]))
+        return NS(retcode=10008, comment="")
     if "position" in req:
         p = next(p for p in _positions if p.ticket == req["position"])
         p.volume = round(p.volume - req["volume"], 2)

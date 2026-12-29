@@ -38,6 +38,7 @@ REASONS = {
     10040: "Too many open positions.",
 }
 DONE = (10008, 10009, 10010)
+ORDERS = ("order", "close", "modify", "pending", "cancel")
 
 
 def emit(ev, **fields):
@@ -134,6 +135,18 @@ def positions():
     } for p in (mt5.positions_get() or [])]
 
 
+def resting():
+    """Limit and stop orders still waiting for their price."""
+    kinds = {
+        mt5.ORDER_TYPE_BUY_LIMIT: (True, False), mt5.ORDER_TYPE_SELL_LIMIT: (False, False),
+        mt5.ORDER_TYPE_BUY_STOP: (True, True), mt5.ORDER_TYPE_SELL_STOP: (False, True),
+    }
+    return [{
+        "ticket": o.ticket, "symbol": o.symbol, "buy": kinds[o.type][0], "stop": kinds[o.type][1],
+        "volume": o.volume_current, "price": o.price_open, "sl": o.sl, "tp": o.tp, "magic": o.magic,
+    } for o in (mt5.orders_get() or []) if o.type in kinds]
+
+
 def deals(days):
     end = datetime.now(timezone.utc) + timedelta(days=2)
     got = mt5.history_deals_get(end - timedelta(days=days + 2), end) or []
@@ -191,6 +204,35 @@ def market(symbol, buy, volume, position=None, sl=0.0, tp=0.0):
     return send(request, info)
 
 
+def pending(q):
+    symbol, buy, stop = q["symbol"], q["side"] == "buy", bool(q.get("stop"))
+    mt5.symbol_select(symbol, True)
+    info = mt5.symbol_info(symbol)
+    if info is None:
+        return False, "No price for %s." % symbol
+    if buy:
+        kind = mt5.ORDER_TYPE_BUY_STOP if stop else mt5.ORDER_TYPE_BUY_LIMIT
+    else:
+        kind = mt5.ORDER_TYPE_SELL_STOP if stop else mt5.ORDER_TYPE_SELL_LIMIT
+    request = {
+        "action": mt5.TRADE_ACTION_PENDING, "symbol": symbol, "volume": float(q["volume"]), "type": kind,
+        "price": round(float(q["price"]), info.digits), "magic": MAGIC, "comment": "OpenView",
+        "type_time": mt5.ORDER_TIME_GTC, "type_filling": mt5.ORDER_FILLING_RETURN,
+    }
+    for key in ("sl", "tp"):
+        if q.get(key):
+            request[key] = round(float(q[key]), info.digits)
+    return answer(mt5.order_send(request))
+
+
+def answer(result):
+    if result is None:
+        return False, "MetaTrader did not answer: %s" % (mt5.last_error(),)
+    if result.retcode in DONE:
+        return True, ""
+    return False, REASONS.get(result.retcode, "%s (code %s)" % (result.comment, result.retcode))
+
+
 def one_position(ticket):
     got = mt5.positions_get(ticket=int(ticket))
     return got[0] if got else None
@@ -201,6 +243,10 @@ def trade(q):
     if cmd == "order":
         mt5.symbol_select(q["symbol"], True)
         return market(q["symbol"], q["side"] == "buy", q["volume"], sl=q.get("sl", 0), tp=q.get("tp", 0))
+    if cmd == "pending":
+        return pending(q)
+    if cmd == "cancel":
+        return answer(mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(q["ticket"])}))
     p = one_position(q["ticket"])
     if p is None:
         return False, "That position is already closed."
@@ -211,11 +257,7 @@ def trade(q):
         "action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
         "sl": round(float(q.get("sl", 0)), info.digits), "tp": round(float(q.get("tp", 0)), info.digits),
     })
-    if result is not None and result.retcode in DONE:
-        return True, ""
-    if result is None:
-        return False, "MetaTrader did not answer: %s" % (mt5.last_error(),)
-    return False, REASONS.get(result.retcode, "%s (code %s)" % (result.comment, result.retcode))
+    return answer(result)
 
 
 class Bridge:
@@ -310,6 +352,7 @@ class Bridge:
             now["day_closed"] = self.day_closed
         self.changed("account", now)
         self.changed("positions", open_now)
+        self.changed("orders", resting())
         if slow:
             self.changed("deals", deals(self.days))
             self.next_slow = time.monotonic() + 3
@@ -322,7 +365,7 @@ class Bridge:
         elif cmd == "history":
             self.days = max(1, min(int(q.get("days", 30)), 3650))
             self.next_slow = 0.0
-        elif cmd in ("order", "close", "modify"):
+        elif cmd in ORDERS:
             try:
                 if not self.up:
                     ok, text = False, "MetaTrader 5 is not connected."
@@ -344,7 +387,7 @@ def work():
     for line in sys.stdin:
         try:
             q = json.loads(line)
-            if q.get("cmd") not in ("order", "close", "modify"):
+            if q.get("cmd") not in ORDERS:
                 continue
         except (ValueError, AttributeError) as error:
             print("bad request: %s" % error, file=sys.stderr)

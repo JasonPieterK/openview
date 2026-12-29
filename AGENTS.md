@@ -36,7 +36,7 @@ Ask the person to open OpenView, press **Agent** at the bottom and switch contro
 2. Start OpenView. It finds MetaTrader by itself and shows "MT5: Live". There is no Expert Advisor to install.
 3. To send orders, the person presses **Algo Trading** in MetaTrader's top bar.
 
-An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify). The MetaTrader link was not yet tested against a live terminal.
+An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, recent deals), `history` (win rate and result), `trade` (buy, sell, close, modify, with `sl` and `tp` prices), `positions` (close all, winners or losers, half, reverse, breakeven) and `pending` (limit and stop orders). The MetaTrader link was not yet tested against a live terminal.
 
 ## Read the chart
 
@@ -50,7 +50,20 @@ An agent can trade only if the person ticks **Also let it trade in MetaTrader** 
 | `alerts` | add, list, remove price alerts |
 | `settings` | Read with no patch, change with a patch |
 | `replay` | start, step, play, pause, exit |
+| `screenshot` | A picture of the window. Refused while the Account window is open |
+| `candles` | Candles and swing points of any symbol and timeframe, screen unchanged |
+| `symbols`, `watchlist` | Find a symbol, its lot sizes and spread; prices of the watch list |
+| `news` | Economic calendar |
+| `indicator_history`, `go_to` | Past indicator values; scroll to a time |
+| `backtest` | Run a Pine `strategy()` on the chart's candles |
+| `risk_size`, `trade_plan` | Lots for a set risk; draw entry, stop and target (sends no order) |
 | `my_setup`, `undo` | Apply the daily setup. Undo your last change |
+
+## Draw a trend line
+
+1. `get_chart` with `{"candles":200}` lists the swing highs and lows with their times.
+2. `draw` with `{"action":"add","tool":"Trend line","points":[[time,"low"],[time,"low"]]}` (`"high"` for a falling line).
+3. Read the answer: a good line has 3 or more touches and no candle closed through it.
 
 ## Read the indicators
 
