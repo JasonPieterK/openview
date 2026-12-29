@@ -34,7 +34,7 @@ Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md
 
 ## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Every indicator you reach for
 
-Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Polylines are drawn as straight lines without fill. Tables are not drawn, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
+Moving averages, trend, momentum, volatility, volume and statistics. Stack as many as you like on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Polylines are drawn as straight lines without fill. Tables are not drawn, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
 
 <p align="center"><img src="assets/screenshots/indicators.jpg" width="820" alt="Bollinger Bands, MACD and Stochastic"></p>
 

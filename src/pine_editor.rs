@@ -15,10 +15,6 @@ impl App {
     pub(super) fn add_script(&mut self, name: &str) {
         let id = format!("custom:{name}");
         let studies = &mut self.state.layout.panes[self.active].studies;
-        if studies.len() >= 12 {
-            self.toast = Some(("The chart already has 12 indicators".into(), Instant::now()));
-            return;
-        }
         studies.push(Study::new(&id, Vec::new()));
         self.views[self.active].dirty = true;
     }

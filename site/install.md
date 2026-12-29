@@ -56,7 +56,6 @@ Each error says what happened, how to fix it, and a code such as [OV-401]. The f
 | wrong token | Restart OpenView and your session |
 | OpenView did not answer | Wait, then retry once. Then restart the app |
 | unknown id; use action catalog | Search the catalog |
-| the chart already has 12 indicators | Remove one first |
 | unknown tool | Restart your session so the tool list reloads |
 
 | Symptom | Check |
