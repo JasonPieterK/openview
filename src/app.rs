@@ -1486,7 +1486,8 @@ impl App {
                             let tail = if width > 460.0 { 90.0 } else { 26.0 };
                             let room = (ui.available_width() - tail).max(80.0);
                             let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
-                            if ui.add_sized(vec2(room, high), row).clicked() && studies.len() < 12 {
+                            // A chart takes any number of indicators.
+                            if ui.add_sized(vec2(room, high), row).clicked() {
                                 studies.push(Study::new(ind.id, ind.defaults()));
                                 self.views[self.active].dirty = true;
                             }
