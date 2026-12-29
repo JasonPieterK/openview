@@ -71,6 +71,25 @@ pub struct Deal {
     pub reason: u8,
 }
 
+/// The mark OpenView puts on its own orders.
+pub const MAGIC: u64 = 560_142;
+
+/// A limit or stop order waiting at the broker.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Resting {
+    pub ticket: u64,
+    pub symbol: String,
+    pub buy: bool,
+    /// True for a stop order, false for a limit order.
+    pub stop: bool,
+    pub volume: f64,
+    pub price: f64,
+    pub sl: f64,
+    pub tp: f64,
+    pub magic: u64,
+}
+
 /// What the broker says about a symbol.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +121,10 @@ pub enum Order {
     /// `volume` 0 closes all of it.
     Close { ticket: u64, volume: f64 },
     Modify { ticket: u64, sl: f64, tp: f64 },
+    /// A limit (`stop` false) or stop order that waits for `price`.
+    Pending { symbol: String, buy: bool, stop: bool, volume: f64, price: f64, sl: f64, tp: f64 },
+    /// Remove a waiting order.
+    Cancel { ticket: u64 },
 }
 
 pub enum Msg {
@@ -123,6 +146,8 @@ fn order_line(id: u64, o: &Order) -> Value {
         Order::Market { symbol, buy, volume, sl, tp } => json!({"cmd": "order", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "volume": volume, "sl": sl, "tp": tp}),
         Order::Close { ticket, volume } => json!({"cmd": "close", "id": id, "ticket": ticket, "volume": volume}),
         Order::Modify { ticket, sl, tp } => json!({"cmd": "modify", "id": id, "ticket": ticket, "sl": sl, "tp": tp}),
+        Order::Pending { symbol, buy, stop, volume, price, sl, tp } => json!({"cmd": "pending", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "stop": stop, "volume": volume, "price": price, "sl": sl, "tp": tp}),
+        Order::Cancel { ticket } => json!({"cmd": "cancel", "id": id, "ticket": ticket}),
     }
 }
 
@@ -166,6 +191,7 @@ pub fn parse(line: &str) -> Vec<Event> {
         "value" => one(symbol().zip(v["per_unit"].as_f64()).map(|(s, p)| Event::Value(s.name, p))),
         "account" => one(serde_json::from_value(data()).ok().map(Event::Account)),
         "positions" => one(serde_json::from_value(data()).ok().map(Event::Positions)),
+        "orders" => one(serde_json::from_value(data()).ok().map(Event::Resting)),
         "deals" => one(serde_json::from_value(data()).ok().map(Event::Deals)),
         "result" => one(v["id"].as_u64().map(|id| Event::Traded(id, v["ok"] == true, v["text"].as_str().unwrap_or("").to_string()))),
         _ => Vec::new(),
@@ -383,6 +409,13 @@ mod tests {
         wait(&|e| matches!(e, Event::Positions(p) if p.is_empty()));
         tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(4, false, _)));
+        tx.send(Msg::Order(5, Order::Pending { symbol: "XAUUSD".into(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 1890.0, tp: 1950.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(5, true, _)));
+        let Event::Resting(r) = wait(&|e| matches!(e, Event::Resting(r) if !r.is_empty())) else { unreachable!() };
+        assert_eq!((r[0].buy, r[0].stop, r[0].price, r[0].sl, r[0].magic), (true, false, 1900.0, 1890.0, MAGIC));
+        tx.send(Msg::Order(6, Order::Cancel { ticket: r[0].ticket })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(6, true, _)));
+        wait(&|e| matches!(e, Event::Resting(r) if r.is_empty()));
         drop(tx);
         thread.join().unwrap();
     }

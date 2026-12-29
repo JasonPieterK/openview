@@ -8,12 +8,10 @@ use crate::chart::{self, price, Action, Ctx, View};
 use crate::theme::{self, bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke};
 use egui_phosphor::regular as icon;
-use openview::state::Side;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::{archived, Kind, by_id, ALL};
-use openview::signals;
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
@@ -39,19 +37,17 @@ pub struct App {
     trade: trade::Trading,
     levels_open: bool,
     updates: settings::Updates,
-    /// Today's move per symbol, and when it was last read, for the watch order.
-    rank: (Option<Instant>, HashMap<Symbol, f64>),
     smc_open: bool,
     fib_open: bool,
     news: news_view::News,
     news_open: bool,
-    /// The side panel shows the news in place of the market watch.
-    side_news: bool,
     /// When the covered edges were last read, at what screen size, and what they were.
     insets: (Instant, Option<Rect>, [i32; 4]),
     colours_open: bool,
     agent: Option<std::sync::mpsc::Receiver<openview::agent::Request>>,
     agent_open: bool,
+    /// Agent calls waiting for data.
+    agent_waits: Vec<app_tools::Wait>,
     account: Option<account::Account>,
     account_open: bool,
     /// The Pine Script being written, if the editor is open.
@@ -92,8 +88,10 @@ pub struct App {
     settings: Option<usize>,
     settings_page: usize,
     drawing_open: bool,
-    /// The part of the window being dragged to a new side.
+    /// The part of the window being dragged to a new place.
     dragging: Option<dock::Part>,
+    /// The card just let go, which grows into its place.
+    dropped: Option<(openview::tiles::Card, Instant)>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -115,11 +113,12 @@ pub struct App {
     last_deal: Option<u64>,
     /// Which dialogs were open last frame.
     shown: u32,
-    signals_open: bool,
     /// Theme blend and motion flag last applied to the style.
     styled: (f32, bool, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
+    /// When each symbol's first price came in, to tell a price that stands still.
+    first_quote: HashMap<Symbol, Instant>,
     /// The toast's text and the Undo offer's count, kept while they fade out.
     toast_shown: (Option<String>, Option<usize>),
     picking_last: &'static str,
@@ -136,6 +135,8 @@ mod typing;
 mod legal;
 #[path = "app_agent.rs"]
 mod app_agent;
+#[path = "app_tools.rs"]
+mod app_tools;
 
 #[path = "account.rs"]
 mod account;
@@ -362,6 +363,17 @@ fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     });
 }
 
+/// Where one, two or four charts go on a phone.
+fn grid(full: Rect, count: usize) -> Vec<(usize, Rect)> {
+    let (cols, rows) = match count {
+        2 => (2, 1),
+        4 => (2, 2),
+        _ => (1, 1),
+    };
+    let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
+    (0..count).map(|i| (i, Rect::from_min_size(full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0)), size))).collect()
+}
+
 use crate::theme::group_colour;
 
 
@@ -500,12 +512,10 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             updates: Default::default(),
-            rank: (None, HashMap::new()),
             smc_open: false,
             fib_open: false,
             news: Default::default(),
             news_open: false,
-            side_news: false,
             insets: (Instant::now(), None, [0; 4]),
             colours_open: false,
             agent: {
@@ -514,6 +524,7 @@ impl App {
                 let ctx = cc.egui_ctx.clone();
                 wanted.then(|| openview::agent::serve(openview::agent::info_path(), move || ctx.request_repaint()).ok()).flatten()
             },
+            agent_waits: Vec::new(),
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
@@ -543,6 +554,7 @@ impl App {
             settings_page: 0,
             drawing_open: false,
             dragging: None,
+            dropped: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
@@ -560,9 +572,9 @@ impl App {
             speed: 1.0,
             last_deal: None,
             shown: 0,
-            signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
+            first_quote: HashMap::new(),
             toast_shown: (None, None),
             picking_last: "",
             editing_last: 0,
@@ -628,6 +640,7 @@ impl App {
                             self.ticks.insert(symbol.clone(), (Instant::now(), last > before));
                         }
                     }
+                    self.first_quote.entry(symbol.clone()).or_insert_with(Instant::now);
                     self.quotes.insert(symbol, (last, change));
                 }
                 Event::BidAsk(symbol, bid, ask) => {
@@ -640,6 +653,9 @@ impl App {
                     if src == Source::Mt5 && !ok {
                         self.trade.account = None;
                         self.trade.positions.clear();
+                        // Silence while disconnected says nothing about the market.
+                        self.first_quote.retain(|s, _| s.src != src);
+                        self.ticks.retain(|s, _| s.src != src);
                     }
                     self.status.insert(src_id(src), (ok, text));
                 }
@@ -649,7 +665,9 @@ impl App {
                     self.trade.account = Some(a);
                 }
                 Event::Positions(p) => self.trade.positions = p,
+                Event::Resting(o) => self.trade.resting = o,
                 Event::Deals(d) => {
+                    self.trade.deals_at = Some(Instant::now());
                     let newest = d.iter().map(|d| d.ticket).max().unwrap_or(0);
                     if let Some(seen) = self.last_deal {
                         for deal in d.iter().filter(|x| x.ticket > seen && !x.entry && matches!(x.reason, 4 | 5)) {
@@ -744,6 +762,11 @@ impl App {
                 if !watch.contains(s) {
                     watch.push(s.clone());
                 }
+            }
+        }
+        for k in self.agent_charts() {
+            if !charts.contains(k) {
+                charts.push(k.clone());
             }
         }
         if self.home {
@@ -865,17 +888,6 @@ impl App {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            let on = self.state.signals.on;
-            if named(ui.selectable_label(on, label(icon::SIGNPOST, "Signals")).on_hover_text("Buy and sell signals on or off"), "Buy and sell signals").clicked() {
-                self.state.signals.on = !on;
-                self.views.iter_mut().for_each(|v| {
-                    v.dirty = true;
-                    v.announced = None;
-                });
-            }
-            if tool_button(ui, pal, icon::SLIDERS_HORIZONTAL, "Signal settings", false) {
-                self.signals_open = !self.signals_open;
-            }
             if named(ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare"), "Compare").clicked() {
                 self.picking = Some(Picking::Compare);
                 self.query.clear();
@@ -987,7 +999,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
             if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
-                self.state.saved.insert(self.layout_name.trim().to_string(), self.state.layout.clone());
+                let name = self.layout_name.trim().to_string();
+                let tiles = self.state.tiles().clone();
+                self.state.saved_tiles.insert(name.clone(), tiles);
+                self.state.saved.insert(name, self.state.layout.clone());
                 self.layout_name.clear();
             }
         });
@@ -995,16 +1010,13 @@ impl App {
         for name in names {
             theme::need_glyphs(ui.ctx(), &name);
             ui.horizontal(|ui| {
-                if ui.button(&name).clicked() {
-                    if let Some(l) = self.state.saved.get(&name) {
-                        self.state.layout = l.clone();
-                        self.state.sanitize();
-                        self.active = 0;
-                        self.views.iter_mut().for_each(View::reset);
-                    }
+                if ui.button(&name).clicked() && self.state.open_layout(&name) {
+                    self.active = 0;
+                    self.views.iter_mut().for_each(View::reset);
                 }
                 if named(ui.small_button(icon::TRASH).on_hover_text("Delete layout"), "Delete layout").clicked() {
                     self.state.saved.remove(&name);
+                    self.state.saved_tiles.remove(&name);
                 }
             });
         }
@@ -1039,7 +1051,7 @@ impl App {
         scroll.show(ui, |ui| {
             let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
             ui.with_layout(line, |ui| {
-                self.grip(ui, pal, dock::Part::Tools);
+                self.grip(ui, pal, dock::Part::Card(openview::tiles::Card::Tools));
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -1120,42 +1132,79 @@ impl App {
         openview::core::locked(&mt5, true)
     }
 
-    /// The market watch as listed: the locked three, then the rest by today's move.
+    /// The market watch as listed: gold, bitcoin and US oil, then the rest in the person's order.
     pub(super) fn watch_rows(&self) -> Vec<Symbol> {
         let mut rows = self.locked();
-        let mut rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
-        if self.state.trending {
-            rest.sort_by(|a, b| self.rank.1.get(b).unwrap_or(&-1.0).total_cmp(self.rank.1.get(a).unwrap_or(&-1.0)));
-        }
+        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
         rows.extend(rest);
         rows
     }
 
-    fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        // Ranked every few seconds, not on every price, so rows can be tapped.
-        if self.rank.0.is_none_or(|t| t.elapsed().as_secs() >= 5) && !self.quotes.is_empty() {
-            self.rank = (Some(Instant::now()), self.quotes.iter().map(|(s, q)| (s.clone(), q.1.abs())).collect());
+    fn watch_buttons(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
+            self.picking = Some(Picking::Watch);
+            self.query.clear();
         }
-        ui.horizontal(|ui| {
-            self.grip(ui, pal, dock::Part::Watch);
-            kit::seg(ui, &mut self.side_news, &[(false, "Watch"), (true, "News")]);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.side_news {
-                    return;
+    }
+
+    /// The indicators by group, each under its group's colour. A press adds or takes off.
+    fn indicator_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let mut groups: Vec<&str> = vec!["Momentum", "Moving averages", "Structure", "Volume"];
+        for ind in ALL.iter().filter(|i| !archived(i.id)) {
+            if !groups.contains(&ind.category) {
+                groups.push(ind.category);
+            }
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for group in groups {
+                let fill = group_colour(group);
+                let ink = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };
+                egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(group).font(bold(12.0)).color(ink));
+                });
+                for ind in ALL.iter().filter(|i| i.category == group && !archived(i.id)) {
+                    // Auto Fib is the chart's own set, with a switch of its own.
+                    let fib = ind.id == "autofib";
+                    let studies = &mut self.state.layout.panes[self.active].studies;
+                    let on = if fib { self.state.smc.fib.on } else { studies.iter().any(|s| s.id == ind.id) };
+                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), 24.0));
+                    if ui.add(row).clicked() {
+                        if fib {
+                            self.state.smc.fib.on = !on;
+                        } else if on {
+                            studies.retain(|s| s.id != ind.id);
+                            self.editing = None;
+                        } else {
+                            studies.push(Study::new(ind.id, ind.defaults()));
+                        }
+                        self.views[self.active].dirty = true;
+                    }
                 }
-                if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
-                    self.picking = Some(Picking::Watch);
-                    self.query.clear();
-                }
-                if tool_button(ui, pal, icon::FIRE, "Sort by today's biggest move", self.state.trending) {
-                    self.state.trending = !self.state.trending;
-                }
-            });
+                ui.add_space(6.0);
+            }
+            if ui.button(format!("{}  All indicators", icon::FUNCTION)).clicked() {
+                self.indicators_open = true;
+            }
+            ui.add_space(2.0);
+            ui.label(RichText::new("For the chart you last clicked.").size(11.0).color(pal.mute));
         });
-        if self.side_news {
-            self.news_list(ui, pal);
-            return;
+    }
+
+    /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
+    /// connected nothing is claimed.
+    fn market_closed(&self, s: &Symbol, path: &str) -> bool {
+        if s.src != Source::Mt5 || !self.status.get(&src_id(s.src)).is_some_and(|x| x.0) {
+            return false;
         }
+        let Some(first) = self.first_quote.get(s) else { return false };
+        // A broker's bitcoin trades through the weekend, whatever folder it sits in.
+        let crypto = symbols::kind(s, path) == symbols::Kind::Crypto || s.name.starts_with("BTC");
+        let weekend = !crypto && openview::core::weekend(chrono::Utc::now().timestamp());
+        openview::core::market_closed(weekend, self.ticks.get(s).map(|t| t.0.elapsed().as_secs()), first.elapsed().as_secs())
+    }
+
+    fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let mut pick = None;
         let mut remove = None;
         let mut moved: Option<(Symbol, Symbol)> = None;
@@ -1176,7 +1225,7 @@ impl App {
                 }
                 let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0 * (1.0 - closing)), Sense::click_and_drag());
                 let fixed = locked.contains(s);
-                if res.drag_started() && !fixed && !self.state.trending {
+                if res.drag_started() && !fixed {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
                 }
                 let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
@@ -1220,12 +1269,20 @@ impl App {
                 }
                 self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
                 p.text(rect.left_top() + vec2(32.0, 5.0), Align2::LEFT_TOP, &s.name, bold(13.0 * grow), pal.ink);
-                let under = if fixed { format!("{}  {}", icon::LOCK_SIMPLE, src_name(s.src)) } else { src_name(s.src).to_string() };
-                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), pal.mute);
+                let closed = self.market_closed(s, &paths[i]);
+                let note = if closed { "Market closed" } else { src_name(s.src) };
+                let under = if fixed { format!("{}  {note}", icon::LOCK_SIMPLE) } else { note.to_string() };
+                // Amber dark enough to read on a light theme.
+                let amber = if self.state.dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) };
+                p.text(rect.left_bottom() + vec2(32.0, -4.0), Align2::LEFT_BOTTOM, under, theme::ui_font(11.5 * grow), if closed { amber } else { pal.mute });
+                // A line under the three that stay on top.
+                if fixed && rows.get(i + 1).is_some_and(|next| !locked.contains(next)) {
+                    p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)));
+                }
                 match self.quotes.get(s) {
                     Some(&(last, change)) => {
                         let color = if change >= 0.0 { pal.up } else { pal.down };
-                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5 * grow), pal.ink);
+                        p.text(rect.right_top() + vec2(-8.0, 5.0), Align2::RIGHT_TOP, price(last), mono(12.5 * grow), if closed { pal.mute } else { pal.ink });
                         if self.state.watch_change {
                             p.text(rect.right_bottom() + vec2(-8.0, -4.0), Align2::RIGHT_BOTTOM, format!("{change:+.2}%"), mono(11.0 * grow), color);
                         }
@@ -1236,12 +1293,13 @@ impl App {
                 }
                 if me {
                     p.rect_stroke(rect, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                } else if res.hovered() && !fixed && !self.state.trending {
+                } else if res.hovered() && !fixed {
                     p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
                 res.widget_info(|| {
                     let quote = self.quotes.get(s).map_or_else(|| "no data".to_string(), |&(last, change)| format!("{}, {change:+.2}%", price(last)));
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}", s.name))
+                    let shut = if closed { ", market closed" } else { "" };
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}{shut}", s.name))
                 });
                 if res.clicked() {
                     pick = Some(s.clone());
@@ -1753,57 +1811,6 @@ impl App {
         self.alert_open &= open && !done;
     }
 
-    fn signal_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("signals-t"), self.signals_open);
-        if t <= 0.0 {
-            return;
-        }
-        let mut open = true;
-        let before = self.state.signals.clone();
-        let s = &mut self.state.signals;
-        dialog(ctx, "OpenView Signals", "signal-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            kit::width(ui, 420.0);
-            kit::card(ui, |ui| {
-                kit::toggle(ui, icon::SIGNPOST, "Buy and sell signals", "A line follows price; a close across it marks Buy or Sell", &mut s.on);
-                kit::toggle(ui, icon::FUNNEL, "Trend filter", "Buy above the EMA, sell below", &mut s.ema_filter);
-            });
-            kit::group(ui, "Sizes", |ui| {
-                let number = |ui: &mut egui::Ui, glyph: &str, name: &str, explain: &str, w: egui::DragValue| {
-                    kit::row(ui, glyph, name, explain, |ui| {
-                        ui.add(w).on_hover_text("Drag, or double-click to type");
-                    });
-                };
-                number(ui, icon::RULER, "ATR length", "Candles that measure the usual swing", egui::DragValue::new(&mut s.atr_len).range(1..=500));
-                number(ui, icon::ARROWS_OUT_LINE_VERTICAL, "ATR multiplier", "Bigger gives fewer signals", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
-                number(ui, icon::WAVE_SINE, "EMA length", "Average that judges the trend", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
-                for (k, tp) in s.tp.iter_mut().enumerate() {
-                    number(ui, icon::TARGET, &format!("Target {}", k + 1), "Times the distance to the stop", egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
-                }
-            });
-            kit::group(ui, "On the chart", |ui| {
-                for (glyph, name, color) in [(icon::ARROW_UP, "Buy colour", &mut s.buy_color), (icon::ARROW_DOWN, "Sell colour", &mut s.sell_color)] {
-                    kit::row(ui, glyph, name, "", |ui| ui.color_edit_button_srgb(color));
-                }
-                kit::toggle(ui, icon::TAG, "Buy and Sell labels", "", &mut s.labels);
-                kit::toggle(ui, icon::TARGET, "Entry, stop and target lines", "", &mut s.levels);
-                kit::toggle(ui, icon::CHART_BAR, "Past-signal score", "", &mut s.score_panel);
-                kit::toggle(ui, icon::BELL, "Alert on a new signal", "", &mut s.alerts);
-            });
-            ui.add_space(8.0);
-            if kit::secondary(ui, true, &format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)) {
-                *s = signals::Settings { on: s.on, ..Default::default() };
-            }
-            ui.label(RichText::new("No signal wins every time. Not financial advice.").size(12.0));
-        });
-        if *s != before {
-            self.views.iter_mut().for_each(|v| {
-                v.dirty = true;
-                v.announced = None;
-            });
-        }
-        self.signals_open &= open;
-    }
-
     fn smc_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("smc-t"), self.smc_open);
         if t <= 0.0 {
@@ -2161,7 +2168,7 @@ impl App {
         }
     }
 
-    fn charts(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    fn charts(&mut self, ui: &mut egui::Ui, pal: Palette, cells: &[(usize, Rect)]) {
         // "Auto Fib Retracement" from the list, an old layout or an agent is the
         // chart's own TradingView-style set, not a second indicator.
         for (k, pane) in self.state.layout.panes.iter_mut().enumerate() {
@@ -2171,17 +2178,10 @@ impl App {
                 self.views[k].dirty = true;
             }
         }
-        let full = ui.available_rect_before_wrap();
         let count = self.state.layout.count;
-        let (cols, rows) = match count {
-            2 => (2, 1),
-            4 => (2, 2),
-            _ => (1, 1),
-        };
-        let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
-        for i in 0..count {
-            let at = full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0));
-            let rect = Rect::from_min_size(pos2(at.x, at.y), size);
+        // The drawing bars and the label box sit over the chart in use.
+        let full = cells.iter().find(|c| c.0 == self.active).or(cells.first()).map_or_else(|| ui.available_rect_before_wrap(), |c| c.1);
+        for &(i, rect) in cells {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
@@ -2213,7 +2213,6 @@ impl App {
                 alerts,
                 active: active && count > 1,
                 index: i,
-                signals: &self.state.signals,
                 smc: &self.state.smc,
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
@@ -2236,7 +2235,7 @@ impl App {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 let studies = format!("{:?}", pane.studies);
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
-                (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
+                (cx.drawings.len(), self.views[i].replay.is_some(), cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
                 format!("{:?}{:?}", cx.smc, cx.custom).hash(&mut h);
                 h.finish()
@@ -2244,24 +2243,14 @@ impl App {
             let layer = ui.layer_id();
             let painted = |ui: &egui::Ui| ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
             let start = painted(ui);
-            let actions = chart::show(ui, rect, &mut pane, &mut self.views[i], cx);
+            // A chart draws nothing outside its own card.
+            let mut cell = ui.new_child(egui::UiBuilder::new().id_salt(("cell", i)).max_rect(rect));
+            cell.set_clip_rect(rect.intersect(ui.clip_rect()));
+            let actions = chart::show(&mut cell, rect, &mut pane, &mut self.views[i], cx);
             let path = self.path_of(&pane.symbol).to_string();
             self.marks.paint(&ui.painter_at(rect), rect.left_top() + vec2(20.0, 16.0), &pane.symbol, &path);
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
             self.ghosts.cell(i, print, shapes);
-            let view = &mut self.views[i];
-            if let (true, Some(s)) = (self.state.signals.on, view.signals.signals.last()) {
-                let new = view.announced.is_some_and(|t| s.t > t);
-                if new && self.state.signals.alerts && view.replay.is_none() {
-                    let side = if s.buy { "Buy" } else { "Sell" };
-                    self.toast = Some((format!("{side} signal on {} at {}", pane.symbol.name, price(s.entry)), Instant::now()));
-                    cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-                }
-                view.announced = Some(s.t);
-            } else if !view.dirty {
-                view.announced = Some(0);
-            }
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
@@ -2360,7 +2349,6 @@ impl App {
             self.colours_open,
             self.agent_open,
             self.account_open,
-            self.signals_open,
             self.trade.has_ticket(),
             self.trade.has_bulk(),
             self.trade.guards,
@@ -2390,9 +2378,8 @@ impl App {
         self.colours_open &= !on(7);
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
-        self.signals_open &= !on(10);
-        self.trade.close(on(11), on(12), on(13), on(14));
-        self.trade.ask_one_click &= !on(15);
+        self.trade.close(on(10), on(11), on(12), on(13));
+        self.trade.ask_one_click &= !on(14);
     }
 
     /// Only one dialog is up: a new one closes the rest, and so does a click on
@@ -2601,35 +2588,26 @@ impl eframe::App for App {
             egui::Panel::top("phone-top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.phone_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         } else {
-            let d = self.state.docks;
-            dock::panel("top", d.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            dock::panel("top", self.state.docks.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
-            let flat = |s: Side| matches!(s, Side::Top | Side::Bottom);
-            if self.trade.prefs.panel && !cfg!(target_os = "android") {
-                let (size, range) = if flat(d.trade) { (190.0, 90.0..=(ctx.content_rect().height() * 0.75).max(200.0)) } else { (400.0, 320.0..=560.0) };
-                dock::panel("trade", d.trade).resizable(true).default_size(size).size_range(range).frame(frame(6)).show(ui, |ui| {
-                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
-                });
-            }
-            let mut drawing = !self.home;
-            dock::panel("tools", d.tools).exact_size(if flat(d.tools) { 40.0 } else { 46.0 }).resizable(false).frame(frame(4)).show_collapsible(ui, &mut drawing, |ui| self.tool_bar(ui, pal));
-            let mut open = self.state.show_watch;
-            let (size, range) = if flat(d.watch) { (160.0, 90.0..=320.0) } else { (250.0, 200.0..=360.0) };
-            dock::panel("watch", d.watch).default_size(size).size_range(range).frame(frame(6)).show_collapsible(ui, &mut open, |ui| self.watchlist(ui, pal));
-            self.state.show_watch = open;
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
             egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
-            // Only the page in use is drawn. It fades in from a visible start, so no frame is blank.
+            if !phone::compact(&ctx) {
+                self.cards(ui, pal);
+                return;
+            }
+            // A phone has one page at a time: the dashboard, or the charts in a grid.
             let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
             if self.home {
                 ui.set_opacity(0.6 + 0.4 * t);
                 egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
             } else {
                 ui.set_opacity(1.0 - 0.4 * t);
-                self.charts(ui, pal);
+                let cells = grid(ui.available_rect_before_wrap(), self.state.layout.count);
+                self.charts(ui, pal, &cells);
             }
         });
         self.dock_drag(&ctx, pal);
@@ -2648,7 +2626,6 @@ impl eframe::App for App {
         self.agent_window(&ctx);
         self.pine_window(&ctx);
         self.account_window(&ctx);
-        self.signal_window(&ctx);
         self.ticket_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
         self.bulk_window(&ctx, pal);

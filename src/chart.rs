@@ -10,7 +10,6 @@ use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
 use openview::indicators::{by_id, Art, Output, Style, Zone};
 use openview::overlays::{self, Range};
-use openview::signals;
 use openview::smc::Smc;
 use openview::state::{ChartType, Pane};
 
@@ -49,7 +48,6 @@ pub struct View {
     pub pick: bool,
     pub playing: bool,
     pub studies: Vec<Output>,
-    pub signals: signals::Report,
     pub dirty: bool,
     /// First and one-past-last candle on screen.
     pub visible: (usize, usize),
@@ -73,13 +71,11 @@ pub struct View {
     waiting: Option<std::time::Instant>,
     /// The source said it has no candles, so the fade-in must start again when some come.
     empty: bool,
-    /// Time of the newest signal already announced.
-    pub announced: Option<i64>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), signals: Default::default(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, announced: None, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
     }
 }
 
@@ -100,7 +96,7 @@ impl View {
         self.bar_w_to = (self.bar_w_to * factor).clamp(1.0, 60.0);
     }
     /// `locks`: candles of other timeframes (by `TIMEFRAMES` index) for studies locked to one.
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc, customs: &[Custom], locks: &[(usize, &[Bar])]) {
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], smc: &Smc, customs: &[Custom], locks: &[(usize, &[Bar])]) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
@@ -137,11 +133,6 @@ impl View {
             self.swings = overlays::swing_labels(shown, smc.swing_len);
         }
         self.notes = pane.studies.iter().zip(&self.studies).map(|(s, o)| Note::of(&s.id, o, shown)).collect();
-        let closed = signals::closed(shown.len(), bars.len());
-        // Switched off: keep the old marks so they can fade out.
-        if cfg.on {
-            self.signals = signals::run(&bars[..closed], cfg);
-        }
         self.dirty = false;
     }
 }
@@ -221,7 +212,6 @@ pub struct Ctx<'a> {
     pub loading: Option<f32>,
     pub active: bool,
     pub index: usize,
-    pub signals: &'a signals::Settings,
     pub smc: &'a Smc,
     pub custom: &'a [Custom],
     /// Hand-set key levels; 0 keeps the automatic one.
@@ -710,7 +700,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars, cx.signals, cx.smc, cx.custom, &cx.locks);
+        view.recompute(pane, cx.bars, cx.smc, cx.custom, &cx.locks);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -921,10 +911,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         };
         if cx.trade.is_some() {
             if item(ui, icon::ARROW_UP, "Buy at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0 }));
             }
             if item(ui, icon::ARROW_DOWN, "Sell at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0 }));
             }
             ui.separator();
         }
@@ -1238,77 +1228,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     if !compare.is_empty() {
         series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4, 0);
-    }
-
-    // Signals: trailing stop, arrows and the newest trade's levels.
-    let cfg = cx.signals;
-    let presence = motion::presence(&ctx, id.with("signals"), cfg.on);
-    if presence > 0.0 && !view.signals.trail.is_empty() {
-        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-        let (buy, sell) = (rgb(cfg.buy_color), rgb(cfg.sell_color));
-        let r = &view.signals;
-        let mut over = clip.clone();
-        over.multiply_opacity(presence);
-        for i in from.max(1)..to.min(r.trail.len()) {
-            let (a, b) = (r.trail[i - 1], r.trail[i]);
-            if a.is_finite() && b.is_finite() {
-                let color = if bars[i].c > b { buy } else { sell };
-                over.line_segment([pos2(x(i as f32 - 1.0), scale.y(a)), pos2(x(i as f32), scale.y(b))], Stroke::new(1.4, color.gamma_multiply(0.8)));
-            }
-        }
-        if let Some(s) = r.signals.last().filter(|_| cfg.levels) {
-            let from_x = x(s.index as f32);
-            // The stop is the one in force now, as the rule and the score use it.
-            let now = r.last.unwrap_or(signals::State { stop: s.stop, reached: 0, over: false });
-            let closed = if now.over { " (closed)" } else { "" };
-            for (label, price_at, color) in [("Entry", s.entry, pal.mute), ("SL", now.stop, if s.buy { sell } else { buy })]
-                .into_iter()
-                .chain(["TP1", "TP2", "TP3"].into_iter().zip(s.tp).map(|(l, p)| (l, p, if s.buy { buy } else { sell })))
-            {
-                let color = if now.over { color.gamma_multiply(0.45) } else { color };
-                let y = scale.y(price_at);
-                over.line_segment([pos2(from_x, y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.6)));
-                over.text(pos2(plot_right - 4.0, y - 7.0), Align2::RIGHT_CENTER, format!("{label} {}{closed}", price(price_at)), mono(11.0), color);
-            }
-        }
-        for s in r.signals.iter().filter(|s| s.index >= from && s.index < to && s.index < n) {
-            // Each new arrow rises into place once.
-            let pop = presence.min(motion::presence(&ctx, id.with(("sig", s.t, &pane.symbol.name, pane.tf)), true));
-            let (dir, color, tip) = if s.buy { (1.0, buy, bars[s.index].l) } else { (-1.0, sell, bars[s.index].h) };
-            let at = pos2(x(s.index as f32), scale.y(tip) + dir * (8.0 + 14.0 * (1.0 - pop)));
-            let mut p = clip.clone();
-            p.multiply_opacity(pop);
-            p.add(Shape::convex_polygon(vec![at, at + vec2(6.0, 9.0 * dir), at + vec2(-6.0, 9.0 * dir)], color, Stroke::NONE));
-            if cfg.labels {
-                let text = if s.buy { "Buy" } else { "Sell" };
-                p.text(at + vec2(0.0, 18.0 * dir), Align2::CENTER_CENTER, text, bold(11.0), color);
-            }
-        }
-        // Where the text under the panel ends; the warning sits above it.
-        let mut floor = main.bottom() - 8.0;
-        if cfg.score_panel {
-            let q = r.score;
-            let pct = |n: usize| if q.done == 0 { "-".to_string() } else { format!("{:.0}%", 100.0 * n as f64 / q.done as f64) };
-            let text = format!("Past signals  {}, before costs\nTP1 {}   TP2 {}   TP3 {}\nStopped first {}", q.done, pct(q.hit[0]), pct(q.hit[1]), pct(q.hit[2]), pct(q.stopped));
-            let g = painter.layout_no_wrap(text, mono(11.0), pal.ink);
-            let size = g.size() + vec2(16.0, 12.0);
-            // Bottom left, clear of the legend and the level labels.
-            let r = Rect::from_min_size(pos2(rect.left() + 8.0, main.bottom() - size.y - 8.0 + 8.0 * (1.0 - presence)), size);
-            let mut p = painter.clone();
-            p.multiply_opacity(presence);
-            p.rect(r, 4.0, pal.panel2, Stroke::new(1.0, pal.line), StrokeKind::Inside);
-            p.galley(r.min + vec2(8.0, 6.0), g, pal.ink);
-            floor = r.top() - 6.0;
-        }
-        // In every test with costs, signals on charts under 1 hour lost money.
-        if TIMEFRAMES[pane.tf].2 < 3600 {
-            let mut p = painter.clone();
-            p.multiply_opacity(presence);
-            let g = p.layout(format!("{}  Under 1 hour, past tests of these signals lost money after costs.", icon::WARNING), bold(11.5), pal.down, (rect.width() - 100.0).max(160.0));
-            let r = Rect::from_min_size(pos2(rect.left() + 8.0, floor - g.size().y - 8.0), g.size() + vec2(16.0, 8.0));
-            p.rect_filled(r, 4.0, pal.panel2);
-            p.galley(r.min + vec2(8.0, 4.0), g, pal.down);
-        }
     }
 
     // Alert levels.
@@ -1710,7 +1629,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     pos.y += 22.0;
 
     // A grip that moves a block of the chart; it snaps to the edges and the middle.
-    let area = [rect.left() + 4.0, rect.top() + 4.0, plot_right - rect.left() - 8.0, price_bottom - rect.top() - 8.0];
+    // The blocks stay under the title, so they never cover it.
+    let area = [rect.left() + 4.0, pos.y, plot_right - rect.left() - 8.0, price_bottom - pos.y - 4.0];
     let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
         let id = ui.scope_id().with((cx.index, "grip", what));
         let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
@@ -1732,9 +1652,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     };
 
     let mut pos_y = pos.y;
+    // Where the order buttons are, so that the indicator names can make way for them.
+    let mut ticket: Option<Rect> = None;
     // One press to the order box: sell at bid, volume, buy at ask.
     if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
-        if view.replay.is_none() && rect.width() > 320.0 {
+        if view.replay.is_none() && rect.width() > 320.0 && area[3] >= 48.0 {
             let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
                 let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let down = res.is_pointer_button_down_on();
@@ -1753,11 +1675,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let below = pos.y + 54.0;
             let moved = cx.ticket_at;
             let pos = moved.map_or(pos, |at| place(at, block));
+            ticket = Some(Rect::from_min_size(pos, block));
             if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
                 actions.push(Action::MoveTicket(at));
             }
             if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0 }));
             }
             let mut v = t.volume;
             let step = if t.step > 0.0 { t.step } else { 0.01 };
@@ -1766,7 +1689,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 actions.push(Action::Volume(v));
             }
             if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0 }));
             }
             if moved.is_none() {
                 pos_y = below;
@@ -1775,12 +1698,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     pos.y = pos_y;
+    // A row that would lie under the order buttons slides below them.
+    let clear = |at: Pos2, wide: f32| pos2(at.x, below(ticket, at, wide));
     // The indicator names, wherever they were put.
     if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some() || smc.fib.on || smc.fib_ext.on) {
         let block = vec2(220.0, 90.0);
         if let Some(at) = cx.tags_at {
             pos = place(at, block);
         }
+        pos = clear(pos - vec2(8.0, 0.0), block.x) + vec2(8.0, 0.0);
         if let Some(at) = grip(ui, Rect::from_min_size(pos - vec2(8.0, 0.0), vec2(10.0, 17.0)), "tags", pos, block) {
             actions.push(Action::MoveTags(at));
         }
@@ -1832,13 +1758,19 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
     let mut left_out = 0;
     if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
-        let (_, _, remove) = legend(ui, pos, format!("Compare {}", other.name), pal.series[3], false, None, None);
+        let text = format!("Compare {}", other.name);
+        pos = clear(pos, row_width(&painter, &text));
+        let (_, _, remove) = legend(ui, pos, text, pal.series[3], false, None, None);
         if remove {
             actions.push(Action::RemoveCompare);
         }
         pos.y += 18.0;
     }
     for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
+        if on && !cx.hide_tags {
+            // Its Fill switch sits past the hover buttons.
+            pos = clear(pos, row_width(&painter, name) + 38.0);
+        }
         if on && !cx.hide_tags && !full(pos) {
             let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None, Some("Structure"));
             if edit {
@@ -1880,6 +1812,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             continue;
         }
         let at = if overlay || s.hidden_on(pane.tf) {
+            pos = clear(pos, row_width(&painter, &text));
             if full(pos) {
                 left_out += 1;
                 continue;
@@ -1906,7 +1839,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             actions.push(Action::RemoveStudy(i));
         }
     }
-    if left_out > 0 {
+    pos = clear(pos, 80.0);
+    if left_out > 0 && pos.y + 16.0 <= price_bottom {
         painter.text(pos + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("+{left_out} more"), mono(11.0), pal.mute);
     }
     if drawing_tool && resp.hovered() {
@@ -1915,9 +1849,38 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     actions
 }
 
+/// How wide a legend row is, with the buttons that show under the pointer.
+fn row_width(painter: &egui::Painter, text: &str) -> f32 {
+    painter.layout_no_wrap(text.to_string(), mono(11.0), Color32::WHITE).size().x + 80.0
+}
+
+/// The top for a 17 high row at `at`: below `block` if it would lie on it, else unchanged.
+fn below(block: Option<Rect>, at: Pos2, wide: f32) -> f32 {
+    match block {
+        Some(b) if b.expand(3.0).intersects(Rect::from_min_size(at, vec2(wide, 17.0))) => b.bottom() + 4.0,
+        _ => at.y,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legend_rows_slide_below_the_order_buttons() {
+        let buttons = Rect::from_min_size(pos2(10.0, 50.0), vec2(300.0, 48.0));
+        let block = Some(buttons);
+        for y in 0..160 {
+            for x in [0.0, 12.0, 200.0, 320.0] {
+                let at = pos2(x, y as f32);
+                let row = Rect::from_min_size(pos2(x, below(block, at, 120.0)), vec2(120.0, 17.0));
+                assert!(!row.intersects(buttons), "{at:?}");
+            }
+        }
+        // Clear of them, a row stays put.
+        assert_eq!(below(block, pos2(400.0, 60.0), 120.0), 60.0);
+        assert_eq!(below(None, pos2(0.0, 60.0), 120.0), 60.0);
+    }
 
     #[test]
     fn time_and_index_round_trip() {

@@ -9,16 +9,17 @@ pub mod custom;
 pub mod draw;
 pub mod feed;
 pub mod indicators;
+pub mod lines;
 pub mod look;
 pub mod mt5;
 pub mod news;
 pub mod oauth;
 pub mod overlays;
 pub mod pine;
-pub mod signals;
 pub mod smc;
 pub mod state;
 pub mod study;
+pub mod tiles;
 
 mod app;
 mod blur;

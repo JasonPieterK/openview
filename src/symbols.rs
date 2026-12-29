@@ -46,8 +46,9 @@ impl Kind {
 const CURRENCIES: [&str; 14] = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "SGD", "HKD", "CNH", "IDR"];
 
 /// Oil and gas names, with what each one is. Brokers add their own suffixes.
-const ENERGY: [(&str, &str); 11] = [
+const ENERGY: [(&str, &str); 12] = [
     ("USOIL", "US crude oil"),
+    ("OILCASH", "US crude oil"),
     ("XTIUSD", "US crude oil"),
     ("WTI", "US crude oil"),
     ("USCRUDE", "US crude oil"),

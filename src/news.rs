@@ -134,6 +134,69 @@ pub fn reading(e: &Event) -> Option<(&'static str, Vec<(&str, i8)>)> {
     Some((words, moves))
 }
 
+/// The symbol the news list is narrowed to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Gold,
+    Btc,
+    Oil,
+    Eur,
+    Gbp,
+    Jpy,
+    Cny,
+}
+
+pub const TABS: [(Tab, &str); 7] = [(Tab::Gold, "Gold"), (Tab::Btc, "BTC"), (Tab::Oil, "US Oil"), (Tab::Eur, "EUR"), (Tab::Gbp, "GBP"), (Tab::Jpy, "JPY"), (Tab::Cny, "CNY")];
+
+impl Tab {
+    /// Its name on the arrows: one of `MARKETS`, or a currency.
+    fn market(self) -> &'static str {
+        match self {
+            Tab::Gold => "Gold",
+            Tab::Btc => "BTC",
+            Tab::Oil => "Oil",
+            Tab::Eur => "EUR",
+            Tab::Gbp => "GBP",
+            Tab::Jpy => "JPY",
+            Tab::Cny => "CNY",
+        }
+    }
+
+    fn currency(self) -> bool {
+        !MARKETS.contains(&self.market())
+    }
+
+    /// Whether this release is news for the symbol.
+    pub fn lists(self, e: &Event) -> bool {
+        let us = e.country_code == "US";
+        // A currency trades against the dollar, so the big US releases move it too.
+        if self.currency() {
+            return e.currency == self.market() || (us && e.weight() == 3);
+        }
+        let name = e.name.to_lowercase();
+        if self == Tab::Oil && (name.contains("opec") || name.contains("crude")) {
+            return true;
+        }
+        let column = MARKETS.iter().position(|m| *m == self.market()).unwrap_or(0);
+        match Kind::of(&e.name) {
+            Some(kind) => us && kind.above()[column] != 0,
+            // A big release or speech of no known kind still shakes gold and bitcoin.
+            None => us && e.weight() == 3 && self != Tab::Oil,
+        }
+    }
+}
+
+/// `reading`, with only the arrows that concern this symbol.
+pub fn reading_for(e: &Event, tab: Tab) -> Option<(&'static str, Vec<(&str, i8)>)> {
+    let (words, mut moves) = reading(e)?;
+    if moves.is_empty() {
+        return Some((words, moves));
+    }
+    moves.retain(|m| m.0 == tab.market() || (tab.currency() && m.0 == "USD"));
+    (!moves.is_empty()).then_some((words, moves))
+}
+
 pub fn parse(json: &[u8]) -> Result<Vec<Event>, String> {
     let mut v: Vec<Event> = serde_json::from_slice(json).map_err(|_| "The news feed sent something this app cannot read.".to_string())?;
     v.retain(|e| e.at() > 0 && !e.name.is_empty());
@@ -205,5 +268,21 @@ mod tests {
         assert_eq!(reading(&v[1]).unwrap().1, vec![("USD", -1), ("Gold", 1), ("Oil", -1), ("BTC", 1)]);
         assert!(reading(&v[0]).unwrap().0.starts_with("If"));
         assert!(parse(b"<html>").is_err());
+    }
+
+    #[test]
+    fn each_symbol_gets_its_own_news() {
+        let v = sample(chrono::Utc::now());
+        let names = |tab: Tab| v.iter().filter(|e| tab.lists(e)).map(|e| e.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(Tab::Gold), ["Initial Jobless Claims", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(Tab::Btc), names(Tab::Gold));
+        assert_eq!(names(Tab::Oil), ["EIA Crude Oil Inventories", "Initial Jobless Claims", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        // Its own releases and the big US ones; a medium US one is left out.
+        assert_eq!(names(Tab::Eur), ["CPI y/y", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(Tab::Jpy), ["CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        let cpi = v.iter().find(|e| e.name == "CPI y/y" && e.country_code == "US").unwrap();
+        assert_eq!(reading_for(cpi, Tab::Gold).unwrap().1, vec![("Gold", -1)]);
+        assert_eq!(reading_for(cpi, Tab::Eur).unwrap().1, vec![("USD", 1)]);
+        assert!(reading_for(cpi, Tab::Oil).is_none());
     }
 }

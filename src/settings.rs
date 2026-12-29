@@ -218,10 +218,6 @@ impl App {
                         self.smc_open = true;
                         self.settings = None;
                     }
-                    if kit::link(ui, icon::SIGNPOST, "Buy and sell signals", "Marks from closed candles") {
-                        self.signals_open = true;
-                        self.settings = None;
-                    }
                 });
                 return;
             }
@@ -324,9 +320,10 @@ impl App {
                 });
             });
             kit::group(ui, "Arrange", |ui| {
-                ui.label("Drag the dots on a part to move it. It snaps to a side or an edge.");
+                ui.label("Drag the dots on a card to move it. It snaps beside another card or to an edge, and the rest slide over.");
                 if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
                     self.state.docks = Default::default();
+                    self.state.tiles = None;
                 }
             });
         });

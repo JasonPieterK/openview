@@ -34,7 +34,7 @@ Scripted install for an agent: give it this repository and [AGENTS.md](AGENTS.md
 
 ## <img src="assets/icons/chart-line-up.svg" width="22" height="22" alt=""> Every indicator you reach for
 
-Moving averages, trend, momentum, volatility, volume and statistics. Stack up to 12 on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Polylines are drawn as straight lines without fill. Tables are not drawn, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
+Moving averages, trend, momentum, volatility, volume and statistics. Stack as many as you like on one chart, change any setting and see it at once, make your own from formulas, or paste a TradingView Pine Script (versions 4 to 6). Plots, fills, shapes, lines, boxes, labels, background and candle colours, higher timeframes of the same symbol, your own saved libraries and strategy backtests work. A strategy never places an order. Polylines are drawn as straight lines without fill. Tables are not drawn, and other symbols cannot be requested. Search the catalog by name, grouped by type, with a plain explanation on hover.
 
 <p align="center"><img src="assets/screenshots/indicators.jpg" width="820" alt="Bollinger Bands, MACD and Stochastic"></p>
 
@@ -264,12 +264,6 @@ Old marks can change as new bars confirm swings.
 
 <p align="center"><img src="assets/screenshots/zones.jpg" width="820" alt="Zones and levels"></p>
 
-## <img src="assets/icons/bell.svg" width="22" height="22" alt=""> Signals with an honest score
-
-Buy and sell marks with a stop and three targets. Off by default, closed candles only, no repaint. The past score sits on the chart. In [a test with costs](docs/signals-backtest.md) on gold, EUR/USD, GBP/USD and Bitcoin, 43 of 80 cases made money and 37 lost. Only Bitcoin on 1 hour and longer beat random entries clearly. It is not a way to win every time.
-
-<p align="center"><img src="assets/screenshots/signals.jpg" width="820" alt="Buy and sell signals"></p>
-
 ## <img src="assets/icons/pencil-line.svg" width="22" height="22" alt=""> Draw your own view
 
 22 tools, saved for each symbol: trend lines, channels, pitchfork, Fibonacci retracement, extension, fan and time zones, shapes, Highlight (a colour band between two prices across the chart), price labels and measure. A floating, movable bar holds the common tools. Click a drawing to select it: a bar gives templates, line and text colour with opacity, width, style, settings, alert, lock, delete and clone.
@@ -295,7 +289,7 @@ Buy and sell marks with a stop and three targets. Off by default, closed candles
 
 ## <img src="assets/icons/robot.svg" width="22" height="22" alt=""> Your agent can drive it
 
-Claude Code and other MCP clients read the chart as text and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. You see each step, with undo. It can trade only if you switch that on as well; each order still asks you unless One-click is on.
+Claude Code and other MCP clients read the chart as text or as a picture and change it: symbols, indicators, your own formula indicators, drawings, alerts, replay, settings and colours. It can find symbols, read the economic calendar, size a position for a set risk, draw a trade plan, review your trade history and test a Pine strategy. Changes to the chart have undo. It can trade (market, limit and stop orders) only if you switch that on as well; each order still asks you unless One-click is on.
 
 ```powershell
 claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --mcp

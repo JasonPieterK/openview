@@ -154,9 +154,7 @@ impl App {
             self.set_symbol(s);
             self.home = false;
         }
-        if let Some(l) = layout.and_then(|n| self.state.saved.get(&n).cloned()) {
-            self.state.layout = l;
-            self.state.sanitize();
+        if layout.is_some_and(|n| self.state.open_layout(&n)) {
             self.active = 0;
             self.views.iter_mut().for_each(View::reset);
             self.home = false;
