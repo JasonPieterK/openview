@@ -370,20 +370,20 @@ fn grid(full: Rect, count: usize) -> Vec<(usize, Rect)> {
     (0..count).map(|i| (i, Rect::from_min_size(full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0)), size))).collect()
 }
 
-/// One colour per group, readable on light and dark.
-fn group_colour(group: &str) -> Color32 {
-    let (r, g, b) = match group {
-        "Moving averages" => (170, 170, 170),
-        "Trend" => (20, 160, 130),
-        "Momentum" => (217, 130, 20),
-        "Volatility" => (160, 100, 220),
-        "Volume" => (60, 160, 70),
-        "Statistics" => (215, 80, 130),
-        _ => (128, 128, 128),
-    };
-    Color32::from_rgb(r, g, b)
-}
+use crate::theme::group_colour;
 
+
+/// An indicator's group on a cover of its colour, or a tick once it is on the chart.
+fn group_tag(ui: &mut egui::Ui, group: &str, dark: bool, added: bool, wide: bool, pal: Palette) {
+    if added {
+        let note = if wide { format!("{} added", icon::CHECK) } else { icon::CHECK.to_string() };
+        ui.label(RichText::new(note).size(12.0).color(pal.mute));
+    } else if wide {
+        egui::Frame::new().fill(group_colour(group).gamma_multiply(0.22)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+            ui.label(RichText::new(group).size(12.0).strong().color(crate::theme::group_ink(group, dark)));
+        });
+    }
+}
 
 /// The icon for what an indicator draws, in its group's colour.
 fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
@@ -683,6 +683,12 @@ impl App {
         out
     }
 
+    /// MetaTrader is connected and logged in to an account, so an order can go through:
+    /// the only time the chart shows Buy and Sell.
+    fn mt5_ready(&self) -> bool {
+        self.status.get(&src_id(Source::Mt5)).is_some_and(|s| s.0) && self.trade.account.as_ref().is_some_and(|a| a.login != 0)
+    }
+
     fn levels_on(&self) -> bool {
         let smc = &self.state.smc;
         smc.resistance.on || smc.pivot.on || smc.support.on
@@ -935,12 +941,12 @@ impl App {
             }
             Extra::Tags => {
                 let hidden = self.state.hide_tags;
-                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", hidden) };
+                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
                 self.state.hide_tags ^= hit;
             }
             Extra::Ticket => {
                 let hidden = self.state.hide_ticket;
-                let hit = if menu { item(ui, icon::ARROWS_DOWN_UP, &format!("{} buy and sell", verb(hidden))) } else { tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", hidden) };
+                let hit = if menu { item(ui, icon::ARROWS_DOWN_UP, &format!("{} buy and sell", verb(hidden))) } else { tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", !hidden) };
                 self.state.hide_ticket ^= hit;
             }
             Extra::Layouts => {
@@ -1363,7 +1369,7 @@ impl App {
             return;
         }
         let mut open = true;
-        let mut edit = None;
+        let edit: Option<usize> = None;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
             let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
             ui.set_width(width);
@@ -1390,8 +1396,8 @@ impl App {
                     });
                 }
             });
-            let applied = self.applied(ui, pal, &mut edit);
-            ui.add_space(4.0);
+            // What is on the chart is listed in the chart's own legend, with its switches.
+            let applied = 0.0;
             let mut groups: Vec<&str> = ALL.iter().filter(|i| !archived(i.id)).map(|i| i.category).collect();
             groups.sort_unstable();
             groups.dedup();
@@ -1441,7 +1447,16 @@ impl App {
                             "Archive" => icon::ARCHIVE,
                             _ => icon::STACK,
                         });
-                        let chip = egui::Button::new(format!("{glyph}{c}")).truncate().selected(self.category == c).frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
+                        // Each group's icon in its colour, and the picked group's cover too.
+                        let tinted = !matches!(c, "Favorites" | "All" | "Archive");
+                        let mut job = egui::text::LayoutJob::default();
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        job.append(&glyph, 0.0, egui::TextFormat { font_id: font.clone(), color: if tinted { group_colour(c) } else { pal.mute }, ..Default::default() });
+                        job.append(c, 0.0, egui::TextFormat { font_id: font, color: if self.category == c || tinted { pal.ink } else { pal.mute }, ..Default::default() });
+                        let mut chip = egui::Button::new(job).truncate().frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
+                        if self.category == c {
+                            chip = chip.fill(if tinted { group_colour(c).gamma_multiply(0.22) } else { pal.panel2 });
+                        }
                         if ui.add(chip).clicked() {
                             self.category = c;
                         }
@@ -1449,6 +1464,7 @@ impl App {
                 });
                 ui.separator();
                 }
+                let dark = self.state.dark;
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 let favorites = &mut self.state.favorites;
                 let fib_on = self.state.smc.fib.on;
@@ -1481,13 +1497,7 @@ impl App {
                                 *fib_ext = true;
                                 self.views[self.active].dirty = true;
                             }
-                            let note = match *fib_ext {
-                                false if width > 460.0 => "Structure".to_string(),
-                                false => String::new(),
-                                true if width > 460.0 => format!("{} added", icon::CHECK),
-                                true => icon::CHECK.to_string(),
-                            };
-                            ui.label(RichText::new(note).size(12.0).color(pal.mute));
+                            group_tag(ui, "Structure", dark, *fib_ext, width > 460.0, pal);
                         });
                     }
                     for ind in &list {
@@ -1511,13 +1521,7 @@ impl App {
                                 studies.push(Study::new(ind.id, ind.defaults()));
                                 self.views[self.active].dirty = true;
                             }
-                            let note = match used {
-                                0 if width > 460.0 => ind.category.to_string(),
-                                0 => String::new(),
-                                _ if width > 460.0 => format!("{} added", icon::CHECK),
-                                _ => icon::CHECK.to_string(),
-                            };
-                            ui.label(RichText::new(note).size(12.0).color(pal.mute));
+                            group_tag(ui, ind.category, dark, used > 0, width > 460.0, pal);
                         });
                     }
                     if list.is_empty() {
@@ -1532,65 +1536,6 @@ impl App {
             self.editing = edit;
             self.indicators_open = false;
         }
-    }
-
-    /// The indicators on the chart, each with its switch. Returns the height used.
-    fn applied(&mut self, ui: &mut egui::Ui, pal: Palette, edit: &mut Option<usize>) -> f32 {
-        let studies = &mut self.state.layout.panes[self.active].studies;
-        let (fib, ext) = (&mut self.state.smc.fib.on, &mut self.state.smc.fib_ext.on);
-        let count = studies.len() + usize::from(*fib) + usize::from(*ext);
-        if count == 0 {
-            return 0.0;
-        }
-        let top = ui.cursor().top();
-        ui.add_space(4.0);
-        ui.label(RichText::new(format!("Added  {count}")).color(pal.mute));
-        let (mut changed, mut gone) = (false, None);
-        egui::ScrollArea::vertical().id_salt("applied").max_height(136.0).show(ui, |ui| {
-            // The two automatic Fibonacci sets are switches of their own.
-            for (on, name) in [(&mut *fib, "Auto Fib Retracement"), (&mut *ext, "Auto Fib Extension")] {
-                if *on {
-                    ui.horizontal(|ui| {
-                        changed |= kit::switch(ui, on, name).on_hover_text("Turn off").changed();
-                        ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
-                        ui.label(name);
-                    });
-                }
-            }
-            for (k, s) in studies.iter_mut().enumerate() {
-                let Some(ind) = by_id(&s.id) else { continue };
-                ui.horizontal(|ui| {
-                    let mut on = !s.off;
-                    if kit::switch(ui, &mut on, ind.name).on_hover_text(if on { "Turn off" } else { "Turn on" }).changed() {
-                        s.off = !on;
-                        changed = true;
-                    }
-                    kind_icon(ui, ind);
-                    let values: Vec<String> = s.params.iter().map(|v| v.to_string()).collect();
-                    let name = RichText::new(format!("{}  {}", ind.name, values.join(" "))).color(if on { pal.ink } else { pal.mute });
-                    // Buttons first from the right, so they line up in every row.
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if named(ui.add(egui::Button::new(icon::X).frame_when_inactive(false)).on_hover_text("Remove"), &format!("Remove {}", ind.name)).clicked() {
-                            gone = Some(k);
-                        }
-                        if named(ui.add(egui::Button::new(icon::GEAR_SIX).frame_when_inactive(false)).on_hover_text("Settings"), &format!("{} settings", ind.name)).clicked() {
-                            *edit = Some(k);
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(name).truncate()));
-                    });
-                });
-            }
-        });
-        if let Some(k) = gone {
-            studies.remove(k);
-            self.editing = None;
-            changed = true;
-        }
-        if changed {
-            self.views[self.active].dirty = true;
-        }
-        ui.separator();
-        ui.cursor().top() - top
     }
 
     /// An indicator's Inputs, Style and Visibility, as on TradingView.
@@ -2199,6 +2144,7 @@ impl App {
             self.views[i].levels = day.map_or([None; 7], |d| openview::overlays::floor_levels(d).map(Some));
             let mut pane = self.state.layout.panes[i].clone();
             let compare = pane.compare.clone().and_then(|s| self.bars.get(&(s, pane.tf)));
+            let mt5_ready = self.mt5_ready();
             let drawings = self.state.drawings.entry(dkey.clone()).or_default();
             let active = i == self.active;
             let mut none_selected = None;
@@ -2230,7 +2176,7 @@ impl App {
                 change: self.quotes.get(&key.0).map(|q| q.1),
                 nodata: self.nodata.get(&key).map(String::as_str),
                 loading: self.loading.get(&key).copied(),
-                trade: (key.0.src == Source::Mt5 && self.trade.account.is_some()).then(|| chart::Trade {
+                trade: (key.0.src == Source::Mt5 && mt5_ready).then(|| chart::Trade {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
