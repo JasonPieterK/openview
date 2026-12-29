@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Support / Resistance can be locked to a timeframe: Auto, 1 hour, 4 hours, Daily, Weekly, Monthly or Yearly. The levels come from that timeframe's own candles, so 4-hour pivots keep the same numbers on every chart; on a chart with longer candles only the running period is drawn. New charts use Daily (the day before, D-1).
+- Support / Resistance rounds like a hand-kept sheet: the pivot to cents first, then each level from it (prices of 100 and more). "Rounding: None" gives TradingView's unrounded numbers. R1–R3 and S1–S3 by default; "Levels" shows up to R5 and S5.
 - The chart looks like a TradingView daily setup (drawing only; every number is unchanged):
   - Support / Resistance: the running period's lines reach the price axis with "◆ RESISTANCE #1 ◆", "◆ PIVOT POINT ◆" and "◆ SUPPORT #1 ◆" in bold italic on the right and a coloured price tag; maroon, yellow and blue, lighter on dark themes. Older periods are thin lines with no name.
   - New charts keep 46 empty bars right of the newest bar, so names and labels sit clear of the candles.

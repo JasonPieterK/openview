@@ -5,7 +5,7 @@ mod extra;
 mod library;
 pub mod msb;
 pub mod smc_rules;
-mod structure;
+pub mod structure;
 
 use crate::core::Bar;
 pub use library::ALL;
@@ -141,6 +141,15 @@ pub fn short_name(id: &str) -> Option<&'static str> {
 
 pub fn archived(id: &str) -> bool {
     !KEPT.contains(&id)
+}
+
+/// Support / Resistance from the candles of the timeframe it is locked to (`lock`), drawn
+/// on the chart's candles; the settings as the person set them in `params`.
+pub fn sr_locked(chart: &[Bar], lock: &[Bar], params: &[f64]) -> Output {
+    let Some(ind) = by_id("sr") else { return Output::default() };
+    let p: Vec<f64> = ind.params.iter().enumerate().map(|(i, d)| params.get(i).copied().filter(|v| v.is_finite() && *v > 0.0 && *v <= 5000.0).unwrap_or(d.1)).collect();
+    let n = |v: f64| (v.round() as usize).max(1);
+    structure::pivots_locked(chart, lock, n(p[1]), n(p[2]), p[3] < 1.5)
 }
 
 pub fn by_id(id: &str) -> Option<&'static Indicator> {

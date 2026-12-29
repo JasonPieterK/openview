@@ -578,7 +578,7 @@ impl App {
 
     fn touch(&mut self, key: &Key) {
         for (i, p) in self.state.layout.panes.iter().enumerate().take(4) {
-            if p.symbol == key.0 && p.tf == key.1 {
+            if p.symbol == key.0 && (p.tf == key.1 || Self::locks_of(p).contains(&key.1)) {
                 self.views[i].dirty = true;
             }
         }
@@ -669,6 +669,13 @@ impl App {
         }
     }
 
+    /// Timeframes whose own candles a pane's locked Support / Resistance needs.
+    fn locks_of(p: &crate::state::Pane) -> Vec<usize> {
+        let mut out: Vec<usize> = p.studies.iter().filter(|s| s.id == "sr" && !s.off).filter_map(|s| openview::indicators::structure::pivot_lock(&s.params)).filter(|&tf| tf != p.tf).collect();
+        out.dedup();
+        out
+    }
+
     fn levels_on(&self) -> bool {
         let smc = &self.state.smc;
         smc.resistance.on || smc.pivot.on || smc.support.on
@@ -692,6 +699,14 @@ impl App {
         for p in self.state.layout.panes.iter().take(self.state.layout.count) {
             for s in std::iter::once(&p.symbol).chain(p.compare.as_ref()) {
                 let key = (s.clone(), p.tf);
+                if !charts.contains(&key) {
+                    charts.push(key);
+                }
+            }
+        }
+        for p in self.state.layout.panes.iter().take(self.state.layout.count) {
+            for tf in Self::locks_of(p) {
+                let key = (p.symbol.clone(), tf);
                 if !charts.contains(&key) {
                     charts.push(key);
                 }
@@ -1618,7 +1633,23 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 label(ui, name);
-                                if name.ends_with("MA type") {
+                                if def.id == "sr" && *name == "Timeframe" {
+                                    // The pivots stay on this timeframe's numbers on every chart.
+                                    let at = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == study.params[k].round()).map_or("Daily", |l| l.1);
+                                    egui::ComboBox::from_id_salt(("lock", k)).selected_text(at).show_ui(ui, |ui| {
+                                        for (code, text, _) in openview::indicators::structure::PIVOT_LOCKS {
+                                            ui.selectable_value(&mut study.params[k], f64::from(code), text);
+                                        }
+                                    });
+                                } else if def.id == "sr" && *name == "Rounding" {
+                                    let at = if study.params[k] < 1.5 { "To cents, like a sheet" } else { "None, like TradingView" };
+                                    egui::ComboBox::from_id_salt(("round", k)).selected_text(at).show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut study.params[k], 1.0, "To cents, like a sheet");
+                                        ui.selectable_value(&mut study.params[k], 2.0, "None, like TradingView");
+                                    });
+                                } else if def.id == "sr" && *name == "Levels" {
+                                    ui.add(egui::DragValue::new(&mut study.params[k]).range(1.0..=5.0).speed(0.05).custom_formatter(|v, _| format!("R1–R{0:.0} and S1–S{0:.0}", v)));
+                                } else if name.ends_with("MA type") {
                                     const TYPES: [&str; 4] = ["SMA", "EMA", "SMMA (RMA)", "WMA"];
                                     let at = (study.params[k] as usize).clamp(1, 4);
                                     egui::ComboBox::from_id_salt(("ma", k)).selected_text(TYPES[at - 1]).show_ui(ui, |ui| {
@@ -2199,7 +2230,9 @@ impl App {
             let active = i == self.active;
             let mut none_selected = None;
             let mut none_pending = Vec::new();
+            let locks: Vec<(usize, &[Bar])> = Self::locks_of(&pane).into_iter().filter_map(|tf| self.bars.get(&(key.0.clone(), tf)).map(|b| (tf, b.as_slice()))).collect();
             let cx = Ctx {
+                locks,
                 pal: theme::chart(self.styled.0).with(&self.state.look),
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,

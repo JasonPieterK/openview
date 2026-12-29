@@ -1082,9 +1082,13 @@ pub static ALL: &[Indicator] = &[
     ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 250.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
     ind!("bos", "Break of Structure", ST, true, [("Internal", 5.0), ("Swing", 50.0)], |b, p| structure::break_of_structure(b, n(p[0]), n(p.get(1).copied().unwrap_or(50.0)))),
     // 1 Auto, 2 day, 3 week, 4 month, 5 year; anything else (an old layout's swing length) is Auto.
-    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 1.0), ("Pivots back", 15.0)], |b, p| {
-        let every = match n(p[0]) { k @ 2..=5 => k - 1, _ => 0 };
-        structure::pivots_standard(b, every, n(p[1]))
+    // Timeframe: 1 Auto, 2 Daily, 3 Weekly, 4 Monthly, 5 Yearly, 6 1H, 7 4H (see
+    // `structure::PIVOT_LOCKS`). The chart swaps in the locked timeframe's own candles where it
+    // has them (`pivots_locked`); here the chart's candles are grouped instead.
+    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0)], |b, p| {
+        let every = match n(p[0]) { k @ 2..=7 => k - 1, _ => 0 };
+        // Rounding: 1 to cents like a hand-kept sheet, 2 none (TradingView).
+        structure::pivots_chart(b, every, n(p[1]), n(p[2]), p[3] < 1.5)
     }),
     ind!("msb_ob", "Market Structure Break & Order Block", ST, true, [("ZigZag length", 9.0), ("Fib factor", 0.33)], |b, p| msb_output(b, n(p[0]), p[1])),
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),

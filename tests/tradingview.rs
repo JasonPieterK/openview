@@ -153,7 +153,8 @@ fn market_structure_break_and_order_blocks() {
 #[test]
 fn pivot_points_standard() {
     for (name, bars, e) in sets() {
-        let o = by_id("sr").unwrap().run(&bars, &by_id("sr").unwrap().defaults());
+        // TradingView's own settings: Auto, every level, no rounding.
+        let o = by_id("sr").unwrap().run(&bars, &[1.0, 15.0, 5.0, 2.0]);
         let want = rows(&e["pivots"]);
         assert_eq!(o.zones.len(), want.len(), "{name}: levels");
         for (z, w) in o.zones.iter().zip(&want) {

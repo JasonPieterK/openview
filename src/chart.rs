@@ -99,12 +99,21 @@ impl View {
         self.anchor = anchor;
         self.bar_w_to = (self.bar_w_to * factor).clamp(1.0, 60.0);
     }
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc, customs: &[Custom]) {
+    /// `locks`: candles of other timeframes (by `TIMEFRAMES` index) for studies locked to one.
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], cfg: &signals::Settings, smc: &Smc, customs: &[Custom], locks: &[(usize, &[Bar])]) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
             .iter()
-            .map(|s| openview::study::run(customs, s, shown, pane.tf))
+            .map(|s| {
+                // Support / Resistance locked to a timeframe uses that timeframe's own candles,
+                // so its numbers stay the same on every chart.
+                let lock = (s.id == "sr" && !s.hidden_on(pane.tf)).then(|| openview::indicators::structure::pivot_lock(&s.params)).flatten();
+                match lock.and_then(|tf| locks.iter().find(|l| l.0 == tf)) {
+                    Some((_, candles)) if !candles.is_empty() && !shown.is_empty() => openview::indicators::sr_locked(shown, candles, &s.params),
+                    _ => openview::study::run(customs, s, shown, pane.tf),
+                }
+            })
             .collect();
         self.range = overlays::swing_range(shown, smc.range_len);
         self.fib = overlays::swing_fib(shown, smc.fib_deviation, smc.fib_depth);
@@ -193,6 +202,8 @@ pub struct Trade {
 
 pub struct Ctx<'a> {
     pub pal: Palette,
+    /// Candles of the timeframes that locked studies use, by `TIMEFRAMES` index.
+    pub locks: Vec<(usize, &'a [Bar])>,
     pub hide_tags: bool,
     pub hide_ticket: bool,
     pub ticket_at: Option<[f32; 2]>,
@@ -698,7 +709,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars, cx.signals, cx.smc, cx.custom);
+        view.recompute(pane, cx.bars, cx.signals, cx.smc, cx.custom, &cx.locks);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -1829,7 +1840,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     for (i, (s, o)) in pane.studies.iter().zip(&view.studies).enumerate() {
         let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
-        let params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
+        let mut params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
+        // Support / Resistance names its timeframe and leaves out the numbers behind the menus.
+        if s.id == "sr" {
+            let code = s.params.first().map_or(2.0, |v| v.round());
+            let tf = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == code).map_or("Daily", |l| l.1);
+            params = vec![tf.to_string()];
+        }
         let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         // TradingView's legend: the short title, the inputs, then the values.
         let name = openview::indicators::short_name(&s.id).unwrap_or(name);

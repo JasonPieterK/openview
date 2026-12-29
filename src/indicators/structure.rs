@@ -77,7 +77,97 @@ pub fn break_of_structure(b: &[Bar], internal: usize, swing: usize) -> Output {
 /// TradingView draws every pivot line in this orange (#FB8C00).
 const PIVOT_ORANGE: [u8; 3] = [251, 140, 0];
 
+/// The Support / Resistance "Timeframe" choices in menu order: (stored value, name, the
+/// `core::TIMEFRAMES` index whose candles the levels come from). Auto and Yearly group the
+/// chart's own candles.
+pub const PIVOT_LOCKS: [(u8, &str, Option<usize>); 7] =
+    [(1, "Auto", None), (6, "1 hour", Some(5)), (7, "4 hours", Some(7)), (2, "Daily", Some(10)), (3, "Weekly", Some(11)), (4, "Monthly", Some(12)), (5, "Yearly", None)];
+
+/// The timeframe a Support / Resistance study is locked to, if it uses another timeframe's
+/// own candles.
+pub fn pivot_lock(params: &[f64]) -> Option<usize> {
+    let code = params.first().map_or(2, |v| v.round() as i64);
+    PIVOT_LOCKS.iter().find(|l| i64::from(l.0) == code).and_then(|l| l.2)
+}
+
+/// The seven floor levels in `NAMES` order and the next four (R4, S4, R5, S5), from one
+/// period's high, low and close. `round` works like a hand-kept sheet: the pivot to 2
+/// decimals first, then every level from that pivot, each to 2 decimals. Prices under
+/// 100 (most currencies) are left as they are.
+pub fn floor_pivots(h: f64, l: f64, c: f64, round: bool) -> [f64; 11] {
+    let r = |v: f64| if round && c.abs() >= 100.0 { (v * 100.0).round() / 100.0 } else { v };
+    let p = r((h + l + c) / 3.0);
+    [
+        p,
+        2.0 * p - l,
+        2.0 * p - h,
+        p + (h - l),
+        p - (h - l),
+        h + 2.0 * (p - l),
+        l - 2.0 * (h - p),
+        p * 3.0 + (h - 3.0 * l),
+        p * 3.0 - (3.0 * h - l),
+        p * 4.0 + (h - 4.0 * l),
+        p * 4.0 - (4.0 * h - l),
+    ]
+    .map(r)
+}
+
+const PIVOT_NAMES: [&str; 11] = ["P", "R1", "S1", "R2", "S2", "R3", "S3", "R4", "S4", "R5", "S5"];
+
+/// The zones of one period's levels, `shown` of them on each side (1 to 5).
+fn pivot_zones(out: &mut Vec<Zone>, (start, end): (usize, usize), levels: [f64; 11], shown: usize) {
+    for (k, (&v, &name)) in levels.iter().zip(&PIVOT_NAMES).enumerate().take(1 + 2 * shown.clamp(1, 5)) {
+        out.push(Zone { start, end, top: v, bottom: v, bullish: k == 0 || name.starts_with('S'), label: name, minor: false, color: Some(PIVOT_ORANGE), level: true, fill: false });
+    }
+}
+
+/// Pivots locked to another timeframe: each period is one candle of `lock` (that
+/// timeframe's own candles, such as the broker's H4 or D1), and its levels come from the
+/// candle before, so the numbers stay the same on every chart timeframe. When the chart's
+/// candles are longer than the locked ones, only the running period is drawn, on the newest
+/// chart candle.
+pub fn pivots_locked(chart: &[Bar], lock: &[Bar], back: usize, shown: usize, round: bool) -> Output {
+    let n = chart.len();
+    let Some(last) = chart.last() else { return Output::default() };
+    let step = |b: &[Bar]| b.windows(2).map(|w| w[1].t - w[0].t).filter(|d| *d > 0).min().unwrap_or(60);
+    // Locked candles that started before the newest chart candle ends (also in replay).
+    let end = last.t + step(chart);
+    let lock = &lock[..lock.partition_point(|x| x.t < end)];
+    if lock.len() < 2 {
+        return Output::default();
+    }
+    let mut zones = Vec::new();
+    let levels = |k: usize| floor_pivots(lock[k - 1].h, lock[k - 1].l, lock[k - 1].c, round);
+    if step(lock) < step(chart) {
+        pivot_zones(&mut zones, (n - 1, n - 1), levels(lock.len() - 1), shown);
+        return Output { zones, ..Default::default() };
+    }
+    // Each chart candle belongs to the newest locked candle that started at or before it.
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    for (i, x) in chart.iter().enumerate() {
+        let k = lock.partition_point(|y| y.t <= x.t);
+        if k == 0 {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(s) if s.0 == k - 1 => s.2 = i,
+            _ => spans.push((k - 1, i, i)),
+        }
+    }
+    let skip = spans.len().saturating_sub(back.max(1));
+    for &(k, a, z) in spans[skip..].iter().filter(|s| s.0 >= 1) {
+        pivot_zones(&mut zones, (a, z), levels(k), shown);
+    }
+    Output { zones, ..Default::default() }
+}
+
 pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
+    pivots_chart(b, every, back, 5, false)
+}
+
+/// Pivots from the chart's own candles, grouped into days, weeks, months or years.
+pub fn pivots_chart(b: &[Bar], every: usize, back: usize, shown: usize, round: bool) -> Output {
     let n = b.len();
     if n < 2 {
         return Output::default();
@@ -88,11 +178,14 @@ pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
         0 if step < 86_400 => 2,
         // TradingView's Auto: monthly pivots on every chart of a day or more.
         0 => 3,
-        k => k.min(4),
+        k => k.min(6),
     };
     let period = |t: i64| -> i64 {
         match every {
             1 => t.div_euclid(86_400),
+            5 => t.div_euclid(3_600),
+            // MetaTrader's times are the broker's clock, so these start at its midnight.
+            6 => t.div_euclid(14_400),
             // Weeks start on Monday.
             2 => (t + 3 * 86_400).div_euclid(604_800),
             _ => {
@@ -114,29 +207,12 @@ pub fn pivots_standard(b: &[Bar], every: usize, back: usize) -> Output {
             (s.1, s.2, s.3, s.4) = (i, s.2.max(x.h), s.3.min(x.l), x.c);
         }
     }
-    const NAMES: [&str; 11] = ["P", "R1", "S1", "R2", "S2", "R3", "S3", "R4", "S4", "R5", "S5"];
     let mut zones = Vec::new();
     // The first period may be cut short by the start of the data, so it only feeds the next.
     let first = spans.len().saturating_sub(back.max(1)).max(1);
     for w in first..spans.len() {
         let (h, l, c) = (spans[w - 1].2, spans[w - 1].3, spans[w - 1].4);
-        let p = (h + l + c) / 3.0;
-        let levels = [
-            p,
-            p * 2.0 - l,
-            p * 2.0 - h,
-            p + (h - l),
-            p - (h - l),
-            p * 2.0 + (h - 2.0 * l),
-            p * 2.0 - (2.0 * h - l),
-            p * 3.0 + (h - 3.0 * l),
-            p * 3.0 - (3.0 * h - l),
-            p * 4.0 + (h - 4.0 * l),
-            p * 4.0 - (4.0 * h - l),
-        ];
-        for (k, (&v, &name)) in levels.iter().zip(&NAMES).enumerate() {
-            zones.push(Zone { start: spans[w].0, end: spans[w].1, top: v, bottom: v, bullish: k == 0 || name.starts_with('S'), label: name, minor: false, color: Some(PIVOT_ORANGE), level: true, fill: false });
-        }
+        pivot_zones(&mut zones, (spans[w].0, spans[w].1), floor_pivots(h, l, c, round), shown);
     }
     Output { zones, ..Default::default() }
 }
