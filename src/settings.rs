@@ -218,10 +218,6 @@ impl App {
                         self.smc_open = true;
                         self.settings = None;
                     }
-                    if kit::link(ui, icon::SIGNPOST, "Buy and sell signals", "Marks from closed candles") {
-                        self.signals_open = true;
-                        self.settings = None;
-                    }
                 });
                 return;
             }

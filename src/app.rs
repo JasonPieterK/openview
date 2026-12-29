@@ -13,7 +13,6 @@ use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::{archived, Kind, by_id, ALL};
-use openview::signals;
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
@@ -115,7 +114,6 @@ pub struct App {
     last_deal: Option<u64>,
     /// Which dialogs were open last frame.
     shown: u32,
-    signals_open: bool,
     /// Theme blend and motion flag last applied to the style.
     styled: (f32, bool, String),
     /// Last tick per symbol: when and in which direction.
@@ -560,7 +558,6 @@ impl App {
             speed: 1.0,
             last_deal: None,
             shown: 0,
-            signals_open: false,
             styled: (-1.0, false, String::new()),
             ticks: HashMap::new(),
             toast_shown: (None, None),
@@ -858,17 +855,6 @@ impl App {
             if named(ui.button(label(icon::FUNCTION, "Indicators")).on_hover_text("Indicators"), "Indicators").clicked() {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
-            }
-            let on = self.state.signals.on;
-            if named(ui.selectable_label(on, label(icon::SIGNPOST, "Signals")).on_hover_text("Buy and sell signals on or off"), "Buy and sell signals").clicked() {
-                self.state.signals.on = !on;
-                self.views.iter_mut().for_each(|v| {
-                    v.dirty = true;
-                    v.announced = None;
-                });
-            }
-            if tool_button(ui, pal, icon::SLIDERS_HORIZONTAL, "Signal settings", false) {
-                self.signals_open = !self.signals_open;
             }
             if named(ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare"), "Compare").clicked() {
                 self.picking = Some(Picking::Compare);
@@ -1790,57 +1776,6 @@ impl App {
         self.alert_open &= open && !done;
     }
 
-    fn signal_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("signals-t"), self.signals_open);
-        if t <= 0.0 {
-            return;
-        }
-        let mut open = true;
-        let before = self.state.signals.clone();
-        let s = &mut self.state.signals;
-        dialog(ctx, "OpenView Signals", "signal-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            kit::width(ui, 420.0);
-            kit::card(ui, |ui| {
-                kit::toggle(ui, icon::SIGNPOST, "Buy and sell signals", "A line follows price; a close across it marks Buy or Sell", &mut s.on);
-                kit::toggle(ui, icon::FUNNEL, "Trend filter", "Buy above the EMA, sell below", &mut s.ema_filter);
-            });
-            kit::group(ui, "Sizes", |ui| {
-                let number = |ui: &mut egui::Ui, glyph: &str, name: &str, explain: &str, w: egui::DragValue| {
-                    kit::row(ui, glyph, name, explain, |ui| {
-                        ui.add(w).on_hover_text("Drag, or double-click to type");
-                    });
-                };
-                number(ui, icon::RULER, "ATR length", "Candles that measure the usual swing", egui::DragValue::new(&mut s.atr_len).range(1..=500));
-                number(ui, icon::ARROWS_OUT_LINE_VERTICAL, "ATR multiplier", "Bigger gives fewer signals", egui::DragValue::new(&mut s.atr_mult).range(0.5..=20.0).speed(0.05));
-                number(ui, icon::WAVE_SINE, "EMA length", "Average that judges the trend", egui::DragValue::new(&mut s.ema_len).range(1..=2000));
-                for (k, tp) in s.tp.iter_mut().enumerate() {
-                    number(ui, icon::TARGET, &format!("Target {}", k + 1), "Times the distance to the stop", egui::DragValue::new(tp).range(0.1..=50.0).speed(0.05));
-                }
-            });
-            kit::group(ui, "On the chart", |ui| {
-                for (glyph, name, color) in [(icon::ARROW_UP, "Buy colour", &mut s.buy_color), (icon::ARROW_DOWN, "Sell colour", &mut s.sell_color)] {
-                    kit::row(ui, glyph, name, "", |ui| ui.color_edit_button_srgb(color));
-                }
-                kit::toggle(ui, icon::TAG, "Buy and Sell labels", "", &mut s.labels);
-                kit::toggle(ui, icon::TARGET, "Entry, stop and target lines", "", &mut s.levels);
-                kit::toggle(ui, icon::CHART_BAR, "Past-signal score", "", &mut s.score_panel);
-                kit::toggle(ui, icon::BELL, "Alert on a new signal", "", &mut s.alerts);
-            });
-            ui.add_space(8.0);
-            if kit::secondary(ui, true, &format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)) {
-                *s = signals::Settings { on: s.on, ..Default::default() };
-            }
-            ui.label(RichText::new("No signal wins every time. Not financial advice.").size(12.0));
-        });
-        if *s != before {
-            self.views.iter_mut().for_each(|v| {
-                v.dirty = true;
-                v.announced = None;
-            });
-        }
-        self.signals_open &= open;
-    }
-
     fn smc_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("smc-t"), self.smc_open);
         if t <= 0.0 {
@@ -2248,7 +2183,6 @@ impl App {
                 alerts,
                 active: active && count > 1,
                 index: i,
-                signals: &self.state.signals,
                 smc: &self.state.smc,
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
@@ -2271,7 +2205,7 @@ impl App {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 let studies = format!("{:?}", pane.studies);
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
-                (cx.drawings.len(), self.views[i].replay.is_some(), self.state.signals.on, cx.levels.map(f64::to_bits)).hash(&mut h);
+                (cx.drawings.len(), self.views[i].replay.is_some(), cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
                 format!("{:?}{:?}", cx.smc, cx.custom).hash(&mut h);
                 h.finish()
@@ -2284,19 +2218,6 @@ impl App {
             self.marks.paint(&ui.painter_at(rect), rect.left_top() + vec2(20.0, 16.0), &pane.symbol, &path);
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
             self.ghosts.cell(i, print, shapes);
-            let view = &mut self.views[i];
-            if let (true, Some(s)) = (self.state.signals.on, view.signals.signals.last()) {
-                let new = view.announced.is_some_and(|t| s.t > t);
-                if new && self.state.signals.alerts && view.replay.is_none() {
-                    let side = if s.buy { "Buy" } else { "Sell" };
-                    self.toast = Some((format!("{side} signal on {} at {}", pane.symbol.name, price(s.entry)), Instant::now()));
-                    cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-                }
-                view.announced = Some(s.t);
-            } else if !view.dirty {
-                view.announced = Some(0);
-            }
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
@@ -2395,7 +2316,6 @@ impl App {
             self.colours_open,
             self.agent_open,
             self.account_open,
-            self.signals_open,
             self.trade.has_ticket(),
             self.trade.has_bulk(),
             self.trade.guards,
@@ -2425,9 +2345,8 @@ impl App {
         self.colours_open &= !on(7);
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
-        self.signals_open &= !on(10);
-        self.trade.close(on(11), on(12), on(13), on(14));
-        self.trade.ask_one_click &= !on(15);
+        self.trade.close(on(10), on(11), on(12), on(13));
+        self.trade.ask_one_click &= !on(14);
     }
 
     /// Only one dialog is up: a new one closes the rest, and so does a click on
@@ -2683,7 +2602,6 @@ impl eframe::App for App {
         self.agent_window(&ctx);
         self.pine_window(&ctx);
         self.account_window(&ctx);
-        self.signal_window(&ctx);
         self.ticket_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
         self.bulk_window(&ctx, pal);

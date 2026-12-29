@@ -35,7 +35,7 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
-const SETTINGS: [&str; 10] = ["utc", "dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
+const SETTINGS: [&str; 9] = ["utc", "dark", "motion", "show_watch", "watch", "smc", "look", "looks", "levels"];
 
 impl App {
     /// Run waiting agent calls. Called even when the window is hidden.
@@ -522,14 +522,6 @@ impl App {
         let drawings = self.drawings_text(&drawing_key(&p.symbol));
         if !drawings.is_empty() {
             out += &format!("\ndrawings:\n{drawings}");
-        }
-        if self.state.signals.on {
-            for s in v.signals.signals.iter().rev().take(3) {
-                out += &format!("\nsignal {} {} entry {} stop {} targets {}", if s.buy { "BUY" } else { "SELL" }, stamp(s.t), price(s.entry), price(s.stop), s.tp.map(price).join("/"));
-            }
-            if let Some(now) = v.signals.last {
-                out += &format!("\nnewest signal: stop now {} ({})", price(now.stop), if now.over { "closed" } else { "open" });
-            }
         }
         let alerts: Vec<String> = self.state.alerts.iter().filter(|x| x.symbol == p.symbol && !x.fired).map(|x| price(x.price)).collect();
         if !alerts.is_empty() {
