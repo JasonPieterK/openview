@@ -88,3 +88,31 @@ fn structure_studies() {
         assert!(if z.bullish { broke.c > z.top } else { broke.c < z.top }, "a break needs a close beyond the level");
     }
 }
+
+#[test]
+fn smart_money_concept_parts_switch_on_and_off() {
+    use openview::indicators::by_id;
+    // A wandering series long enough for swing structure.
+    let bars: Vec<openview::core::Bar> = (0..1500)
+        .map(|i| {
+            let m = 2600.0 + 60.0 * ((i as f64) * 0.021).sin() + 25.0 * ((i as f64) * 0.13).sin() + (i % 7) as f64;
+            openview::core::Bar { t: 1_700_000_000 + i * 3600, o: m, h: m + 4.0 + (i % 5) as f64, l: m - 3.0 - (i % 3) as f64, c: m + ((i % 4) as f64 - 1.5), v: 1.0 }
+        })
+        .collect();
+    let smc = by_id("smc").unwrap();
+    let all = smc.run(&bars, &smc.defaults());
+    let has = |o: &openview::indicators::Output, label: &str| o.zones.iter().any(|z| z.label == label);
+    assert!(has(&all, "BOS") || has(&all, "CHoCH"), "structure");
+    assert!(all.zones.iter().any(|z| z.label == "OB" && z.minor), "internal order blocks");
+    assert!(all.zones.iter().any(|z| z.label == "P"), "support / resistance");
+    assert!(!all.art.is_empty(), "MSB & OB");
+    // Every switch off leaves nothing.
+    let mut p = smc.defaults();
+    for (k, (name, _)) in smc.params.iter().enumerate() {
+        if name.starts_with("Show ") {
+            p[k] = 2.0;
+        }
+    }
+    let none = smc.run(&bars, &p);
+    assert!(none.zones.is_empty() && none.art.is_empty());
+}

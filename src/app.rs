@@ -350,7 +350,7 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
 /// The layout switches for one kind of Fibonacci.
 fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     kit::group(ui, "Layout", |ui| {
-        kit::row(ui, icon::TEXT_ALIGN_RIGHT, "Labels", "", |ui| kit::seg(ui, &mut style.left, &[(true, "Left"), (false, "Right")]));
+        kit::row(ui, icon::TEXT_ALIGN_RIGHT, "Labels position", "", |ui| kit::seg(ui, &mut style.left, &[(false, "Right"), (true, "Left")]));
         kit::toggle(ui, icon::PAINT_BUCKET, "Fill", "Colour between the lines", &mut style.fill);
         kit::toggle(ui, icon::PALETTE, "One colour", "All levels in the text colour, as on TradingView; off uses each level's colour", &mut style.plain);
         kit::toggle(ui, icon::ARROWS_DOWN_UP, "Reverse", "Count 0 from the other end", &mut style.reverse);
@@ -671,7 +671,7 @@ impl App {
 
     /// Timeframes whose own candles a pane's locked Support / Resistance needs.
     fn locks_of(p: &crate::state::Pane) -> Vec<usize> {
-        let mut out: Vec<usize> = p.studies.iter().filter(|s| s.id == "sr" && !s.off).filter_map(|s| openview::indicators::structure::pivot_lock(&s.params)).filter(|&tf| tf != p.tf).collect();
+        let mut out: Vec<usize> = p.studies.iter().filter(|s| !s.off).filter_map(|s| openview::indicators::pivot_lock_of(&s.id, &s.params)).filter(|&tf| tf != p.tf).collect();
         out.dedup();
         out
     }
@@ -1579,7 +1579,7 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 label(ui, name);
-                                if def.id == "sr" && *name == "Timeframe" {
+                                if matches!(def.id, "sr" | "smc") && *name == "Timeframe" {
                                     // The pivots stay on this timeframe's numbers on every chart.
                                     let at = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == study.params[k].round()).map_or("Daily", |l| l.1);
                                     egui::ComboBox::from_id_salt(("lock", k)).selected_text(at).show_ui(ui, |ui| {
@@ -1593,8 +1593,25 @@ impl App {
                                         ui.selectable_value(&mut study.params[k], 1.0, "To cents, like a sheet");
                                         ui.selectable_value(&mut study.params[k], 2.0, "None, like TradingView");
                                     });
-                                } else if def.id == "sr" && *name == "Levels" {
+                                } else if matches!(def.id, "sr" | "smc") && *name == "Levels" {
                                     ui.add(egui::DragValue::new(&mut study.params[k]).range(1.0..=5.0).speed(0.05).custom_formatter(|v, _| format!("R1–R{0:.0} and S1–S{0:.0}", v)));
+                                } else if name.starts_with("Show ") || matches!(*name, "Auto threshold" | "Delete old / broken boxes") {
+                                    // Switches: 1 on, 2 off.
+                                    let mut on = study.params[k] < 1.5;
+                                    if ui.checkbox(&mut on, "").changed() {
+                                        study.params[k] = if on { 1.0 } else { 2.0 };
+                                    }
+                                } else if let Some(options) = match *name {
+                                    "Order block filter" => Some(["Atr", "Cumulative mean range"]),
+                                    "Order block mitigation" => Some(["High/Low", "Close"]),
+                                    _ => None,
+                                } {
+                                    let at = if study.params[k] < 1.5 { 0 } else { 1 };
+                                    egui::ComboBox::from_id_salt(("pick", k)).selected_text(options[at]).show_ui(ui, |ui| {
+                                        for (j, t) in options.iter().enumerate() {
+                                            ui.selectable_value(&mut study.params[k], (j + 1) as f64, *t);
+                                        }
+                                    });
                                 } else if name.ends_with("MA type") {
                                     const TYPES: [&str; 4] = ["SMA", "EMA", "SMMA (RMA)", "WMA"];
                                     let at = (study.params[k] as usize).clamp(1, 4);
@@ -1860,14 +1877,15 @@ impl App {
         let before = self.state.smc.clone();
         let smc = &mut self.state.smc;
         let page_id = egui::Id::unique("fib-page");
-        let mut drawn: bool = ctx.data(|m| m.get_temp(page_id)).unwrap_or(false);
+        // 0 Auto Fib Retracement, 1 Auto Fib Extension, 2 drawn by you: each has its own look.
+        let mut page: u8 = ctx.data(|m| m.get_temp(page_id)).unwrap_or(0);
         dialog(ctx, "Fibonacci", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let tall = ui.ctx().content_rect().height() - 160.0;
             egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
                 kit::width(ui, 520.0);
-                kit::seg(ui, &mut drawn, &[(false, "Automatic"), (true, "Drawn by you")]);
+                kit::seg(ui, &mut page, &[(0, "Retracement"), (1, "Extension"), (2, "Drawn by you")]);
                 ui.add_space(6.0);
-                fib_controls(ui, if drawn { &mut smc.fib_drawn } else { &mut smc.fib_style });
+                fib_controls(ui, match page { 1 => &mut smc.fib_ext_style, 2 => &mut smc.fib_drawn, _ => &mut smc.fib_style });
                 kit::heading(ui, "Fibonacci levels");
                 if kit::phone(ui.ctx()) {
                     // Two lines a level: a phone has no room for five columns.
@@ -1901,11 +1919,11 @@ impl App {
                 }
                 if ui.button(format!("{}  Reset Fibonacci", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                     let fresh = openview::smc::Smc::default();
-                    (smc.fib_levels, smc.fib_style, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_style, fresh.fib_drawn);
+                    (smc.fib_levels, smc.fib_style, smc.fib_ext_style, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_style, fresh.fib_ext_style, fresh.fib_drawn);
                 }
             });
         });
-        ctx.data_mut(|m| m.insert_temp(page_id, drawn));
+        ctx.data_mut(|m| m.insert_temp(page_id, page));
         if *smc != before {
             self.views.iter_mut().for_each(|v| v.dirty = true);
         }

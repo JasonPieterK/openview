@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- New Smart Money Concept indicator: internal and swing structure (BOS / CHoCH), internal and swing order blocks, equal highs and lows, fair value gaps, MSB & OB and support / resistance in one, each part with its switch and LuxAlgo's settings (order block filter Atr or cumulative mean range, mitigation High/Low or Close, EQH/EQL bars and threshold, FVG auto threshold and extend).
+- Order Blocks now include swing (major) blocks as well as internal ones, as LuxAlgo draws them: green bullish, magenta bearish, swing blocks darker, internal lighter. Fair value gaps: blue bullish, orange bearish, extended to the right edge by default.
+- MSB-OB: switches for the zigzag and for deleting broken boxes; breaker and mitigation block names in black.
+- Fibonacci: Retracement and Extension each have their own look; labels Right by default (Left in settings); the extension keeps TradingView's level colours and fill.
+- Stochastic defaults to 5, 3, 3 with TradingView's blue and orange lines, bands at 80, 50, 20 and a light blue fill.
 - Auto Fib labels are plain text, with no dark box behind them.
 - Indicator groups have colours: purple Momentum, amber Moving averages, teal Structure, rose Volume. The list shows each group's icon, a tag in its colour and a tinted cover on the picked group; the chart legend puts each indicator's name on a cover of its group colour.
 - The "Added" list in the indicator menu is gone: the chart legend already lists what is on the chart, with show or hide, settings and remove.

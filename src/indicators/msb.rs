@@ -75,6 +75,11 @@ fn last_candle(b: &[Bar], now: usize, from: Option<isize>, to: Option<isize>, re
 }
 
 pub fn run(b: &[Bar], len: usize, fib: f64) -> Msb {
+    run_with(b, len, fib, true)
+}
+
+/// `delete`: the script's "Delete Old/Broken Boxes"; off keeps a box that price closed through.
+pub fn run_with(b: &[Bar], len: usize, fib: f64, delete: bool) -> Msb {
     let n = b.len();
     let len = len.max(1);
     let mut out = Msb::default();
@@ -190,14 +195,15 @@ pub fn run(b: &[Bar], len: usize, fib: f64) -> Msb {
                 };
                 // A close through a box removes the oldest box of the same kind.
                 let through = if bullish { x.c < bx.bottom } else { x.c > bx.top };
-                if through {
+                let removed = through && delete;
+                if removed {
                     list.remove(0);
                 }
                 // The bearish order block keeps reaching out unless price is inside it,
                 // checked even after a close through; the others only when not removed.
                 let inside = if bullish { x.c < bx.top } else { x.c > bx.bottom };
                 // After the oldest went, this box sits one place nearer the front.
-                let now_at = if through { j.checked_sub(1) } else { Some(j) };
+                let now_at = if removed { j.checked_sub(1) } else { Some(j) };
                 if (k == 1 || !through) && !inside {
                     if let Some(Some(live)) = now_at.and_then(|p| list.get_mut(p)) {
                         live.right = i + 10;

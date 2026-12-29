@@ -57,7 +57,8 @@ fn moving_averages_oscillators_and_volume() {
     same_series("EMA 20", &plot("ema", &[20.0], &bars, 0), &e["ema20"]);
     same_series("RSI", &plot("rsi", &[14.0, 14.0, 1.0], &bars, 0), &e["rsi"]);
     same_series("RSI MA", &plot("rsi", &[14.0, 14.0, 1.0], &bars, 1), &e["rsi_ma"]);
-    let defaults = by_id("stoch").unwrap().defaults();
+    // TradingView's own defaults; the app starts on the owner's 5, 3, 3.
+    let defaults = vec![14.0, 1.0, 3.0];
     same_series("Stochastic %K", &plot("stoch", &defaults, &bars, 0), &e["stoch_k"]);
     same_series("Stochastic %D", &plot("stoch", &defaults, &bars, 1), &e["stoch_d"]);
     same_series("Volume MA", &plot("volume", &[20.0], &bars, 1), &e["vol_ma"]);

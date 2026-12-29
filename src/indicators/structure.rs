@@ -22,29 +22,61 @@ fn pivot_points(b: &[Bar], k: usize) -> (Vec<usize>, Vec<usize>) {
     (hi, lo)
 }
 
-/// Internal order blocks as LuxAlgo's Smart Money Concepts draws them (see `smc_rules`).
-pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
+/// Order block colours from the owner's TradingView setup: green bullish, magenta bearish,
+/// swing (major) blocks darker and internal (minor) ones lighter.
+pub const OB_COLOURS: [[u8; 3]; 4] = [[76, 175, 80], [240, 98, 146], [27, 94, 32], [136, 14, 79]];
+
+/// Order blocks as LuxAlgo's Smart Money Concepts draws them (see `smc_rules`): the newest
+/// `swing_show` swing blocks under the newest `internal_show` internal ones. Internal blocks
+/// are `minor`. A count of 0 leaves that kind out.
+pub fn order_blocks_with(b: &[Bar], o: &smc_rules::Options, internal_show: usize, swing_show: usize) -> Output {
     let n = b.len();
-    let zones = smc_rules::run(b, len, 50)
-        .blocks
-        .iter()
-        .take(show)
-        .rev()
-        .map(|o| Zone { start: o.bar, end: n - 1, top: o.high.max(o.low), bottom: o.high.min(o.low), bullish: o.bullish, label: "OB", minor: false, color: Some(if o.bullish { [49, 121, 245] } else { [247, 124, 128] }), level: false, fill: false })
-        .collect();
+    let s = smc_rules::run_with(b, o);
+    let zone = |k: &smc_rules::Block, minor: bool| {
+        let c = OB_COLOURS[usize::from(!k.bullish) + if minor { 0 } else { 2 }];
+        Zone { start: k.bar, end: n - 1, top: k.high.max(k.low), bottom: k.high.min(k.low), bullish: k.bullish, label: "OB", minor, color: Some(c), level: false, fill: false }
+    };
+    let mut zones: Vec<Zone> = s.swing_blocks.iter().take(swing_show).rev().map(|k| zone(k, false)).collect();
+    zones.extend(s.blocks.iter().take(internal_show).rev().map(|k| zone(k, true)));
     Output { zones, ..Default::default() }
 }
 
+/// Internal order blocks only, as before (`len` the internal length).
+pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
+    order_blocks_with(b, &smc_rules::Options { internal_len: len, ..Default::default() }, show, 0)
+}
+
+/// Fair value gap colours from the owner's TradingView setup: blue bullish, orange bearish.
+pub const FVG_COLOURS: [[u8; 3]; 2] = [[41, 98, 255], [255, 152, 0]];
+
 /// Fair value gaps as LuxAlgo's Smart Money Concepts draws them: each box runs from the
-/// middle candle to one bar after the third, until price fills it.
-pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
+/// middle candle to `extend` bars after the third, until price fills it.
+pub fn fair_value_gaps_with(b: &[Bar], show: usize, extend: usize, auto_threshold: bool) -> Output {
     let n = b.len();
-    let zones = smc_rules::run(b, 5, 50)
+    let zones = smc_rules::run_with(b, &smc_rules::Options { gap_threshold: auto_threshold, ..Default::default() })
         .gaps
         .iter()
         .take(show)
         .rev()
-        .map(|g| Zone { start: g.bar, end: (g.bar + 2).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: Some(if g.bullish { [0, 255, 104] } else { [255, 0, 8] }), level: false, fill: false })
+        .map(|g| Zone { start: g.bar, end: (g.bar + 1 + extend).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: Some(FVG_COLOURS[usize::from(!g.bullish)]), level: false, fill: false })
+        .collect();
+    Output { zones, ..Default::default() }
+}
+
+pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
+    fair_value_gaps_with(b, show, 1, true)
+}
+
+/// Equal highs (EQH) and lows (EQL) as lines between the two swing points.
+pub fn equal_highs_lows(b: &[Bar], len: usize, threshold: f64) -> Output {
+    let s = smc_rules::run_with(b, &smc_rules::Options { equal_len: len, equal_threshold: threshold, ..Default::default() });
+    let zones = s
+        .equals
+        .iter()
+        .map(|e| {
+            let v = (e.from_price + e.to_price) / 2.0;
+            Zone { start: e.from, end: e.to, top: v, bottom: v, bullish: !e.high, label: if e.high { "EQH" } else { "EQL" }, minor: true, color: Some(if e.high { [242, 54, 69] } else { [8, 153, 129] }), level: false, fill: false }
+        })
         .collect();
     Output { zones, ..Default::default() }
 }

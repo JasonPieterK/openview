@@ -12,10 +12,15 @@
 //!   for a low), once per swing point. It is a CHoCH when it goes against the trend set by
 //!   the previous break, otherwise a BOS. Internal breaks are skipped while the internal
 //!   level is the same as the swing level.
-//! - Each internal break stores an order block: from the swing point to the bar before the
-//!   break, the bar with the lowest low (bullish) or highest high (bearish). A bar whose range
-//!   is at least twice ATR(200) counts with its high and low swapped. A block goes away when
-//!   a later wick goes through it. The newest `show` blocks are drawn to the last bar.
+//! - Each break stores an order block (internal breaks an internal one, swing breaks a swing
+//!   one): from the swing point to the bar before the break, the bar with the lowest low
+//!   (bullish) or highest high (bearish). A bar whose range is at least twice the volatility
+//!   counts with its high and low swapped; the volatility is ATR(200), or the running mean of
+//!   the true range. A block goes away when a later wick goes through it, or with the Close
+//!   setting a later close. The newest `show` blocks are drawn to the last bar.
+//! - Equal highs and lows: swing points found with a short length (3). A swing high within
+//!   `threshold` times ATR(200) of the one before is an equal high, a line between the two;
+//!   lows the same.
 //! - A gap is a third candle whose low is above the first candle's high (bullish) while the
 //!   middle candle closed above that high too, and the middle candle's body, as a share of
 //!   its open, is more than twice the running average of that share. Bearish mirrors it. A
@@ -59,12 +64,48 @@ pub struct Gap {
     pub bullish: bool,
 }
 
+/// Two swing points at about the same price.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Equal {
+    pub from: usize,
+    pub to: usize,
+    pub from_price: f64,
+    pub to_price: f64,
+    /// Equal highs; otherwise lows.
+    pub high: bool,
+}
+
+/// The settings LuxAlgo's script offers for the parts this code draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    pub internal_len: usize,
+    pub swing_len: usize,
+    /// Volatility filter for order blocks: ATR(200) (true) or cumulative mean range.
+    pub atr_filter: bool,
+    /// Blocks go away on a close through them (true) or a wick (false, the default).
+    pub close_mitigation: bool,
+    /// Bars that confirm an equal high or low, and how close they must be, in ATRs.
+    pub equal_len: usize,
+    pub equal_threshold: f64,
+    /// Gaps need a middle candle bigger than twice the average (LuxAlgo's Auto Threshold).
+    pub gap_threshold: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { internal_len: 5, swing_len: 50, atr_filter: true, close_mitigation: false, equal_len: 3, equal_threshold: 0.1, gap_threshold: true }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Structure {
     pub internal: Vec<Break>,
     pub swing: Vec<Break>,
     /// Internal order blocks still standing, newest first.
     pub blocks: Vec<Block>,
+    /// Swing order blocks still standing, newest first.
+    pub swing_blocks: Vec<Block>,
+    pub equals: Vec<Equal>,
     /// Gaps still open, newest first.
     pub gaps: Vec<Gap>,
 }
@@ -154,13 +195,22 @@ fn sweep<T>(list: &mut Vec<T>, gone: impl Fn(&T) -> bool) {
 }
 
 pub fn run(b: &[Bar], internal_len: usize, swing_len: usize) -> Structure {
+    run_with(b, &Options { internal_len, swing_len, ..Options::default() })
+}
+
+pub fn run_with(b: &[Bar], o: &Options) -> Structure {
+    let (internal_len, swing_len) = (o.internal_len, o.swing_len);
     let n = b.len();
     let tr: Vec<f64> = (0..n)
         .map(|i| if i == 0 { b[0].h - b[0].l } else { (b[i].h - b[i].l).max((b[i].h - b[i - 1].c).abs()).max((b[i].l - b[i - 1].c).abs()) })
         .collect();
     let atr = rma(&tr, 200);
+    // The running mean of the true range, for the other volatility filter.
+    let mut sum = 0.0;
+    let mean: Vec<f64> = tr.iter().enumerate().map(|(i, t)| { sum += t; sum / (i + 1) as f64 }).collect();
+    let vol = |i: usize| if o.atr_filter { atr[i] } else { mean[i] };
     // Wide bars count upside down when picking an order block.
-    let wide = |i: usize| atr[i].is_finite() && b[i].h - b[i].l >= 2.0 * atr[i];
+    let wide = |i: usize| vol(i).is_finite() && b[i].h - b[i].l >= 2.0 * vol(i);
     let top = |i: usize| if wide(i) { b[i].l } else { b[i].h };
     let bottom = |i: usize| if wide(i) { b[i].h } else { b[i].l };
 
@@ -171,12 +221,28 @@ pub fn run(b: &[Bar], internal_len: usize, swing_len: usize) -> Structure {
     let (mut swing_trend, mut inner_trend) = (None::<bool>, None::<bool>);
     let mut crosses: [Cross; 4] = Default::default();
     let mut share_sum = 0.0;
+    let mut equal = Legs::new(o.equal_len.max(1));
+    let (mut last_high, mut last_low): (Option<(usize, f64)>, Option<(usize, f64)>) = (None, None);
 
     for i in 0..n {
         let x = &b[i];
         sweep(&mut out.gaps, |g| if g.bullish { x.l < g.far } else { x.h > g.near });
         swing.step(b, i);
         inner.step(b, i);
+        // Equal highs and lows from short swing points.
+        let (eh, el) = (equal.high, equal.low);
+        equal.step(b, i);
+        for (high, now, was) in [(true, equal.high, eh), (false, equal.low, el)] {
+            if now.price.is_finite() && (now.bar != was.bar || !was.price.is_finite()) {
+                let last = if high { &mut last_high } else { &mut last_low };
+                if let Some((k, p)) = *last {
+                    if atr[i].is_finite() && (p - now.price).abs() < o.equal_threshold * atr[i] {
+                        out.equals.push(Equal { from: k, to: now.bar, from_price: p, to_price: now.price, high });
+                    }
+                }
+                *last = Some((now.bar, now.price));
+            }
+        }
 
         // Internal structure first, then swing.
         let (swing_high, swing_low) = (swing.high.price, swing.low.price);
@@ -199,20 +265,24 @@ pub fn run(b: &[Bar], internal_len: usize, swing_len: usize) -> Structure {
                     legs.low.crossed = true;
                 }
                 let brk = Break { from: level.bar, to: i, level: level.price, bullish: up, choch };
-                if internal {
+                // The order block: the extreme bar from the swing point up to the bar before.
+                let pick = (level.bar..i).reduce(|a, k| if (up && bottom(k) < bottom(a)) || (!up && top(k) > top(a)) { k } else { a });
+                let blocks = if internal {
                     out.internal.push(brk);
-                    // The order block: the extreme bar from the swing point up to the bar before.
-                    let pick = (level.bar..i).reduce(|a, k| if (up && bottom(k) < bottom(a)) || (!up && top(k) > top(a)) { k } else { a });
-                    if let Some(k) = pick {
-                        out.blocks.insert(0, Block { bar: k, high: top(k), low: bottom(k), bullish: up });
-                        out.blocks.truncate(100);
-                    }
+                    &mut out.blocks
                 } else {
                     out.swing.push(brk);
+                    &mut out.swing_blocks
+                };
+                if let Some(k) = pick {
+                    blocks.insert(0, Block { bar: k, high: top(k), low: bottom(k), bullish: up });
+                    blocks.truncate(100);
                 }
             }
         }
-        sweep(&mut out.blocks, |o| if o.bullish { x.l < o.low } else { x.h > o.high });
+        let (down_at, up_at) = if o.close_mitigation { (x.c, x.c) } else { (x.l, x.h) };
+        sweep(&mut out.blocks, |k| if k.bullish { down_at < k.low } else { up_at > k.high });
+        sweep(&mut out.swing_blocks, |k| if k.bullish { down_at < k.low } else { up_at > k.high });
 
         if i >= 1 {
             let m = &b[i - 1];
@@ -221,7 +291,7 @@ pub fn run(b: &[Bar], internal_len: usize, swing_len: usize) -> Structure {
         if i >= 2 {
             let (a, m) = (&b[i - 2], &b[i - 1]);
             let share = (m.c - m.o) / (m.o * 100.0);
-            let threshold = share_sum / i as f64 * 2.0;
+            let threshold = if o.gap_threshold { share_sum / i as f64 * 2.0 } else { 0.0 };
             if x.l > a.h && m.c > a.h && share > threshold {
                 out.gaps.insert(0, Gap { bar: i - 1, near: x.l, far: a.h, bullish: true });
             } else if x.h < a.l && m.c < a.l && -share > threshold {

@@ -104,7 +104,7 @@ impl Indicator {
 
 /// The ones the list shows first: each gives TradingView's output (tests/tradingview.rs).
 /// Every other indicator sits in the Archive group, still found by id and by search.
-pub const KEPT: [&str; 12] = ["sma", "ema", "rsi", "stoch", "volume", "orderblocks", "fvg", "bos", "sr", "autofib", "sma_cross", "msb_ob"];
+pub const KEPT: [&str; 13] = ["sma", "ema", "rsi", "stoch", "volume", "orderblocks", "fvg", "bos", "sr", "autofib", "sma_cross", "msb_ob", "smc"];
 
 /// How a kept indicator's plot is drawn when the person has not styled it: colour,
 /// width and dash (0 solid, 1 dashed, 2 dotted), as on the TradingView setup it copies.
@@ -118,8 +118,8 @@ pub fn look(id: &str, plot: usize) -> Option<([u8; 3], f32, u8)> {
         // RSI 14: purple line, dotted pink average.
         ("rsi", 0) => ([126, 87, 194], 1.8, 0),
         ("rsi", 1) => ([233, 30, 99], 1.6, 2),
-        ("stoch", 0) => ([38, 198, 218], 1.8, 0),
-        ("stoch", 1) => ([255, 152, 0], 1.5, 0),
+        ("stoch", 0) => ([41, 98, 255], 1.5, 0),
+        ("stoch", 1) => ([255, 109, 0], 1.5, 0),
         ("volume", 1) => ([255, 179, 0], 1.5, 0),
         _ => return None,
     })
@@ -131,6 +131,7 @@ pub fn short_name(id: &str) -> Option<&'static str> {
         "rsi" => "RSI",
         "sma_cross" => "Moving average crossover",
         "msb_ob" => "MSB-OB",
+        "smc" => "SMC",
         "stoch" => "Stoch",
         "volume" => "Vol",
         "sma" => "MA",
@@ -150,6 +151,55 @@ pub fn sr_locked(chart: &[Bar], lock: &[Bar], params: &[f64]) -> Output {
     let p: Vec<f64> = ind.params.iter().enumerate().map(|(i, d)| params.get(i).copied().filter(|v| v.is_finite() && *v > 0.0 && *v <= 5000.0).unwrap_or(d.1)).collect();
     let n = |v: f64| (v.round() as usize).max(1);
     structure::pivots_locked(chart, lock, n(p[1]), n(p[2]), p[3] < 1.5)
+}
+
+/// Smart Money Concept: structure, order blocks, equal highs and lows, gaps, MSB & OB and
+/// support / resistance in one indicator, each part with its switch (see
+/// `library::SMC_PARAMS`). `lock`: the candles of the timeframe support / resistance is
+/// locked to, when the chart has them.
+pub fn smc_output(b: &[Bar], lock: Option<&[Bar]>, params: &[f64]) -> Output {
+    if b.is_empty() {
+        return Output::default();
+    }
+    let p: Vec<f64> = library::SMC_PARAMS.iter().enumerate().map(|(i, d)| params.get(i).copied().filter(|v| v.is_finite() && *v > 0.0 && *v <= 5000.0).unwrap_or(d.1)).collect();
+    let n = |v: f64| (v.round() as usize).max(1);
+    let on = |k: usize| p[k] < 1.5;
+    let o = smc_rules::Options { internal_len: n(p[1]), swing_len: n(p[3]), atr_filter: p[8] < 1.5, close_mitigation: p[9] >= 1.5, ..Default::default() };
+    let mut out = Output::default();
+    if on(0) || on(2) {
+        let s = structure::break_of_structure(b, o.internal_len, o.swing_len);
+        out.zones.extend(s.zones.into_iter().filter(|z| if z.minor { on(0) } else { on(2) }));
+    }
+    let blocks = structure::order_blocks_with(b, &o, if on(4) { n(p[5]) } else { 0 }, if on(6) { n(p[7]) } else { 0 });
+    out.zones.extend(blocks.zones);
+    if on(10) {
+        out.zones.extend(structure::equal_highs_lows(b, n(p[11]), p[12]).zones);
+    }
+    if on(13) {
+        out.zones.extend(structure::fair_value_gaps_with(b, 250, n(p[15]), on(14)).zones);
+    }
+    if on(16) {
+        let m = library::msb_part(b, n(p[17]), p[18]);
+        out.art.extend(m.art);
+    }
+    if on(19) {
+        let sr = [p[20], 15.0, p[21], 1.0];
+        let levels = match lock {
+            Some(l) if !l.is_empty() => sr_locked(b, l, &sr),
+            _ => by_id("sr").map(|i| i.run(b, &sr)).unwrap_or_default(),
+        };
+        out.zones.extend(levels.zones);
+    }
+    out
+}
+
+/// The timeframe a study's support / resistance is locked to, if any.
+pub fn pivot_lock_of(id: &str, params: &[f64]) -> Option<usize> {
+    match id {
+        "sr" => structure::pivot_lock(params),
+        "smc" if params.get(19).map_or(true, |v| *v < 1.5) => structure::pivot_lock(&[params.get(20).copied().unwrap_or(2.0)]),
+        _ => None,
+    }
 }
 
 pub fn by_id(id: &str) -> Option<&'static Indicator> {

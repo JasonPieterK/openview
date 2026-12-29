@@ -40,9 +40,9 @@ const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
 pub type Levels = [Level; 12];
 
 pub const LEVELS: Levels = [
-    level(0.0, [120, 123, 134], true, true), level(0.236, [244, 67, 54], true, false), level(0.382, [129, 199, 132], true, false),
-    level(0.5, [76, 175, 80], true, false), level(0.618, [0, 150, 136], true, true), level(0.786, [100, 181, 246], true, false),
-    level(1.0, [120, 123, 134], true, true), level(1.272, [129, 199, 132], false, true), level(1.618, [41, 98, 255], true, true),
+    level(0.0, [120, 123, 134], true, true), level(0.236, [244, 67, 54], true, true), level(0.382, [129, 199, 132], true, true),
+    level(0.5, [76, 175, 80], true, true), level(0.618, [0, 150, 136], true, true), level(0.786, [100, 181, 246], true, true),
+    level(1.0, [120, 123, 134], true, true), level(1.272, [129, 199, 132], false, false), level(1.618, [41, 98, 255], true, true),
     level(2.618, [244, 67, 54], true, true), level(3.618, [156, 39, 176], true, true), level(4.236, [233, 30, 99], true, true),
 ];
 
@@ -87,6 +87,11 @@ impl Default for FibStyle {
 
 impl FibStyle {
     /// Drawn ones stop at their own points unless extended.
+    /// TradingView's Auto fib extension: each level in its colour, shaded between levels.
+    pub fn extension() -> Self {
+        FibStyle { fill: true, plain: false, ..Default::default() }
+    }
+
     pub fn drawn() -> Self {
         FibStyle { extend_right: false, fill: true, plain: false, ..Default::default() }
     }
@@ -127,6 +132,12 @@ macro_rules! items {
             /// Bars each side for swing structure (LuxAlgo's 50); `bos_len` is the internal one.
             pub swing_structure_len: usize,
             pub fib_style: FibStyle,
+            /// Auto Fib Extension's own look: level colours with a fill, as on TradingView.
+            #[serde(default = "FibStyle::extension")]
+            pub fib_ext_style: FibStyle,
+            /// Settings saved before labels defaulted to the right are moved there once.
+            #[serde(default)]
+            pub fib_labels_moved: bool,
             pub fib_drawn: FibStyle,
         }
 
@@ -134,7 +145,7 @@ macro_rules! items {
             fn default() -> Self {
                 Smc {
                     $($field: Item { on: false, label: true, color: $color, width: 0.0, dash: 0 },)*
-                    bos_len: 5, swing_structure_len: 50, ob_len: 5, ob_show: 5, fvg_show: 250, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_drawn: FibStyle::drawn(),
+                    bos_len: 5, swing_structure_len: 50, ob_len: 5, ob_show: 5, fvg_show: 250, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_levels: LEVELS, fib_style: FibStyle::default(), fib_ext_style: FibStyle::extension(), fib_labels_moved: true, fib_drawn: FibStyle::drawn(),
                 }
             }
         }
@@ -188,6 +199,12 @@ impl Smc {
         }
         if !(0.1..=50.0).contains(&self.fib_deviation) {
             self.fib_deviation = 3.0;
+        }
+        // The owner wants Fibonacci labels on the right unless set otherwise from now on.
+        if !self.fib_labels_moved {
+            self.fib_style.left = false;
+            self.fib_ext_style.left = false;
+            self.fib_labels_moved = true;
         }
     }
 }

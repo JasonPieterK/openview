@@ -108,8 +108,9 @@ impl View {
             .map(|s| {
                 // Support / Resistance locked to a timeframe uses that timeframe's own candles,
                 // so its numbers stay the same on every chart.
-                let lock = (s.id == "sr" && !s.hidden_on(pane.tf)).then(|| openview::indicators::structure::pivot_lock(&s.params)).flatten();
+                let lock = (!s.hidden_on(pane.tf)).then(|| openview::indicators::pivot_lock_of(&s.id, &s.params)).flatten();
                 match lock.and_then(|tf| locks.iter().find(|l| l.0 == tf)) {
+                    Some((_, candles)) if !candles.is_empty() && !shown.is_empty() && s.id == "smc" => openview::indicators::smc_output(shown, Some(candles), &s.params),
                     Some((_, candles)) if !candles.is_empty() && !shown.is_empty() => openview::indicators::sr_locked(shown, candles, &s.params),
                     _ => openview::study::run(customs, s, shown, pane.tf),
                 }
@@ -986,12 +987,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b)), pos2(x(k as f32), scale.y(c))];
         // Extension levels start at the third point.
         let from = [pos2(swing[2].x, swing[2].y)];
-        let step = if smc.fib_style.reverse { a - b } else { b - a };
+        let step = if smc.fib_ext_style.reverse { a - b } else { b - a };
         let end = swing[2].x + (swing[1].x - swing[0].x).abs().max(120.0);
-        extras::fib(&area, &from, end, |r| c + step * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), &smc.fib_style, ext.label, ext_in, None);
+        extras::fib(&area, &from, end, |r| c + step * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), &smc.fib_ext_style, ext.label, ext_in, Some(x(n as f32 - 1.0 + 13.0)));
         let mut p = clip.clone();
         p.multiply_opacity(ext_in);
-        if smc.fib_style.trend {
+        if smc.fib_ext_style.trend {
             p.extend(Shape::dashed_line(&swing, Stroke::new(1.0, pal.mute), 5.0, 4.0));
         }
     }
@@ -1090,9 +1091,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 });
                 extras::structure_break(&clip, a..=x(z.end as f32), scale.y(z.top), ink, z.label, z.minor, z.bullish, look.width.unwrap_or(0.0));
             } else {
-                // LuxAlgo draws its order blocks and gaps as plain boxes, with no name.
+                // LuxAlgo draws its order blocks and gaps as plain boxes, with no name; swing
+                // (major) order blocks fill stronger than internal ones.
                 let label = if matches!(z.label, "OB" | "FVG") { "" } else { z.label };
-                extras::zone(&clip, Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom)), color, label, (look.width.unwrap_or(0.0), look.dash));
+                let r = Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom));
+                if z.label == "OB" && !z.minor {
+                    clip.rect_filled(r, 0.0, color.gamma_multiply(0.45));
+                } else {
+                    extras::zone(&clip, r, color, label, (look.width.unwrap_or(0.0), look.dash));
+                }
             }
         }
     }
@@ -1466,6 +1473,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
         let rsi = pane.studies[si].id == "rsi";
+        // TradingView fills Stochastic's band in a light blue.
+        if pane.studies[si].id == "stoch" {
+            if let (Some(&top), Some(&bottom)) = (o.levels.iter().max_by(|a, b| a.total_cmp(b)), o.levels.iter().min_by(|a, b| a.total_cmp(b))) {
+                let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(top)..=s.y(bottom));
+                c.rect_filled(band, 0.0, Color32::from_rgb(33, 150, 243).gamma_multiply(0.08));
+            }
+        }
         if rsi {
             if let (Some(&top), Some(&bottom)) = (o.levels.iter().max_by(|a, b| a.total_cmp(b)), o.levels.iter().min_by(|a, b| a.total_cmp(b))) {
                 let band = Rect::from_x_y_ranges(r.left()..=plot_right, s.y(top)..=s.y(bottom));
