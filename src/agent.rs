@@ -106,7 +106,7 @@ pub fn tools() -> Value {
     let n = |d: &str| json!({"type": "number", "description": d});
     let b = |d: &str| json!({"type": "boolean", "description": d});
     json!([
-        tool("get_chart", "Exactly what is on the chart now: symbol, price, candles, indicator values, zones, structure, levels, drawings, signals, alerts. Times are UTC.",
+        tool("get_chart", "Exactly what is on the chart now: symbol, price, candles, indicator values, zones, structure, levels, drawings, alerts. Times are UTC.",
             json!({"candles": n("How many recent candles to include (default 40, max 1000)"), "pane": n("Chart number from 0; default is the active one")}), &[]),
         tool("set_chart", "Change what is shown. Give only what should change.",
             json!({"pane": n("Chart number from 0"), "symbol": s("e.g. BTCUSDT or XAUUSD"), "source": s("binance or mt5"), "timeframe": s("1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M"),
@@ -119,7 +119,7 @@ pub fn tools() -> Value {
         tool("draw", "Add, list or remove drawings. A point is [time, price]; time is unix seconds or candles back from the newest (0, -10, ...). Highlight colours the full chart width between two prices.",
             json!({"action": s("add, list, remove or clear"), "tool": s("Trend line, Ray, Extended line, Arrow, Horizontal line, Horizontal ray, Vertical line, Cross line, Parallel channel, Pitchfork, Fibonacci retracement, Fibonacci extension, Fibonacci fan, Fibonacci time zones, Rectangle, Highlight, Ellipse, Triangle, Text, Price label, Measure"), "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}, "text": s("for Text"), "color": {"type": ["string", "array"], "items": {"type": "integer"}, "description": "for add: green, red, orange, blue, gray, [r,g,b] or [r,g,b,a], each 0 to 255"}, "index": n("for remove")}), &["action"]),
         tool("alerts", "Price alerts on the active symbol.", json!({"action": s("add, list or remove"), "price": n("level"), "index": n("for remove")}), &["action"]),
-        tool("settings", "Read or change every setting: dark, motion, show_watch, watch, signals, smc (zones and structure), look (colours as [r,g,b] by slot), looks (saved), levels. Call with no patch to read them.",
+        tool("settings", "Read or change every setting: dark, motion, show_watch, watch, smc (zones and structure), look (colours as [r,g,b] by slot), looks (saved), levels. Call with no patch to read them.",
             json!({"patch": {"type": "object", "description": "Only the keys to change; nested objects merge, null removes a key"}}), &[]),
         tool("my_setup", "Apply the user's daily setup to the active chart.", json!({}), &[]),
         tool("replay", "Practice on past candles.", json!({"action": s("start, step, play, pause or exit"), "bars_back": n("for start"), "steps": n("for step")}), &["action"]),

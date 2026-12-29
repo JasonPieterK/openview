@@ -175,7 +175,6 @@ pub struct State {
     /// Where each movable part of the window sits.
     pub docks: Docks,
     pub hide_ticket: bool,
-    pub signals: crate::signals::Settings,
     /// Ease panels, prices and transitions.
     pub motion: bool,
     pub smc: crate::smc::Smc,
@@ -289,7 +288,6 @@ impl Default for State {
             hide_tags: false,
             docks: Docks::default(),
             hide_ticket: false,
-            signals: Default::default(),
             motion: true,
             smc: Default::default(),
             look: Default::default(),

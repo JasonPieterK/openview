@@ -15,7 +15,6 @@ pub mod news;
 pub mod oauth;
 pub mod overlays;
 pub mod pine;
-pub mod signals;
 pub mod smc;
 pub mod state;
 pub mod study;

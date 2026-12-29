@@ -42,7 +42,7 @@ An agent can trade only if the person ticks **Also let it trade in MetaTrader** 
 
 | Tool | What it does |
 | --- | --- |
-| `get_chart` | Symbol, price, candles (default 40, max 1000), indicator values, zones, levels, signals, alerts. Times are UTC |
+| `get_chart` | Symbol, price, candles (default 40, max 1000), indicator values, zones, levels, alerts. Times are UTC |
 | `set_chart` | `symbol`, `source` (binance or mt5), `timeframe` (1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M), `type`, `layout` (1, 2, 4), `log`, `percent`, `bars`, `compare`, `pane` |
 | `indicators` | `action`: list, catalog, add, set, remove, clear. 12 per chart |
 | `create_indicator` | Your own lines from formulas |
@@ -58,8 +58,6 @@ An agent can trade only if the person ticks **Also let it trade in MetaTrader** 
 2. Call `indicators` with `{"action":"add","id":"rsi","params":[14]}`.
 3. Call `get_chart`. State the value with symbol, timeframe and time.
 4. Say what the value is before what it may mean. Do not give buy or sell advice.
-
-OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly data about half reached the first target before the stop.
 
 Formula language for `create_indicator`: series `open high low close volume hl2 hlc3`; `+ - * / > < >= <=`; `sma ema rma wma stdev sum highest lowest shift change rsi (x,n)`; `abs sqrt log min max`. Example: `ema(close,9) - ema(close,21)`.
 

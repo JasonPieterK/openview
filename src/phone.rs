@@ -62,10 +62,6 @@ impl App {
                         self.smc_open = true;
                         ui.close();
                     }
-                    if item(ui, &format!("{}  {}", icon::SIGNPOST, "Buy and sell signals")) {
-                        self.signals_open = true;
-                        ui.close();
-                    }
                     if item(ui, &format!("{}  {}", icon::PALETTE, "Colours")) {
                         self.colours_open = true;
                         ui.close();
