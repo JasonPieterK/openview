@@ -76,8 +76,17 @@ impl Study {
     pub fn hidden_on(&self, tf: usize) -> bool {
         self.off || self.hidden_tfs & 1u32.checked_shl(tf as u32).unwrap_or(0) != 0
     }
+    /// The plot's style; what the person left unset takes the indicator's own look.
     pub fn style(&self, plot: usize) -> PlotStyle {
-        self.styles.get(plot).copied().unwrap_or_default()
+        let mut s = self.styles.get(plot).copied().unwrap_or_default();
+        if let Some((color, width, dash)) = crate::indicators::look(&self.id, plot) {
+            if s.color.is_none() && s.width.is_none() && s.dash == 0 {
+                s.dash = dash;
+            }
+            s.color = s.color.or(Some(color));
+            s.width = s.width.or(Some(width));
+        }
+        s
     }
 }
 

@@ -74,18 +74,21 @@ pub struct FibStyle {
     pub extend_right: bool,
     /// The dashed line through the swing points.
     pub trend: bool,
+    /// Every level in the text colour, as on the person's TradingView chart; off uses each
+    /// level's own colour.
+    pub plain: bool,
 }
 
 impl Default for FibStyle {
     fn default() -> Self {
-        FibStyle { left: false, ratio: true, value: true, fill: true, reverse: false, extend_left: false, extend_right: true, trend: true }
+        FibStyle { left: false, ratio: true, value: true, fill: false, reverse: false, extend_left: false, extend_right: true, trend: true, plain: true }
     }
 }
 
 impl FibStyle {
     /// Drawn ones stop at their own points unless extended.
     pub fn drawn() -> Self {
-        FibStyle { extend_right: false, ..Default::default() }
+        FibStyle { extend_right: false, fill: true, plain: false, ..Default::default() }
     }
 
     pub fn label(&self, ratio: f64, price: &str) -> String {

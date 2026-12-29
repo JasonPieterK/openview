@@ -352,6 +352,7 @@ fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     kit::group(ui, "Layout", |ui| {
         kit::row(ui, icon::TEXT_ALIGN_RIGHT, "Labels", "", |ui| kit::seg(ui, &mut style.left, &[(true, "Left"), (false, "Right")]));
         kit::toggle(ui, icon::PAINT_BUCKET, "Fill", "Colour between the lines", &mut style.fill);
+        kit::toggle(ui, icon::PALETTE, "One colour", "All levels in the text colour, as on TradingView; off uses each level's colour", &mut style.plain);
         kit::toggle(ui, icon::ARROWS_DOWN_UP, "Reverse", "Count 0 from the other end", &mut style.reverse);
         kit::toggle(ui, icon::ARROW_LINE_LEFT, "Extend left", "", &mut style.extend_left);
         kit::toggle(ui, icon::ARROW_LINE_RIGHT, "Extend right", "", &mut style.extend_right);

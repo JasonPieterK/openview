@@ -60,7 +60,7 @@ fn every_indicator_is_unique_and_survives_any_input() {
             }
         }
         let out = ind.run(&long, &ind.defaults());
-        let drawn = out.plots.iter().any(|p| p.values.iter().any(|v| v.is_finite())) || !out.zones.is_empty();
+        let drawn = out.plots.iter().any(|p| p.values.iter().any(|v| v.is_finite())) || !out.zones.is_empty() || !out.art.is_empty();
         // Every gap may be filled by the last bar.
         assert!(drawn || ind.id == "fvg", "{} draws nothing", ind.id);
     }

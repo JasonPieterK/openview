@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- The chart looks like a TradingView daily setup (drawing only; every number is unchanged):
+  - Support / Resistance: the running period's lines reach the price axis with "◆ RESISTANCE #1 ◆", "◆ PIVOT POINT ◆" and "◆ SUPPORT #1 ◆" in bold italic on the right and a coloured price tag; maroon, yellow and blue, lighter on dark themes. Older periods are thin lines with no name.
+  - New charts keep 46 empty bars right of the newest bar, so names and labels sit clear of the candles.
+  - Auto Fib: one line colour, no fill and "0.618(price)" labels just past the newest bar, drawn over the other lines. "One colour" in its settings brings back the level colours.
+  - MSB-OB: filled boxes (magenta and pink bearish, greens bullish) reaching 10 bars past the newest bar with the name in white at their right end; blue zigzag, green and red MSB lines.
+  - Order blocks and gaps use LuxAlgo's colours with no name; BOS / CHoCH write their name above a rising break and below a falling one, internal ones dashed and smaller.
+  - RSI purple with a dotted pink average and a light purple band; level lines in sub-panes are dashed; Stochastic, Volume average and the MA crossover use TradingView's colours.
+  - Legend uses the short titles (MA, EMA, RSI, Stoch, Vol, MSB-OB, Moving average crossover).
 - The 12 indicators in daily use give TradingView's output, checked by `cargo test --test tradingview`:
   - EMA starts on the first bar, as TradingView's `ta.ema` does; RSI reads 100 when there are no losses.
   - Stochastic defaults to %K smoothing 1, as TradingView's.

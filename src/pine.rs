@@ -321,7 +321,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
         let loc = if b.xloc.contains("time") { XLoc::BarTime } else { XLoc::BarIndex };
         let ink = b.text_color.as_ref().map_or([150, 150, 150, 255], rgba);
         let right = if b.extend == "right" || b.extend == "both" { n as f64 + 50.0 } else { at(b.right, loc) };
-        out.art.push(Art::Box { a: (at(b.left, loc), b.top), b: (right, b.bottom), fill: b.bgcolor.as_ref().map(rgba), border: b.border_color.as_ref().map(rgba), text: b.text.clone(), ink });
+        out.art.push(Art::Box { a: (at(b.left, loc), b.top), b: (right, b.bottom), fill: b.bgcolor.as_ref().map(rgba), border: b.border_color.as_ref().map(rgba), text: b.text.clone(), ink, halign: 0 });
     }
     for l in ids.filter_map(|id| last.get_label(id)).take(500) {
         let x = at(l.x, l.xloc);

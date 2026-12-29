@@ -33,7 +33,8 @@ pub enum Art {
     /// Per-bar colours of the plot with this number.
     Tint { plot: usize, colors: Vec<Option<Rgba>> },
     Line { a: (f64, f64), b: (f64, f64), color: Rgba, width: f32, left: bool, right: bool },
-    Box { a: (f64, f64), b: (f64, f64), fill: Option<Rgba>, border: Option<Rgba>, text: String, ink: Rgba },
+    /// `halign`: where the text sits across the box, -1 left, 0 centre, 1 right.
+    Box { a: (f64, f64), b: (f64, f64), fill: Option<Rgba>, border: Option<Rgba>, text: String, ink: Rgba, halign: i8 },
     /// `side` is -1 below the point, 1 above it, 0 on it.
     Text { at: (f64, f64), text: String, ink: Rgba, back: Option<Rgba>, side: i8 },
     /// Space between two series, coloured per bar.
@@ -104,6 +105,39 @@ impl Indicator {
 /// The ones the list shows first: each gives TradingView's output (tests/tradingview.rs).
 /// Every other indicator sits in the Archive group, still found by id and by search.
 pub const KEPT: [&str; 12] = ["sma", "ema", "rsi", "stoch", "volume", "orderblocks", "fvg", "bos", "sr", "autofib", "sma_cross", "msb_ob"];
+
+/// How a kept indicator's plot is drawn when the person has not styled it: colour,
+/// width and dash (0 solid, 1 dashed, 2 dotted), as on the TradingView setup it copies.
+pub fn look(id: &str, plot: usize) -> Option<([u8; 3], f32, u8)> {
+    Some(match (id, plot) {
+        // Moving average crossover: red fast line, yellow slow line.
+        ("sma_cross" | "ema_cross", 0) => ([232, 50, 60], 2.6, 0),
+        ("sma_cross" | "ema_cross", 1) => ([245, 194, 66], 2.6, 0),
+        ("sma", 0) => ([255, 152, 0], 2.0, 0),
+        ("ema", 0) => ([176, 97, 224], 2.0, 0),
+        // RSI 14: purple line, dotted pink average.
+        ("rsi", 0) => ([126, 87, 194], 1.8, 0),
+        ("rsi", 1) => ([233, 30, 99], 1.6, 2),
+        ("stoch", 0) => ([38, 198, 218], 1.8, 0),
+        ("stoch", 1) => ([255, 152, 0], 1.5, 0),
+        ("volume", 1) => ([255, 179, 0], 1.5, 0),
+        _ => return None,
+    })
+}
+
+/// The short title TradingView shows in the chart legend, where it has one.
+pub fn short_name(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "rsi" => "RSI",
+        "sma_cross" => "Moving average crossover",
+        "msb_ob" => "MSB-OB",
+        "stoch" => "Stoch",
+        "volume" => "Vol",
+        "sma" => "MA",
+        "ema" => "EMA",
+        _ => return None,
+    })
+}
 
 pub fn archived(id: &str) -> bool {
     !KEPT.contains(&id)

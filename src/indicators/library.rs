@@ -306,27 +306,38 @@ fn schaff(x: &[f64], len: usize, fast: usize, slow: usize) -> S {
 /// MSB-OB as TradingView draws it: boxes, MSB lines with their labels and the zigzag,
 /// within TradingView's limits of 500 boxes, 500 lines and 50 labels.
 fn msb_output(b: &[Bar], len: usize, fib: f64) -> Output {
-    use super::{msb, Art, Zone};
+    use super::{msb, Art};
     let n = b.len();
     if n == 0 {
         return Output::default();
     }
     let m = msb::run(b, len, fib.clamp(0.0, 1.0));
+    // Colours of the person's TradingView setup: magenta and pink for bearish order and
+    // breaker / mitigation blocks, dark and light green for bullish ones; the name in white
+    // at the box's right end, ten bars past the newest bar as the script draws it.
+    let fill = |kind: &str| -> [u8; 4] {
+        match kind {
+            "Be-OB" => [174, 61, 127, 200],
+            "Bu-OB" => [62, 141, 96, 200],
+            k if k.starts_with("Be") => [246, 153, 208, 200],
+            _ => [153, 218, 184, 200],
+        }
+    };
     let skip = m.boxes.len().saturating_sub(500);
-    let zones = m.boxes[skip..]
+    let mut art: Vec<Art> = m.boxes[skip..]
         .iter()
-        .map(|x| Zone { start: x.left, end: x.right.min(n - 1), top: x.top, bottom: x.bottom, bullish: x.bullish, label: x.kind, minor: false, color: None, level: false, fill: false })
+        .map(|x| Art::Box { a: (x.left as f64 - 0.5, x.top), b: (x.right as f64, x.bottom), fill: Some(fill(x.kind)), border: None, text: x.kind.into(), ink: [255, 255, 255, 255], halign: 1 })
         .collect();
-    let (up, down, leg) = ([8, 153, 129, 255], [242, 54, 69, 255], [120, 123, 134, 255]);
+    let (up, down, leg) = ([76, 175, 80, 255], [244, 67, 54, 255], [61, 99, 221, 255]);
     // Lines in the order they were drawn: zigzag legs and breaks, newest 500.
     let mut lines: Vec<(usize, Art)> = m.legs.iter().map(|&(a, z)| (a.0.max(z.0), Art::Line { a: (a.0 as f64, a.1), b: (z.0 as f64, z.1), color: leg, width: 1.0, left: false, right: false })).collect();
     lines.extend(m.breaks.iter().map(|x| (x.to, Art::Line { a: (x.from as f64, x.level), b: (x.to as f64, x.level), color: if x.bullish { up } else { down }, width: 2.0, left: false, right: false })));
     lines.sort_by_key(|l| l.0);
     let skip = lines.len().saturating_sub(500);
-    let mut art: Vec<Art> = lines.into_iter().skip(skip).map(|l| l.1).collect();
+    art.extend(lines.into_iter().skip(skip).map(|l| l.1));
     let skip = m.breaks.len().saturating_sub(50);
     art.extend(m.breaks[skip..].iter().map(|x| Art::Text { at: (x.label_at as f64, x.level), text: "MSB".into(), ink: if x.bullish { up } else { down }, back: None, side: if x.bullish { 1 } else { -1 } }));
-    Output { zones, art, ..Default::default() }
+    Output { art, ..Default::default() }
 }
 
 macro_rules! ind {

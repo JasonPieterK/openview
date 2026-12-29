@@ -30,7 +30,7 @@ pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
         .iter()
         .take(show)
         .rev()
-        .map(|o| Zone { start: o.bar, end: n - 1, top: o.high.max(o.low), bottom: o.high.min(o.low), bullish: o.bullish, label: "OB", minor: false, color: None, level: false, fill: false })
+        .map(|o| Zone { start: o.bar, end: n - 1, top: o.high.max(o.low), bottom: o.high.min(o.low), bullish: o.bullish, label: "OB", minor: false, color: Some(if o.bullish { [49, 121, 245] } else { [247, 124, 128] }), level: false, fill: false })
         .collect();
     Output { zones, ..Default::default() }
 }
@@ -44,7 +44,7 @@ pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
         .iter()
         .take(show)
         .rev()
-        .map(|g| Zone { start: g.bar, end: (g.bar + 2).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: None, level: false, fill: false })
+        .map(|g| Zone { start: g.bar, end: (g.bar + 2).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: Some(if g.bullish { [0, 255, 104] } else { [255, 0, 8] }), level: false, fill: false })
         .collect();
     Output { zones, ..Default::default() }
 }
