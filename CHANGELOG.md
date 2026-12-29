@@ -12,6 +12,10 @@
 - The "Added" list in the indicator menu is gone: the chart legend already lists what is on the chart, with show or hide, settings and remove.
 - The top-bar buttons for indicator names and Buy / Sell are lit while their part is shown.
 - Buy and Sell show only while MetaTrader 5 is connected and logged in to an account.
+- Agent (MCP): 13 new tools — screenshot, candles of any symbol and timeframe, symbols, watch list, economic calendar, indicator history, go to date, strategy backtest, position size for a set risk, trade plan drawing, trade history, actions on many positions, and limit and stop orders. Order tools need "Also let it trade" and ask on screen unless One-click is on.
+- Agent: a stop loss and take profit given with a buy or sell are no longer dropped.
+- Agent: trend lines land where meant. Candles are counted as candles (not clock hours), times carry the year, points snap to highs and lows, the chart lists swing points, and each line is checked for touches and closes through it. The app tells a connected agent how to draw lines and plan a trade.
+- The daily loss limit also cancels OpenView's waiting limit and stop orders.
 - Support / Resistance can be locked to a timeframe: Auto, 1 hour, 4 hours, Daily, Weekly, Monthly or Yearly. The levels come from that timeframe's own candles, so 4-hour pivots keep the same numbers on every chart; on a chart with longer candles only the running period is drawn. New charts use Daily (the day before, D-1).
 - Support / Resistance rounds like a hand-kept sheet: the pivot to cents first, then each level from it (prices of 100 and more). "Rounding: None" gives TradingView's unrounded numbers. R1–R3 and S1–S3 by default; "Levels" shows up to R5 and S5.
 - The chart looks like a TradingView daily setup (drawing only; every number is unchanged):

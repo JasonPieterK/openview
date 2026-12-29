@@ -1,7 +1,7 @@
 //! Live data. One thread per source; the UI sends what it wants to see.
 
 use crate::core::{merge, synthetic, Bar, Source, Symbol, TIMEFRAMES};
-use crate::mt5::{Account, Deal, Msg, Order, Position, Spec};
+use crate::mt5::{Account, Deal, Msg, Order, Position, Resting, Spec};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::net::TcpStream;
@@ -38,6 +38,7 @@ pub enum Event {
     Account(Account),
     Positions(Vec<Position>),
     Deals(Vec<Deal>),
+    Resting(Vec<Resting>),
     /// Answer to a trading request: its id, whether it was done, and why not.
     Traded(u64, bool, String),
 }
@@ -107,6 +108,11 @@ impl Feeds {
         if let Some(tx) = &self.mt5 {
             let _ = tx.send(Msg::History(days));
         }
+    }
+
+    /// Whether this chart is being kept up to date.
+    pub fn wants_chart(&self, key: &Key) -> bool {
+        self.last.charts.contains(key)
     }
 
     pub fn want(&mut self, w: Want) {

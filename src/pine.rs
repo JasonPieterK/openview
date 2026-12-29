@@ -379,6 +379,39 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
     Ok((meta, out))
 }
 
+/// What a strategy would have done on these candles, in words.
+pub fn backtest(source: &str, bars: &[Bar], libs: &Libraries) -> Result<String, String> {
+    if source.len() > 40_000 {
+        return Err("the script is longer than 40.000 characters".into());
+    }
+    let done = replay(source, &bars_for(bars), HashMap::new(), libs)?;
+    let t = done.trades.ok_or("this script is not a strategy; it must call strategy()")?;
+    let closed = t.win_trades + t.loss_trades + t.even_trades;
+    let money = crate::core::money;
+    let mut out = format!(
+        "{} candles: {closed} closed trades, {} won, {} lost, win rate {}%, net {}, gross profit {}, gross loss {}, largest drawdown {}, from a starting {}",
+        bars.len(),
+        t.win_trades,
+        t.loss_trades,
+        (t.win_trades * 100).checked_div(closed).unwrap_or(0),
+        money(t.net_profit),
+        money(t.gross_profit),
+        money(t.gross_loss),
+        money(t.max_drawdown),
+        money(t.initial_capital),
+    );
+    let at = |i: u64| {
+        let t = bars.get(i as usize).map_or(0, |b| b.t);
+        chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+    };
+    out += "\nnewest trades (UTC):";
+    for trade in t.trades.iter().rev().take(20) {
+        let exit = trade.exit_bar.zip(trade.exit_price).map_or("still open".to_string(), |(i, p)| format!("out {} at {p}", at(i)));
+        out += &format!("\n{} {} in {} at {}, {exit}", if trade.size > 0.0 { "long" } else { "short" }, trade.size.abs(), at(trade.entry_bar), trade.entry_price);
+    }
+    Ok(out + "\nPast results say nothing sure about the future. Fees and spread count only if the script sets them.")
+}
+
 /// Check a script before it is saved, and read what it declares.
 pub fn check(source: &str, libs: &Libraries) -> Result<Meta, String> {
     let bars = crate::core::synthetic(300, 3600, 1_700_000_000, 100.0, 1);

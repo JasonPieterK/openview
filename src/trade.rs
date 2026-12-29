@@ -1,8 +1,9 @@
 //! Trading through MetaTrader 5: the order box, positions, history and the safety switches.
 
 use super::*;
+use serde_json::Value;
 use std::collections::HashSet;
-use openview::mt5::{Account, Deal, Order, Position, Spec};
+use openview::mt5::{Account, Deal, Order, Position, Resting, Spec, MAGIC};
 use serde::{Deserialize, Serialize};
 
 /// Kept in `trade.json`, apart from the synced settings, so neither the account
@@ -48,7 +49,10 @@ impl Default for Prefs {
 
 /// What a chart or a row asks for.
 pub(crate) enum Ask {
-    Open { symbol: String, buy: bool, volume: Option<f64> },
+    /// `volume` is given only by the agent. `sl` and `tp` are prices, 0 for none.
+    Open { symbol: String, buy: bool, volume: Option<f64>, sl: f64, tp: f64 },
+    Pending { symbol: String, buy: bool, stop: bool, volume: f64, price: f64, sl: f64, tp: f64 },
+    Cancel(u64),
     Close(u64),
     Modify { ticket: u64, sl: f64, tp: f64 },
 }
@@ -64,6 +68,8 @@ struct Ticket {
     /// Whether `sl` and `tp` are typed as money. Fixed when the box opens, so a
     /// price is never read as an amount.
     in_money: bool,
+    /// The volume was asked for, so risk sizing must not replace it.
+    fixed: bool,
 }
 
 /// What a bulk action does to each position.
@@ -128,7 +134,7 @@ fn half(volume: f64, spec: &Spec) -> Option<f64> {
 }
 
 /// Volume that loses at most `percent` of equity at the stop. Rounds down, never up.
-fn risk_volume(equity: f64, percent: f64, distance: f64, per_unit: f64, spec: &Spec) -> Option<f64> {
+pub(super) fn risk_volume(equity: f64, percent: f64, distance: f64, per_unit: f64, spec: &Spec) -> Option<f64> {
     let loss = distance.abs() * per_unit;
     if !(equity > 0.0 && percent > 0.0 && loss > 0.0 && loss.is_finite()) {
         return None;
@@ -206,6 +212,9 @@ pub(super) struct Trading {
     pub account: Option<Account>,
     pub positions: Vec<Position>,
     pub deals: Vec<Deal>,
+    /// When the deals last arrived.
+    pub deals_at: Option<Instant>,
+    pub resting: Vec<Resting>,
     pub specs: HashMap<String, Spec>,
     pub prefs: Prefs,
     saved: Prefs,
@@ -349,6 +358,11 @@ impl Trading {
         (Some(if ok { format!("Order done in {took} ms") } else { openview::errors::ORDER.report(why) }), next)
     }
 
+    /// How far back the person's history view goes.
+    pub fn days(&self) -> u32 {
+        self.days
+    }
+
     pub fn has_ticket(&self) -> bool {
         self.ticket.is_some()
     }
@@ -439,8 +453,8 @@ impl App {
     /// Send one request and remember it until it is answered.
     fn post(&mut self, order: Order) -> Option<u64> {
         let ticket = match &order {
-            Order::Close { ticket, .. } | Order::Modify { ticket, .. } => *ticket,
-            Order::Market { .. } => 0,
+            Order::Close { ticket, .. } | Order::Modify { ticket, .. } | Order::Cancel { ticket } => *ticket,
+            Order::Market { .. } | Order::Pending { .. } => 0,
         };
         let id = self.feeds.order(order)?;
         self.trade.sent.insert(id, (Instant::now(), ticket));
@@ -482,6 +496,11 @@ impl App {
             self.trade.prefs.splits.clear();
             self.trade.ticket = None;
             self.trade.after.clear();
+            // Orders still waiting would open new trades later.
+            let waiting: Vec<u64> = self.trade.resting.iter().filter(|o| o.magic == MAGIC).map(|o| o.ticket).collect();
+            for ticket in waiting {
+                self.post(Order::Cancel { ticket });
+            }
             self.close_many(&everything);
             self.say(format!("Daily loss limit reached: closing {} position(s). No new trades today.", everything.len()));
             return;
@@ -517,7 +536,7 @@ impl App {
     }
 
     fn send_order(&mut self, order: Order) -> String {
-        if matches!(order, Order::Market { .. }) && self.trade.locked() {
+        if matches!(order, Order::Market { .. } | Order::Pending { .. }) && self.trade.locked() {
             let text = openview::errors::ORDER.report("the daily loss limit is reached; no new trades today");
             self.say(text.clone());
             return text;
@@ -542,16 +561,26 @@ impl App {
             return Err(text);
         }
         let find = |id: u64| self.trade.positions.iter().find(|p| p.ticket == id).cloned().ok_or_else(|| openview::errors::ORDER.text("no such position"));
-        if matches!(ask, Ask::Open { .. }) && self.trade.locked() {
+        if matches!(ask, Ask::Open { .. } | Ask::Pending { .. }) && self.trade.locked() {
             let text = openview::errors::ORDER.report("the daily loss limit is reached; no new trades today");
             self.say(text.clone());
             return Err(text);
         }
+        let fixed = matches!(ask, Ask::Open { volume: Some(_), .. } | Ask::Pending { .. });
         let (order, title, volume, sl, tp) = match ask {
-            Ask::Open { symbol, buy, volume } => {
+            Ask::Open { symbol, buy, volume, sl, tp } => {
                 let v = volume.unwrap_or_else(|| self.trade.volume_for(&symbol));
                 let title = format!("{} {symbol} at market", if buy { "Buy" } else { "Sell" });
-                (Order::Market { symbol, buy, volume: v, sl: 0.0, tp: 0.0 }, title, v, 0.0, 0.0)
+                (Order::Market { symbol, buy, volume: v, sl, tp }, title, v, sl, tp)
+            }
+            Ask::Pending { symbol, buy, stop, volume, price: at, sl, tp } => {
+                let title = format!("{} {} {symbol} at {}", if buy { "Buy" } else { "Sell" }, if stop { "stop" } else { "limit" }, price(at));
+                (Order::Pending { symbol, buy, stop, volume, price: at, sl, tp }, title, volume, sl, tp)
+            }
+            Ask::Cancel(ticket) => {
+                let o = self.trade.resting.iter().find(|o| o.ticket == ticket).ok_or_else(|| openview::errors::ORDER.text("no such order"))?;
+                let title = format!("Cancel {} {} {} at {}", if o.buy { "buy" } else { "sell" }, if o.stop { "stop" } else { "limit" }, o.symbol, price(o.price));
+                (Order::Cancel { ticket }, title, o.volume, 0.0, 0.0)
             }
             Ask::Close(ticket) => {
                 let p = find(ticket)?;
@@ -568,9 +597,14 @@ impl App {
         }
         let (sl, tp, in_money) = match &order {
             Order::Modify { ticket, .. } => self.stop_texts(*ticket, sl, tp),
+            // Stops that came with the order are shown as the prices they are.
+            _ if sl > 0.0 || tp > 0.0 || matches!(order, Order::Pending { .. }) => {
+                let text = |v: f64| if v > 0.0 { price(v) } else { String::new() };
+                (text(sl), text(tp), false)
+            }
             _ => (String::new(), String::new(), self.trade.prefs.in_money),
         };
-        self.trade.ticket = Some(Ticket { order, title, sl, tp, volume, in_money });
+        self.trade.ticket = Some(Ticket { order, title, sl, tp, volume, in_money, fixed });
         Ok("waiting for your confirmation on screen".into())
     }
 
@@ -953,7 +987,8 @@ impl App {
         };
         let account = self.trade.account.clone().unwrap_or_default();
         let symbol = match &ticket.order {
-            Order::Market { symbol, .. } => symbol.clone(),
+            Order::Market { symbol, .. } | Order::Pending { symbol, .. } => symbol.clone(),
+            Order::Cancel { ticket: id } => self.trade.resting.iter().find(|o| o.ticket == *id).map(|o| o.symbol.clone()).unwrap_or_default(),
             Order::Close { ticket: id, .. } | Order::Modify { ticket: id, .. } => self.trade.positions.iter().find(|p| p.ticket == *id).map(|p| p.symbol.clone()).unwrap_or_default(),
         };
         let spec = self.trade.specs.get(&symbol).cloned().unwrap_or_default();
@@ -962,11 +997,12 @@ impl App {
         let per_unit = self.trade.values.get(&symbol).copied().unwrap_or(0.0);
         let position = match &ticket.order {
             Order::Close { ticket: id, .. } | Order::Modify { ticket: id, .. } => self.trade.positions.iter().find(|p| p.ticket == *id).cloned(),
-            Order::Market { .. } => None,
+            Order::Market { .. } | Order::Pending { .. } | Order::Cancel { .. } => None,
         };
         // What the stops are measured from: the open price, or the price an order would get now.
         let (entry, buy) = match (&ticket.order, &position) {
             (Order::Market { buy, .. }, _) => (quote.map_or(0.0, |(bid, ask)| if *buy { ask } else { bid }), *buy),
+            (Order::Pending { buy, price, .. }, _) => (*price, *buy),
             (_, Some(p)) => (p.open, p.buy),
             _ => (0.0, true),
         };
@@ -988,14 +1024,26 @@ impl App {
             if let Some((bid, ask)) = quote {
                 ui.label(RichText::new(format!("Bid {}   Ask {}", price(bid), price(ask))).font(mono(12.0)));
             }
-            if !matches!(ticket.order, Order::Modify { .. }) {
+            // The title can be cut short, so a waiting order is spelled out.
+            match ticket.order {
+                Order::Pending { buy, stop, price: at, .. } => {
+                    ui.label(RichText::new(format!("{} {} order: waits until the price reaches {}", if buy { "Buy" } else { "Sell" }, if stop { "stop" } else { "limit" }, price(at))).size(12.0));
+                }
+                Order::Cancel { ticket: id } => {
+                    if let Some(o) = self.trade.resting.iter().find(|o| o.ticket == id) {
+                        ui.label(RichText::new(format!("Removes the {} {} order of {} lots at {}", if o.buy { "buy" } else { "sell" }, if o.stop { "stop" } else { "limit" }, lots(o.volume), price(o.price))).size(12.0));
+                    }
+                }
+                _ => {}
+            }
+            if !matches!(ticket.order, Order::Modify { .. } | Order::Cancel { .. }) {
                 ui.horizontal(|ui| {
                     ui.add_sized([100.0, 22.0], egui::Label::new("Volume (lots)"));
                     let step = if spec.step > 0.0 { spec.step } else { 0.01 };
                     ui.add(egui::DragValue::new(&mut ticket.volume).speed(step).range(step..=10_000.0).max_decimals(3));
                 });
             }
-            let editing = !matches!(ticket.order, Order::Close { .. });
+            let editing = !matches!(ticket.order, Order::Close { .. } | Order::Cancel { .. });
             let mut ok = true;
             if editing {
                 let was = in_money;
@@ -1049,7 +1097,7 @@ impl App {
                     ui.label(RichText::new("An estimate. Spread, commission and slippage can change it.").size(12.0).color(pal.mute));
                 }
             }
-            if let Order::Market { .. } = ticket.order {
+            if let (Order::Market { .. }, false) = (&ticket.order, ticket.fixed) {
                 // With a typed loss the volume is yours; risk sizing needs a stop price.
                 if !in_money {
                     ui.horizontal(|ui| {
@@ -1106,6 +1154,11 @@ impl App {
                     Order::Close { ticket: id, volume: if ticket.volume < held { ticket.volume } else { 0.0 } }
                 }
                 Order::Modify { ticket: id, .. } => Order::Modify { ticket: id, sl, tp },
+                Order::Pending { symbol, buy, stop, price, .. } => {
+                    let volume = if spec.name.is_empty() { ticket.volume } else { spec.clamp(ticket.volume) };
+                    Order::Pending { symbol, buy, stop, volume, price, sl, tp }
+                }
+                order @ Order::Cancel { .. } => order,
             };
             self.send_order(order);
         }
@@ -1412,7 +1465,7 @@ impl App {
             if let Ask::Modify { ticket, sl, tp } = a {
                 let symbol = self.trade.positions.iter().find(|p| p.ticket == ticket).map(|p| p.symbol.clone()).unwrap_or_default();
                 let (sl_text, tp_text, in_money) = self.stop_texts(ticket, sl, tp);
-                self.trade.ticket = Some(Ticket { order: Order::Modify { ticket, sl, tp }, title: format!("Change stops on {symbol}"), sl: sl_text, tp: tp_text, volume: 0.0, in_money });
+                self.trade.ticket = Some(Ticket { order: Order::Modify { ticket, sl, tp }, title: format!("Change stops on {symbol}"), sl: sl_text, tp: tp_text, volume: 0.0, in_money, fixed: false });
             } else {
                 let _ = self.request(a);
             }
@@ -1443,13 +1496,175 @@ impl App {
         );
         out += "\nopen positions:";
         for p in &self.trade.positions {
-            out += &format!("\n#{} {} {} {} at {} sl {} tp {} profit {:.2}", p.ticket, if p.buy { "buy" } else { "sell" }, p.volume, p.symbol, price(p.open), price(p.sl), price(p.tp), p.profit);
+            out += &format!("\n#{} {} {} {} at {} sl {} tp {} profit {:.2}", p.ticket, if p.buy { "buy" } else { "sell" }, p.volume, p.symbol, price(p.open), said(p.sl), said(p.tp), p.profit);
         }
         out += "\nrecent deals:";
         for d in self.trade.deals.iter().rev().take(20) {
             out += &format!("\n{} {} {} {} at {} profit {:.2}", if d.buy { "buy" } else { "sell" }, if d.entry { "in" } else { "out" }, d.volume, d.symbol, price(d.price), d.profit);
         }
         out
+    }
+}
+
+/// A stop or target for the agent to read: 0 is none.
+fn said(v: f64) -> String {
+    if v > 0.0 { price(v) } else { "none".into() }
+}
+
+/// A stop loss and take profit on the right sides of the price an order would get.
+fn check_stops(buy: bool, entry: f64, sl: f64, tp: f64) -> Result<(), String> {
+    if entry <= 0.0 {
+        return Ok(());
+    }
+    if sl > 0.0 && if buy { sl >= entry } else { sl <= entry } {
+        return Err(format!("the stop loss of a {} must be {} {}", if buy { "buy" } else { "sell" }, if buy { "below" } else { "above" }, price(entry)));
+    }
+    if tp > 0.0 && if buy { tp <= entry } else { tp >= entry } {
+        return Err(format!("the take profit of a {} must be {} {}", if buy { "buy" } else { "sell" }, if buy { "above" } else { "below" }, price(entry)));
+    }
+    Ok(())
+}
+
+/// What the local agent may do with orders. Everything here needs the person's
+/// "let it trade" tick, and goes through the same confirmation as their own orders.
+impl App {
+    fn agent_may_order(&self) -> Result<(), String> {
+        if !self.trade.prefs.agent_trade {
+            return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
+        }
+        if self.trade.ticket.is_some() || self.trade.bulk.is_some() {
+            return Err("an order box is already open in OpenView; the person has to confirm or cancel it first".into());
+        }
+        Ok(())
+    }
+
+    /// The symbol and volume of a new order, within the person's limit.
+    fn agent_new_order(&self, a: &Value) -> Result<(String, f64), String> {
+        let symbol = a["symbol"].as_str().map(str::to_string).unwrap_or_else(|| self.state.layout.panes[self.active].symbol.name.clone());
+        if !self.trade.specs.contains_key(&symbol) {
+            return Err(format!("{symbol} is not a MetaTrader symbol"));
+        }
+        // The agent's volume is for this order only; the person's own default stays.
+        let max = self.trade.prefs.agent_max_lots;
+        let volume = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or_else(|| self.trade.volume_for(&symbol).min(max));
+        if volume > max + 1e-9 {
+            return Err(format!("{volume} lots is above the agent's limit of {max}; the person sets it under Agent in OpenView"));
+        }
+        Ok((symbol, volume))
+    }
+
+    pub(super) fn agent_trade(&mut self, a: &Value) -> Result<String, String> {
+        self.agent_may_order()?;
+        let ticket = || a["ticket"].as_u64().ok_or("give ticket");
+        let level = |k: &str, old: f64| a[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(old);
+        let ask = match a["action"].as_str().unwrap_or("") {
+            side @ ("buy" | "sell") => {
+                let (symbol, volume) = self.agent_new_order(a)?;
+                let buy = side == "buy";
+                let (sl, tp) = (level("sl", 0.0), level("tp", 0.0));
+                let entry = self.books.get(&Symbol::new(Source::Mt5, &symbol)).map_or(0.0, |&(bid, ask)| if buy { ask } else { bid });
+                check_stops(buy, entry, sl, tp)?;
+                Ask::Open { symbol, buy, volume: Some(volume), sl, tp }
+            }
+            "close" => Ask::Close(ticket()?),
+            "modify" => {
+                let id = ticket()?;
+                let p = self.trade.positions.iter().find(|p| p.ticket == id).ok_or("no such position")?;
+                Ask::Modify { ticket: id, sl: level("sl", p.sl), tp: level("tp", p.tp) }
+            }
+            _ => return Err("action is buy, sell, close or modify".into()),
+        };
+        self.request(ask)
+    }
+
+    /// Limit and stop orders: place, list, cancel.
+    pub(super) fn agent_pending(&mut self, a: &Value) -> Result<String, String> {
+        match a["action"].as_str().unwrap_or("list") {
+            "list" => {
+                let lines: Vec<String> = self
+                    .trade
+                    .resting
+                    .iter()
+                    .map(|o| format!("#{} {} {} {} {} at {} sl {} tp {}", o.ticket, if o.buy { "buy" } else { "sell" }, if o.stop { "stop" } else { "limit" }, o.volume, o.symbol, price(o.price), said(o.sl), said(o.tp)))
+                    .collect();
+                Ok(if lines.is_empty() { "no waiting orders".into() } else { lines.join("\n") })
+            }
+            "cancel" => {
+                self.agent_may_order()?;
+                self.request(Ask::Cancel(a["ticket"].as_u64().ok_or("give ticket")?))
+            }
+            "place" => {
+                self.agent_may_order()?;
+                let (symbol, volume) = self.agent_new_order(a)?;
+                let buy = match a["side"].as_str() {
+                    Some("buy") => true,
+                    Some("sell") => false,
+                    _ => return Err("give side: buy or sell".into()),
+                };
+                let at = a["price"].as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or("give price")?;
+                let &(bid, ask) = self.books.get(&Symbol::new(Source::Mt5, &symbol)).ok_or("no price for this symbol yet; put it on a chart first")?;
+                let now = if buy { ask } else { bid };
+                if at == now {
+                    return Err("that is the price now; use trade to buy or sell at market".into());
+                }
+                // Above the market a buy waits for a breakout (stop); below it, for a pullback (limit).
+                let stop = if buy { at > now } else { at < now };
+                let level = |k: &str| a[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+                let (sl, tp) = (level("sl"), level("tp"));
+                check_stops(buy, at, sl, tp)?;
+                self.request(Ask::Pending { symbol, buy, stop, volume, price: at, sl, tp })
+            }
+            _ => Err("action is place, list or cancel".into()),
+        }
+    }
+
+    /// Close, halve, reverse or move to breakeven many positions at once.
+    pub(super) fn agent_positions(&mut self, a: &Value) -> Result<String, String> {
+        let kind = match a["action"].as_str().unwrap_or("list") {
+            "list" => return Ok(self.account_text()),
+            "close_all" => Bulk::CloseAll,
+            "close_profit" => Bulk::CloseProfit,
+            "close_loss" => Bulk::CloseLoss,
+            "half" => Bulk::Half,
+            "reverse" => Bulk::Reverse,
+            "breakeven" => Bulk::Breakeven,
+            _ => return Err("action is list, close_all, close_profit, close_loss, half, reverse or breakeven".into()),
+        };
+        self.agent_may_order()?;
+        if let Some(why) = self.trade.blocked() {
+            return Err(openview::errors::ORDER.report(why));
+        }
+        let side = match a["side"].as_str() {
+            Some("buy") => Some(true),
+            Some("sell") => Some(false),
+            Some(_) => return Err("side is buy or sell".into()),
+            None => None,
+        };
+        let (symbol, one) = (a["symbol"].as_str(), a["ticket"].as_u64());
+        let chosen: Vec<Position> = self
+            .trade
+            .positions
+            .iter()
+            .filter(|p| kind.takes(p) && symbol.is_none_or(|s| s.eq_ignore_ascii_case(&p.symbol)) && side.is_none_or(|s| s == p.buy) && one.is_none_or(|t| t == p.ticket))
+            .cloned()
+            .collect();
+        if chosen.is_empty() {
+            return Err("no position fits".into());
+        }
+        if kind == Bulk::Reverse {
+            // A reverse opens new orders.
+            if self.trade.locked() {
+                return Err("the daily loss limit is reached; no new trades today".into());
+            }
+            let max = self.trade.prefs.agent_max_lots;
+            if let Some(p) = chosen.iter().find(|p| p.volume > max + 1e-9) {
+                return Err(format!("{} lots is above the agent's limit of {max}", p.volume));
+            }
+        }
+        let n = chosen.len();
+        let at_once = self.trade.one_click();
+        self.bulk_or_run(BulkBox { kind, tickets: chosen.iter().map(|p| p.ticket).collect(), symbol: None, side: None, sl: String::new(), tp: String::new() });
+        Ok(if at_once { format!("sent for {n} position(s)") } else { format!("waiting for your confirmation on screen: {n} position(s)") })
     }
 }
 
@@ -1462,6 +1677,15 @@ mod tests {
     }
     fn spec() -> Spec {
         Spec { min: 0.01, max: 50.0, step: 0.01, ..Spec::default() }
+    }
+
+    #[test]
+    fn an_agent_cannot_put_stops_on_the_wrong_side() {
+        assert!(check_stops(true, 2000.0, 1990.0, 2010.0).is_ok());
+        assert!(check_stops(false, 2000.0, 2010.0, 1990.0).is_ok());
+        assert!(check_stops(true, 2000.0, 0.0, 0.0).is_ok());
+        assert!(check_stops(true, 2000.0, 2010.0, 0.0).is_err());
+        assert!(check_stops(false, 2000.0, 0.0, 2010.0).is_err());
     }
 
     #[test]
