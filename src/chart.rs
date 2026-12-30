@@ -8,8 +8,8 @@ use egui_phosphor::regular as icon;
 use openview::core::{Bar, Source, TIMEFRAMES};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
-use openview::indicators::{by_id, Art, Output, Style, Zone};
-use openview::overlays::{self, Range};
+use openview::indicators::{by_id, Art, Output, Style};
+use openview::overlays;
 use openview::smc::Smc;
 use openview::state::{ChartType, Pane};
 
@@ -22,6 +22,9 @@ const AXIS_W_NARROW: f32 = 56.0;
 /// From one indicator name to the next on a touch screen.
 const LEGEND_FINGER: f32 = 30.0;
 const TIME_H: f32 = 22.0;
+
+/// The levels a person may type, in the order they are saved.
+const KEYS: [&str; 6] = ["R3", "R2", "R1", "P", "S1", "S2"];
 
 /// Empty bars right of the newest one at first: room for the level and Fib tags, as on
 /// a TradingView chart with its labels on the right.
@@ -65,18 +68,10 @@ pub struct View {
     pub dirty: bool,
     /// First and one-past-last candle on screen.
     pub visible: (usize, usize),
-    /// Swing zones, swing Fibonacci and automatic key levels.
-    pub range: Option<Range>,
-    pub fib: Option<(usize, usize, f64, f64)>,
-    pub ext: Option<([usize; 3], f64, f64, f64)>,
+    /// Yesterday's pivot levels.
     pub levels: [Option<f64>; 7],
     /// The day those came from.
     pub day: Option<Bar>,
-    /// Breaks of structure, order blocks and gaps, and named swing points.
-    pub breaks: Vec<Zone>,
-    pub blocks: Vec<Zone>,
-    pub gaps: Vec<Zone>,
-    pub swings: Vec<(usize, f64, bool, &'static str)>,
     /// Per study: crossover marks or divergence lines, and the RSI signal line.
     pub notes: Vec<Note>,
     /// When this symbol and timeframe appeared, for the fade-in.
@@ -89,7 +84,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, auto: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), range: None, fib: None, levels: [None; 7], day: None, ext: None, breaks: Vec::new(), blocks: Vec::new(), gaps: Vec::new(), swings: Vec::new(), notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, auto: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), levels: [None; 7], day: None, notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
     }
 }
 
@@ -111,42 +106,18 @@ impl View {
         self.bar_w_to = (self.bar_w_to * factor).clamp(1.0, 60.0);
     }
     /// `locks`: candles of other timeframes (by `TIMEFRAMES` index) for studies locked to one.
-    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], smc: &Smc, customs: &[Custom], locks: &[(usize, &[Bar])]) {
+    pub fn recompute(&mut self, pane: &Pane, bars: &[Bar], customs: &[Custom], locks: &[(usize, &[Bar])]) {
         let shown = &bars[..self.replay.unwrap_or(bars.len()).min(bars.len())];
         self.studies = pane
             .studies
             .iter()
             .map(|s| {
-                // Support / Resistance locked to a timeframe uses that timeframe's own candles,
-                // so its numbers stay the same on every chart.
-                let lock = (!s.hidden_on(pane.tf)).then(|| openview::indicators::pivot_lock_of(&s.id, &s.params)).flatten();
-                match lock.and_then(|tf| locks.iter().find(|l| l.0 == tf)) {
-                    Some((_, candles)) if !candles.is_empty() && !shown.is_empty() && s.id == "smc" => openview::indicators::smc_output(shown, Some(candles), &s.params),
-                    Some((_, candles)) if !candles.is_empty() && !shown.is_empty() => openview::indicators::sr_locked(shown, candles, &s.params),
-                    _ => openview::study::run(customs, s, shown, pane.tf),
-                }
+                // Some studies use other timeframes' own candles, so that their numbers stay the
+                // same on every chart.
+                let own: Vec<(i64, &[Bar])> = openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| locks.iter().find(|l| l.0 == tf)).map(|l| (TIMEFRAMES[l.0].2, l.1)).collect();
+                openview::study::run(customs, s, shown, pane.tf, &own)
             })
             .collect();
-        self.range = overlays::swing_range(shown, smc.range_len);
-        self.fib = overlays::swing_fib(shown, smc.fib_deviation, smc.fib_depth);
-        self.ext = overlays::swing_ext(shown, smc.fib_deviation, smc.fib_depth);
-        let zones = |id: &str, params: &[usize]| {
-            let p: Vec<f64> = params.iter().map(|&v| v as f64).collect();
-            by_id(id).map(|i| i.run(shown, &p).zones).unwrap_or_default()
-        };
-        // Switched-off items keep their last shapes so they can fade out.
-        if smc.bos.on || smc.choch.on {
-            self.breaks = zones("bos", &[smc.bos_len, smc.swing_structure_len]);
-        }
-        if smc.order_blocks.on {
-            self.blocks = zones("orderblocks", &[smc.ob_len, smc.ob_show]);
-        }
-        if smc.fvg.on {
-            self.gaps = zones("fvg", &[smc.fvg_show]);
-        }
-        if smc.swings.on {
-            self.swings = overlays::swing_labels(shown, smc.swing_len);
-        }
         self.notes = pane.studies.iter().zip(&self.studies).map(|(s, o)| Note::of(&s.id, o, shown)).collect();
         self.dirty = false;
     }
@@ -169,7 +140,7 @@ impl Note {
     fn of(id: &str, o: &Output, bars: &[Bar]) -> Note {
         let mut n = Note::default();
         match (id, o.plots.as_slice()) {
-            ("ema_cross" | "sma_cross", [fast, slow, ..]) => n.crosses = overlays::crosses(&fast.values, &slow.values),
+            ("ema_cross", [fast, slow, ..]) => n.crosses = overlays::crosses(&fast.values, &slow.values),
             ("rsi", [rsi, ..]) => {
                 n.divergences = overlays::divergences(bars, &rsi.values);
             }
@@ -193,9 +164,6 @@ pub enum Action {
     OpenSettings,
     Trade(crate::app::trade::Ask),
     ToggleStudy(usize),
-    HideFib(bool),
-    OpenFib,
-    FibFill,
 }
 
 /// What a MetaTrader chart can trade.
@@ -432,8 +400,11 @@ fn pivot_look(label: &str, light: bool) -> (String, Color32, Color32, Color32) {
     }
 }
 
-fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f32, y: &dyn Fn(f64) -> f32, half: f32) {
+fn paint_art(p: &egui::Painter, art: &[Art], text: Color32, behind: bool, x: &dyn Fn(f64) -> f32, y: &dyn Fn(f64) -> f32, half: f32) {
     let area = p.clip_rect();
+    let rgba = |c: openview::indicators::Rgba| if c == openview::indicators::INK { text } else { rgba(c) };
+    // Labels beside a line that would lie over the one before are left out.
+    let mut written: Vec<Rect> = Vec::new();
     let at = |q: (f64, f64)| pos2(x(q.0), y(q.1));
     for a in art.iter().filter(|a| behind == matches!(a, Art::Back(_) | Art::Fill { .. } | Art::Box { .. })) {
         match a {
@@ -458,8 +429,12 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
                     p.add(Shape::convex_polygon(quad, rgba(c), Stroke::NONE));
                 }
             }
-            Art::Box { a, b, fill, border, text, ink, halign } => {
-                let r = Rect::from_two_pos(at(*a), at(*b));
+            Art::Box { a, b, fill, border, text, ink, halign, size } => {
+                // Boxes that run on for thousands of candles stop just past the edges.
+                let r = Rect::from_two_pos(at(*a), at(*b)).intersect(area.expand2(vec2(4.0, f32::INFINITY)));
+                if r.width() <= 0.0 {
+                    continue;
+                }
                 if let Some(c) = fill {
                     p.rect_filled(r, 0.0, rgba(*c));
                 }
@@ -467,16 +442,16 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
                     p.rect_stroke(r, 0.0, Stroke::new(1.0, rgba(*c)), StrokeKind::Inside);
                 }
                 // Text only where the box is tall enough to hold it.
-                if !text.is_empty() && r.height() >= 12.0 {
+                if !text.is_empty() && r.height() >= size.min(12.0) {
                     let (spot, align) = match halign {
                         -1 => (r.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER),
                         1 => (r.right_center() - vec2(4.0, 0.0), Align2::RIGHT_CENTER),
                         _ => (r.center(), Align2::CENTER_CENTER),
                     };
-                    p.text(spot, align, text, ui_font(13.0), rgba(*ink));
+                    p.text(spot, align, text, ui_font(*size), rgba(*ink));
                 }
             }
-            Art::Line { a, b, color, width, left, right } => {
+            Art::Line { a, b, color, width, left, right, dash } => {
                 let (mut from, mut to) = (at(*a), at(*b));
                 if from.x > to.x {
                     std::mem::swap(&mut from, &mut to);
@@ -488,15 +463,26 @@ fn paint_art(p: &egui::Painter, art: &[Art], behind: bool, x: &dyn Fn(f64) -> f3
                 if *right {
                     to = pos2(area.right(), to.y + (area.right() - to.x) * slope);
                 }
-                p.line_segment([from, to], Stroke::new(width.clamp(0.5, 6.0), rgba(*color)));
+                extras::stroked(p, vec![from, to], Stroke::new(width.clamp(0.5, 6.0), rgba(*color)), *dash);
             }
-            Art::Text { at: q, text, ink, back, side } => {
+            Art::Text { at: q, text, ink, back, side, size } => {
                 let point = at(*q);
                 if !area.expand(40.0).contains(point) {
                     continue;
                 }
-                let g = p.layout_no_wrap(text.clone(), mono(11.0), rgba(*ink));
-                let box_ = Rect::from_center_size(point - vec2(0.0, f32::from(*side) * (g.size().y / 2.0 + 7.0)), g.size() + vec2(8.0, 4.0));
+                let g = p.layout_no_wrap(text.clone(), ui_font(*size), rgba(*ink));
+                let full = g.size() + vec2(8.0, 4.0);
+                let box_ = match side {
+                    2 | -2 => Rect::from_center_size(point + vec2(f32::from(side.signum()) * full.x / 2.0, 0.0), full),
+                    3 | -3 => Rect::from_center_size(point + vec2(f32::from(side.signum()) * full.x / 2.0, 1.0 - full.y / 2.0), full),
+                    _ => Rect::from_center_size(point - vec2(0.0, f32::from(*side) * (g.size().y / 2.0 + 3.0)), full),
+                };
+                if side.abs() > 1 {
+                    if written.iter().any(|w| w.intersects(box_.shrink(3.0))) {
+                        continue;
+                    }
+                    written.push(box_);
+                }
                 if let Some(c) = back {
                     p.rect_filled(box_, 3.0, rgba(*c));
                 }
@@ -525,7 +511,7 @@ fn tinted(p: &egui::Painter, values: &[f64], colors: &[Option<[u8; 4]>], from: u
                 extras::stroked(p, vec![pos2(x(i - 1), s.y(values[i - 1])), pos2(x(i), s.y(values[i]))], Stroke::new(width, c), dash);
             }
             Style::Line => {}
-            Style::Marks => {
+            Style::Marks | Style::Crosses => {
                 p.circle_filled(pos2(x(i), s.y(values[i])), half.clamp(1.5, 3.5), c);
             }
         }
@@ -666,6 +652,16 @@ fn series(painter: &egui::Painter, values: &[f64], from: usize, to: usize, x: im
                 }
             }
         }
+        Style::Crosses => {
+            for i in from..to.min(values.len()) {
+                if values[i].is_finite() {
+                    let c = pos2(x(i), s.y(values[i]));
+                    for d in [vec2(width + 1.0, 0.0), vec2(0.0, width + 1.0)] {
+                        painter.line_segment([c - d, c + d], Stroke::new((width * 0.75).max(1.0), color));
+                    }
+                }
+            }
+        }
         Style::Marks => {
             let d = half.clamp(1.0, 2.0);
             for i in from..to.min(values.len()) {
@@ -746,7 +742,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         return actions;
     }
     if view.dirty {
-        view.recompute(pane, cx.bars, cx.smc, cx.custom, &cx.locks);
+        view.recompute(pane, cx.bars, cx.custom, &cx.locks);
     }
     let ha;
     let bars: &[Bar] = if pane.kind == ChartType::HeikinAshi {
@@ -758,7 +754,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Wide enough for the longest tag. Counted in characters, so it does not move with each tick.
     let narrow = rect.width() < NARROW;
-    let prefix = if narrow { 0 } else if cx.smc.extremes.on { "High ".len() } else { "Ask ".len() };
+    let prefix = if narrow { 0 } else { "Ask ".len() };
     let alert = if narrow { 0 } else { "Alert ".len() };
     let chars = cx.alerts.iter().map(|&a| alert + price(a).len()).chain(bars.last().map(|b| prefix + price(b.c).len())).max().unwrap_or(0);
     let axis_w = (painter.layout_no_wrap("0".repeat(chars), mono(11.0), pal.mute).size().x + 12.0).max(if narrow { AXIS_W_NARROW } else { AXIS_W });
@@ -1045,59 +1041,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let under = if mark.label { source } else { String::new() };
         extras::watermark(&area, &format!("{}, {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), &under, extras::rgb(mark.color), mark_in);
     }
-    let zone_items = [show_of("premium", smc.premium), show_of("equilibrium", smc.equilibrium), show_of("discount", smc.discount), show_of("extremes", smc.extremes)];
-    if let Some(r) = view.range.filter(|_| zone_items.iter().any(|z| z.1 > 0.0)) {
-        extras::zones(&area, r, x(r.start as f32), |v| scale.y(v), zone_items);
-    }
-    let (ext, ext_in) = show_of("fib-ext", smc.fib_ext);
-    if let Some(([i, j, k], a, b, c)) = view.ext.filter(|_| ext_in > 0.0) {
-        let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b)), pos2(x(k as f32), scale.y(c))];
-        // Extension levels start at the third point.
-        let from = [pos2(swing[2].x, swing[2].y)];
-        let step = if smc.fib_ext_style.reverse { a - b } else { b - a };
-        let end = swing[2].x + (swing[1].x - swing[0].x).abs().max(120.0);
-        extras::fib(&area, &from, end, |r| c + step * r, &openview::smc::shown(&smc.fib_levels, true), |v| scale.y(v), &smc.fib_ext_style, ext.label, ext_in, Some(x(n as f32 - 1.0 + 13.0)));
-        let mut p = clip.clone();
-        p.multiply_opacity(ext_in);
-        if smc.fib_ext_style.trend {
-            p.extend(Shape::dashed_line(&swing, Stroke::new(1.0, pal.mute), 5.0, 4.0));
-        }
-    }
-    // Structure: order blocks, gaps, breaks and swing names.
-    let end_x = |z: &Zone| if z.end + 1 >= n { plot_right } else { x(z.end as f32) };
-    let breaks = [(show_of("bos", smc.bos), "BOS"), (show_of("choch", smc.choch), "CHoCH")];
-    let boxes = [(show_of("ob", smc.order_blocks), &view.blocks), (show_of("fvg", smc.fvg), &view.gaps)];
-    for ((item, fade), zones) in boxes.into_iter().filter(|b| b.0 .1 > 0.0) {
-        let mut p = clip.clone();
-        p.multiply_opacity(fade);
-        for z in zones.iter().filter(|z| z.end < n) {
-            let r = Rect::from_x_y_ranges(x(z.start as f32)..=end_x(z), scale.y(z.top)..=scale.y(z.bottom));
-            extras::zone(&p, r, extras::rgb(item.color), if item.label { z.label } else { "" }, (item.width, item.dash));
-        }
-    }
-    for ((item, fade), name) in breaks.into_iter().filter(|b| b.0 .1 > 0.0) {
-        let mut p = clip.clone();
-        p.multiply_opacity(fade);
-        for z in view.breaks.iter().filter(|z| z.label == name && z.end < n) {
-            let y = scale.y(z.top);
-            let r = Rect::from_x_y_ranges(x(z.start as f32)..=x(z.end as f32), y..=y);
-            // Internal breaks are dashed, as on TradingView.
-            extras::zone(&p, r, extras::rgb(item.color), if item.label { name } else { "" }, (item.width, if z.minor { 1 } else { item.dash }));
-        }
-    }
-    let (sw, sw_in) = show_of("swings", smc.swings);
-    if sw_in > 0.0 {
-        let mut p = clip.clone();
-        p.multiply_opacity(sw_in);
-        for &(i, v, high, name) in view.swings.iter().filter(|s| s.0 >= from && s.0 < to) {
-            let at = pos2(x(i as f32), scale.y(v) + if high { -9.0 } else { 9.0 });
-            if sw.label {
-                p.text(at, Align2::CENTER_CENTER, name, bold(11.0), extras::rgb(sw.color));
-            } else {
-                p.circle_filled(at, 2.5, extras::rgb(sw.color));
-            }
-        }
-    }
     // Zones under the candles. Pivot levels of the running period also give a price tag
     // on the axis, added with the others further down.
     let mut level_tags: Vec<Tag> = Vec::new();
@@ -1113,7 +1056,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         // below it on the same set of lines is left out.
         let mut written = (usize::MAX, f32::NAN);
         for z in &o.zones {
-            let look = s.style(o.plots.len() + usize::from(!z.bullish));
+            let pivots = z.level && !z.fill;
+            // Pivot points have three looks: support, resistance and the pivot itself.
+            let look = s.style(o.plots.len() + if pivots && z.label == "P" { 2 } else { usize::from(!z.bullish) });
             if look.hidden {
                 continue;
             }
@@ -1122,21 +1067,24 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             // Zones that are still open run to the price axis.
             let open = z.end + 1 >= n;
             let (a, b) = (x(z.start as f32), if open { plot_right } else { x(z.end as f32) });
-            if z.level && !z.fill {
+            if pivots {
                 // Pivot points, drawn like the person's TradingView levels: the running
                 // period's lines reach the price axis with "◆ RESISTANCE #1 ◆" on the right.
-                let y = scale.y(z.top);
+                // A level the person typed takes the place of the running period's.
+                let typed = KEYS.iter().position(|k| *k == z.label).filter(|_| open).map(|k| cx.levels[k]).filter(|v| *v > 0.0);
+                let level = typed.unwrap_or(z.top);
+                let y = scale.y(level);
                 let (name, line, ink, diamond) = pivot_look(z.label, light);
                 let line = look.color.map_or(line, extras::rgb);
                 let ink = look.color.map_or(ink, extras::rgb);
                 if open {
                     let w = look.width.unwrap_or(if z.label == "P" { 4.0 } else { 2.4 });
                     extras::stroked(&clip, vec![pos2(a, y), pos2(plot_right, y)], Stroke::new(w, line), look.dash);
-                    if y > main.top() && y < main.bottom() {
+                    if y > main.top() && y < main.bottom() && s.params.get(4).is_none_or(|v| *v < 1.5) {
                         names.push(extras::Named { x: a, y, name, ink, diamond });
                     }
                     if y > main.top() && y < main.bottom() {
-                        level_tags.push(Tag { y, text: price(z.top), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
+                        level_tags.push(Tag { y, text: price(level), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
                     }
                 } else {
                     extras::stroked(&clip, vec![pos2(a, y), pos2(b, y)], Stroke::new(look.width.unwrap_or(1.4), line.gamma_multiply(0.7)), look.dash);
@@ -1151,37 +1099,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     written = (z.start, y);
                 }
                 before = Some(y);
-            } else if z.top == z.bottom && matches!(z.label, "BOS" | "CHoCH") {
-                // LuxAlgo's breaks: the label in the middle, above a rising break and below a
-                // falling one; internal ones dashed and smaller.
-                let ink = look.color.map(extras::rgb).unwrap_or(match (z.bullish, light) {
-                    (true, true) => Color32::from_rgb(28, 61, 143),
-                    (false, true) => Color32::from_rgb(142, 35, 70),
-                    (true, false) => Color32::from_rgb(8, 153, 129),
-                    (false, false) => Color32::from_rgb(242, 54, 69),
-                });
-                extras::structure_break(&clip, a..=x(z.end as f32), scale.y(z.top), ink, z.label, z.minor, z.bullish, look.width.unwrap_or(0.0));
             } else {
-                // LuxAlgo draws its order blocks and gaps as plain boxes, with no name; swing
-                // (major) order blocks fill stronger than internal ones.
-                let label = if matches!(z.label, "OB" | "FVG") { "" } else { z.label };
                 let r = Rect::from_x_y_ranges(a..=b, scale.y(z.top)..=scale.y(z.bottom));
-                if z.label == "OB" && !z.minor {
-                    clip.rect_filled(r, 0.0, color.gamma_multiply(0.45));
-                } else {
-                    extras::zone(&clip, r, color, label, (look.width.unwrap_or(0.0), look.dash));
-                }
+                extras::zone(&clip, r, color, z.label, (look.width.unwrap_or(0.0), look.dash));
             }
         }
-    }
-
-    // Auto Fib over the zones and level lines, so its labels stay readable.
-    let (fib, fib_in) = show_of("fib", smc.fib);
-    if let Some((i, j, a, b)) = view.fib.filter(|_| fib_in > 0.0) {
-        let swing = [pos2(x(i as f32), scale.y(a)), pos2(x(j as f32), scale.y(b))];
-        let style = &smc.fib_style;
-        let (from, to) = if style.reverse { (b, a) } else { (a, b) };
-        extras::fib(&area, &swing, swing[1].x, |r| to + (from - to) * r, &openview::smc::shown(&smc.fib_levels, false), |v| scale.y(v), style, fib.label, fib_in, Some(x(n as f32 - 1.0 + 13.0)));
     }
 
     // The newest candle shows the real price at once: a glide would show prices that never traded.
@@ -1191,7 +1113,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(bars[i].c)));
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
-            paint_art(&clip, &o.art, true, &|i| x(i as f32), &|v| scale.y(v), half);
+            paint_art(&clip, &o.art, pal.ink, true, &|i| x(i as f32), &|v| scale.y(v), half);
         }
     }
     match pane.kind {
@@ -1281,7 +1203,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 ci += 1;
                 continue;
             }
-            // The crossover pair reads as on TradingView: thick red (fast) and yellow (slow).
+            // Both lines run on over the gaps a higher timeframe leaves.
             if cross && j < 2 {
                 let run: Vec<Pos2> = (from..to.min(p.values.len())).filter(|&i| p.values[i].is_finite()).map(|i| pos2(x(i as f32), scale.y(p.values[i]))).collect();
                 extras::stroked(&clip, run, Stroke::new(look.width.unwrap_or(2.4), look.color.map_or(pal.cross[j], extras::rgb)), look.dash);
@@ -1296,7 +1218,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
-            paint_art(&clip, &o.art, false, &|i| x(i as f32), &|v| scale.y(v), half);
+            paint_art(&clip, &o.art, pal.ink, false, &|i| x(i as f32), &|v| scale.y(v), half);
         }
     }
     for (o, note) in view.studies.iter().zip(&view.notes) {
@@ -1321,23 +1243,15 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     // Key levels, then every price label on the axis, last price included.
-    let level_items = [show_of("resistance", smc.resistance), show_of("pivot", smc.pivot), show_of("support", smc.support)];
     let values: [Option<f64>; 7] = std::array::from_fn(|k| cx.levels.get(k).copied().filter(|v| *v > 0.0).or(view.levels[k]));
-    let mut list = extras::levels(&area, values, |v| scale.y(v), level_items, &mut names);
+    let mut list: Vec<Tag> = Vec::new();
     extras::level_names(&painter.with_clip_rect(main), pal.bg, plot_right, names);
-    let table = cx.table && smc.pivot.on && view.day.is_some();
+    let table = cx.table && pane.studies.iter().any(|s| s.id == "sr" && !s.hidden_on(pane.tf)) && view.day.is_some();
     let shown = motion::presence(ui.ctx(), egui::Id::unique(("pivot-table", cx.index)), table);
     if let Some(d) = view.day.filter(|_| shown > 0.0) {
         extras::pivot_table(&area, d, values, shown);
     }
     let inside = |v: f64| scale.y(v) > main.top() && scale.y(v) < main.bottom();
-    if smc.extremes.on {
-        if let Some((lo_, hi_)) = range(visible.clone()) {
-            for (name, v) in [("High", hi_), ("Low", lo_)] {
-                list.push(Tag { y: scale.y(v), text: named_price(narrow, name, v), fill: pal.cross[1], ink: Color32::BLACK });
-            }
-        }
-    }
     if let Some((bid, ask)) = cx.bid_ask.filter(|_| view.replay.is_none()) {
         for (name, v, fill) in [("Ask", ask, pal.down), ("Bid", bid, pal.accent)] {
             if inside(v) {
@@ -1472,7 +1386,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             extras::stroked(&c, vec![pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(look.width.unwrap_or(1.0), ink), look.dash);
             painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(11.0), pal.mute);
         }
-        paint_art(&c, &o.art, true, &|i| x(i as f32), &|v| s.y(v), half);
+        paint_art(&c, &o.art, pal.ink, true, &|i| x(i as f32), &|v| s.y(v), half);
         let rsi = pane.studies[si].id == "rsi";
         // TradingView fills Stochastic's band in a light blue.
         if pane.studies[si].id == "stoch" {
@@ -1505,7 +1419,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 series(&c, &p.values, from, to, |i| x(i as f32), s, look.color.map_or(pal.series[(j + si) % 6], extras::rgb), p.style, half, look.width.unwrap_or(1.4), look.dash);
             }
         }
-        paint_art(&c, &o.art, false, &|i| x(i as f32), &|v| s.y(v), half);
+        paint_art(&c, &o.art, pal.ink, false, &|i| x(i as f32), &|v| s.y(v), half);
         if let Some(note) = view.notes.get(si).filter(|_| rsi) {
             for &(a, z, bull) in note.divergences.iter().filter(|d| d.1 >= from && d.0 < to) {
                 let v = &o.plots[0].values;
@@ -1793,7 +1707,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // A row that would lie under the order buttons slides below them.
     let clear = |at: Pos2, wide: f32| pos2(at.x, below(ticket, at, wide));
     // The indicator names, wherever they were put.
-    if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some() || smc.fib.on || smc.fib_ext.on) {
+    if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some()) {
         let block = vec2(220.0, 90.0);
         if let Some(at) = cx.tags_at {
             pos = place(at, block);
@@ -1885,57 +1799,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let group_of = |i: usize| by_id(&pane.studies[i].id).map(|d| d.category);
     let mut order: Vec<usize> = (0..pane.studies.len().min(view.studies.len())).collect();
     order.sort_by_key(|&i| openview::indicators::legend_rank(group_of(i)));
-    let structure = openview::indicators::legend_rank(Some("Structure"));
-    let split = order.partition_point(|&i| openview::indicators::legend_rank(group_of(i)) < structure);
     // Its own pane's place, counted in the order the panes stand.
     let own_pane: Vec<Option<usize>> = (0..pane.studies.len()).map(|i| subs.iter().position(|&s| s == i)).collect();
-    for (half, part) in [&order[..split], &order[split..]].into_iter().enumerate() {
-    if half == 1 {
-    for (ext, on, name) in [(false, smc.fib.on, "Auto Fibonacci Retracement"), (true, smc.fib_ext.on, "Auto Fibonacci Extension")] {
-        if on && !cx.hide_tags {
-            // Its Fill switch sits past the hover buttons.
-            pos = clear(pos, row_width(&painter, name) + 38.0);
-        }
-        if on && !cx.hide_tags && !full(pos) {
-            let (_, edit, remove) = legend(ui, pos, name.to_string(), pal.ink, true, None, Some("Structure"));
-            if edit {
-                actions.push(Action::OpenFib);
-            }
-            // One press leaves only the lines; it stays in view, past the hover buttons.
-            let wide = painter.layout_no_wrap(name.to_string(), mono(11.0), pal.ink).size().x;
-            // Past the hover buttons, which are wider under a finger.
-            let at = Rect::from_min_size(pos2(pos.x + wide + if finger { 96.0 } else { 60.0 }, pos.y), vec2(58.0, 18.0));
-            let res = ui.interact(at, ui.scope_id().with((cx.index, "fib-fill", ext)), Sense::click()).on_hover_text("Turn the colour between the lines on or off");
-            painter.rect_filled(at, 8.0, pal.panel2);
-            let (glyph, ink) = if smc.fib_style.fill { (icon::PAINT_BUCKET, pal.ink) } else { (icon::LINE_SEGMENTS, pal.mute) };
-            painter.text(at.center(), Align2::CENTER_CENTER, format!("{glyph} {}", if smc.fib_style.fill { "Fill" } else { "Lines" }), ui_font(11.0), ink);
-            if res.clicked() {
-                actions.push(Action::FibFill);
-            }
-            if remove {
-                actions.push(Action::HideFib(ext));
-            }
-            pos.y += step;
-        }
-    }
-    }
-    for &i in part {
+    for &i in &order {
         let (s, o) = (&pane.studies[i], &view.studies[i]);
         let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
-        let mut params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
-        // Support / Resistance names its timeframe and leaves out the numbers behind the menus.
-        if s.id == "sr" {
-            let code = s.params.first().map_or(2.0, |v| v.round());
-            let tf = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == code).map_or("Daily", |l| l.1);
-            params = vec![tf.to_string()];
-        }
-        // These two keep their switches as numbers, which say nothing in a legend.
-        match s.id.as_str() {
-            "smc" => params.clear(),
-            "msb_ob" => params.truncate(2),
-            _ => {}
-        }
+        let params = openview::indicators::legend_inputs(&s.id, &s.params);
         let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         // TradingView's legend: the short title, the inputs, then the values.
         let name = openview::indicators::short_name(&s.id).unwrap_or(name);
@@ -1970,7 +1840,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if remove {
             actions.push(Action::RemoveStudy(i));
         }
-    }
     }
     pos = clear(pos, 80.0);
     if left_out > 0 && pos.y + 16.0 <= price_bottom {

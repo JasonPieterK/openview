@@ -9,8 +9,16 @@
 | native-tls | MIT or Apache-2.0 |
 | serde, serde_json, chrono | MIT or Apache-2.0 |
 | pine-builtins, pine-interpreter, pine-parser and related (`vendor/`, changed) | MPL-2.0, from https://github.com/ferranbt/pinecone |
+| "Smart Money Concepts [LuxAlgo]" by LuxAlgo (`src/indicators/luxalgo_smc.rs`, ported to Rust) | CC BY-NC-SA 4.0 |
+| "Market Structure Break & Order Block" by EmreKb (`src/indicators/msb.rs`, ported to Rust) | MPL-2.0 |
 
 The full list of parts, with every licence text, is in `assets/licenses.txt`: it is installed with the app and shown under Settings, Legal. Make it again with `python3 scripts/licenses.py`.
+
+## Smart Money Concepts [LuxAlgo]
+
+`src/indicators/luxalgo_smc.rs` is a changed version of [Smart Money Concepts (SMC) [LuxAlgo]](https://www.tradingview.com/script/CnB3fSph-Smart-Money-Concepts-SMC-LuxAlgo/), © LuxAlgo, licensed under [Attribution-NonCommercial-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-nc-sa/4.0/). Changes: rewritten in Rust, run over all candles at once, no alerts. That file stays under the same licence: credit LuxAlgo, no commercial use, share changes alike. OpenView with this file in it may not be used commercially. LuxAlgo does not endorse OpenView.
+
+## Tests
 
 Indicator tests compare against [TA-Lib](https://ta-lib.org/) (BSD). It is not shipped.
 

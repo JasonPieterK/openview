@@ -2,6 +2,14 @@
 """Writes assets/licenses.txt: every crate shipped on Windows or Android, with its licence text."""
 import json, pathlib, subprocess
 
+# TradingView scripts ported to Rust that keep their licence.
+SCRIPTS = """"Smart Money Concepts [LuxAlgo]" (src/indicators/luxalgo_smc.rs) is a changed version, in Rust, of
+LuxAlgo's script on TradingView, (c) LuxAlgo, under CC BY-NC-SA 4.0: credit LuxAlgo, no commercial
+use, share alike. https://creativecommons.org/licenses/by-nc-sa/4.0/
+"Market Structure Break & Order Block" (src/indicators/msb.rs) is a version, in Rust, of EmreKb's
+script on TradingView, (c) EmreKb, under the Mozilla Public License 2.0 (its text is below).
+"""
+
 root = pathlib.Path(__file__).resolve().parent.parent
 crates = {}
 for target in ["x86_64-pc-windows-gnu", "aarch64-linux-android"]:
@@ -30,7 +38,7 @@ for name, path in extra:
 
 out = ["Open-source parts of OpenView", "",
        "Parts under the Mozilla Public License 2.0 (pine-*) are changed here; their source is in",
-       "https://github.com/JasonPieterK/openview/tree/main/vendor", ""] + listed
+       "https://github.com/JasonPieterK/openview/tree/main/vendor", "", SCRIPTS] + listed
 for text, names in texts.items():
     out += ["", "=" * 72, "For: " + ", ".join(names), "=" * 72, text]
 (root / "assets/licenses.txt").write_text("\n".join(out) + "\n")

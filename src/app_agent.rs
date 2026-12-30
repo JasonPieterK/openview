@@ -35,6 +35,25 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
+/// An indicator's settings with their defaults, in order, as an agent may give them.
+fn settings_text(i: &openview::indicators::Indicator) -> String {
+    use openview::indicators::inputs::Kind;
+    let each: Vec<String> = match openview::indicators::specs(i.id) {
+        Some(specs) => specs
+            .iter()
+            .map(|s| match s.kind {
+                Kind::Pick(list) => format!("{} / {} {} of {}", s.group, s.name, s.default, list.iter().enumerate().map(|(k, t)| format!("{k}={t}")).collect::<Vec<_>>().join(" ")),
+                Kind::Switch => format!("{} / {} {} (1 on, 0 off)", s.group, s.name, s.default),
+                Kind::Timeframe => format!("{} / {} {} (seconds, 0 chart)", s.group, s.name, s.default),
+                Kind::Colour => format!("{} / {} {} (0xRRGGBBAA)", s.group, s.name, s.default),
+                _ => format!("{} / {} {}", s.group, s.name, s.default),
+            })
+            .collect(),
+        None => i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect(),
+    };
+    each.join(", ")
+}
+
 const SETTINGS: [&str; 9] = ["utc", "dark", "motion", "show_watch", "watch", "smc", "look", "looks", "levels"];
 
 impl App {
@@ -283,7 +302,7 @@ impl App {
             let mut out: Vec<String> = ALL
                 .iter()
                 .filter(|i| q.is_empty() || i.id.contains(&q) || i.name.to_lowercase().contains(&q) || i.category.to_lowercase().contains(&q))
-                .map(|i| format!("{} = {}({}){}", i.id, i.name, i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join(", "), if self.state.archived(i.id) { " [archive]" } else { "" }))
+                .map(|i| format!("{} = {}({}){}", i.id, i.name, settings_text(i), if self.state.archived(i.id) { " [archive]" } else { "" }))
                 .collect();
             out.extend(self.state.custom.iter().map(|c| format!("custom:{} = your formula", c.name)));
             return Ok(out.join("\n"));
@@ -296,13 +315,18 @@ impl App {
         match action {
             "add" => {
                 let id = a["id"].as_str().ok_or("give id")?;
-                custom::info(&customs, id).ok_or("unknown id; use action catalog")?;
-                let defaults = openview::indicators::by_id(id).map(|d| d.defaults()).unwrap_or_default();
-                studies.push(Study::new(id, params.unwrap_or(defaults)));
+                if openview::upgrade::retired(id) {
+                    // Part of Smart Money Concepts now.
+                    studies.push(Study::new(id, params.unwrap_or_default()));
+                    openview::upgrade::studies(studies);
+                } else {
+                    custom::info(&customs, id).ok_or("unknown id; use action catalog")?;
+                    studies.push(Study::new(id, openview::indicators::whole(id, &params.unwrap_or_default())));
+                }
             }
             "set" => {
                 let s = index.and_then(|k| studies.get_mut(k)).ok_or("no such index")?;
-                s.params = params.ok_or("give params")?;
+                s.params = openview::indicators::whole(&s.id, &params.ok_or("give params")?);
             }
             "remove" => {
                 let k = index.filter(|k| *k < studies.len()).ok_or("no such index")?;
@@ -316,6 +340,12 @@ impl App {
         self.editing = None;
         self.refresh();
         Ok(if list.is_empty() { "no indicators".into() } else { list })
+    }
+
+    /// Loaded candles of the other timeframes a study on chart `i` uses.
+    pub(super) fn own_candles(&self, i: usize, s: &Study) -> Vec<(i64, &[Bar])> {
+        let p = &self.state.layout.panes[i];
+        openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| Some((TIMEFRAMES[tf].2, self.bars.get(&(p.symbol.clone(), tf))?.as_slice()))).collect()
     }
 
     fn agent_draw(&mut self, a: &Value) -> Result<String, String> {
@@ -449,7 +479,7 @@ impl App {
         out += "\nindicators (value now, previous):";
         for (k, s) in p.studies.iter().enumerate() {
             let name = custom::info(&self.state.custom, &s.id).map_or("?", |x| x.0);
-            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf);
+            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf, &self.own_candles(i, s));
             let lines = self.state.custom.iter().find(|c| s.id.strip_prefix("custom:") == Some(c.name.as_str()));
             let values: Vec<String> = out_
                 .plots
@@ -464,52 +494,24 @@ impl App {
                 })
                 .collect();
             out += &format!("\n#{k} {name} {:?}: {}", s.params, values.join(" "));
-            for z in out_.zones.iter().rev().take(6) {
-                out += &format!("\n  {} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), stamp(bars[z.start].t));
+            // The newest few of each kind; every Fibonacci level.
+            let mut told: Vec<(&str, usize)> = Vec::new();
+            for z in out_.zones.iter().rev().chain(out_.marks.iter().rev()) {
+                let fib = s.id.starts_with("autofib");
+                let at = told.iter().position(|t| t.0 == z.label).unwrap_or_else(|| { told.push((z.label, 0)); told.len() - 1 });
+                told[at].1 += 1;
+                if told[at].1 > 5 {
+                    continue;
+                }
+                out += &if fib { format!(" {}={}", z.label, price(z.top)) } else { format!("\n  {} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), stamp(bars[z.start.min(bars.len() - 1)].t)) };
             }
         }
-        let smc = &self.state.smc;
-        let at = |k: usize| stamp(bars[k.min(bars.len() - 1)].t);
-        if smc.bos.on || smc.choch.on {
-            for z in v.breaks.iter().rev().filter(|z| if z.label == "BOS" { smc.bos.on } else { smc.choch.on }).take(5) {
-                out += &format!("\n{} {} at {}, broken {}", z.label, if z.bullish { "up" } else { "down" }, price(z.top), at(z.end));
-            }
-        }
-        for (on, list) in [(smc.order_blocks.on, &v.blocks), (smc.fvg.on, &v.gaps)] {
-            for z in list.iter().filter(|_| on) {
-                out += &format!("\n{} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), at(z.start));
-            }
-        }
-        out += &app_tools::swings(bars, smc.swing_len);
-        if let Some(r) = v.range.filter(|_| smc.premium.on || smc.equilibrium.on || smc.discount.on || smc.extremes.on) {
-            let span = r.top - r.bottom;
-            out += &format!(
-                "\nrange {}-{} ({}), premium above {}, equilibrium {}, discount below {}",
-                price(r.bottom),
-                price(r.top),
-                if r.bearish { "strong high, weak low" } else { "weak high, strong low" },
-                price(r.top - 0.08 * span),
-                price((r.top + r.bottom) / 2.0),
-                price(r.bottom + 0.08 * span)
-            );
-        }
-        if let Some((_, _, a, b)) = v.fib.filter(|_| smc.fib.on) {
-            let levels: Vec<String> = openview::smc::shown(&smc.fib_levels, false).iter().map(|l| format!("{}={}", l.ratio, price(b + (a - b) * l.ratio))).collect();
-            out += &format!("\nfibonacci: {}", levels.join(" "));
-        }
-        if let Some((_, a, b, c)) = v.ext.filter(|_| smc.fib_ext.on) {
-            let levels: Vec<String> = openview::smc::shown(&smc.fib_levels, true).iter().map(|l| format!("{}={}", l.ratio, price(c + (b - a) * l.ratio))).collect();
-            out += &format!("\nfibonacci extension: {}", levels.join(" "));
-        }
+        out += &app_tools::swings(bars, 5);
         let set = self.state.levels.get(&drawing_key(&p.symbol)).copied().unwrap_or_default();
-        let shown: Vec<String> = LEVEL_NAMES
+        let sr = p.studies.iter().any(|s| s.id == "sr" && !s.off);
+        let shown: Vec<String> = LEVEL_NAMES[..if sr { 7 } else { 0 }]
             .iter()
             .enumerate()
-            .filter(|(k, _)| match k {
-                0..=2 => smc.resistance.on,
-                3 => smc.pivot.on,
-                _ => smc.support.on,
-            })
             .filter_map(|(k, n)| Some(format!("{n}={}", price(set.get(k).copied().filter(|x| *x > 0.0).or(v.levels[k])?))))
             .collect();
         if !shown.is_empty() {

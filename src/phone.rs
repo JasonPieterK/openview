@@ -73,10 +73,6 @@ impl App {
                             self.views[i].dirty = true;
                             ui.close();
                         }
-                        if item(ui, &format!("{}  {}", icon::STACK, "Structure and zones")) {
-                            self.smc_open = true;
-                            ui.close();
-                        }
                         if item(ui, &format!("{}  {}", icon::PALETTE, "Colours")) {
                             self.colours_open = true;
                             ui.close();

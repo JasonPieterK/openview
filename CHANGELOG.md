@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- "Smart Money Concepts [LuxAlgo]" is now LuxAlgo's script with every setting and default it has on TradingView: modes, colours, label sizes, confluence filter, swing points, strong and weak highs and lows, order blocks, equal highs and lows, gaps on any timeframe, daily, weekly and monthly highs and lows, premium and discount zones, coloured candles. It replaces Smart Money Concept, Break of Structure, Order Blocks and Fair Value Gaps; charts that had them keep what they showed. The script may not be used commercially (CC BY-NC-SA 4.0), so neither may OpenView with it.
+- "Market Structure Break & Order Block", "Moving average crossover" and "Auto fib retracement" have the names, settings and defaults of their TradingView scripts, all colours and 22 Fibonacci levels included. Charts that had them keep their look; "Reset to defaults" gives the script's.
+- The "Structure and zones" window is gone. Its parts are in the settings of the indicators they belong to; the watermark is in Settings, Chart; the chart's Fill / Lines button is "Fill between the lines" in the Fibonacci settings.
+- Support / Resistance: support, resistance and the pivot each have their own switch, colour and line under Style. Levels typed by hand replace its own.
 - Indicators: EMA 9, EMA 21, EMA 34 and EMA 90 are four indicators in the list. Auto Fibonacci Extension can be starred. Volume starts in the Archive; the button at the end of a row moves any indicator into the Archive or out of it.
 - The indicator list is as large as what it shows on every tab, with the group badges in line at the right.
 - Panes under the chart (RSI, Stochastic and others) resize by dragging the edge above them; the heights are saved. A double-click puts them back.

@@ -80,28 +80,6 @@ pub fn swing_labels(b: &[Bar], k: usize) -> Vec<(usize, f64, bool, &'static str)
         .collect()
 }
 
-/// The current dealing range, for premium, equilibrium and discount zones.
-#[derive(Debug, Clone, Copy)]
-pub struct Range {
-    pub start: usize,
-    pub top: f64,
-    pub bottom: f64,
-    /// The low was made after the high.
-    pub bearish: bool,
-}
-
-/// From the last swing high and low (`len` bars each side), stretched by newer extremes.
-pub fn swing_range(b: &[Bar], len: usize) -> Option<Range> {
-    let (h, l) = split(b);
-    let len = len.min(b.len().saturating_sub(1) / 4).max(2);
-    let found = pivots(&h, &l, len);
-    let hi = found.iter().rev().find(|p| p.1)?.0;
-    let lo = found.iter().rev().find(|p| !p.1)?.0;
-    let top = (hi..b.len()).max_by(|&a, &c| h[a].total_cmp(&h[c]))?;
-    let bottom = (lo..b.len()).min_by(|&a, &c| l[a].total_cmp(&l[c]))?;
-    Some(Range { start: hi.min(lo), top: h[top], bottom: l[bottom], bearish: bottom > top })
-}
-
 /// Swing points of TradingView's ZigZag library (v7), as its Auto Fib Retracement uses it:
 /// (bar, price, is high).
 ///
@@ -223,13 +201,10 @@ mod tests {
     }
 
     #[test]
-    fn swing_leg_and_range() {
+    fn swing_leg() {
         let b = path(&legs(&[100.0, 130.0, 80.0, 120.0, 95.0, 110.0], 20));
         let (_, _, from, to) = swing_fib(&b, 3.0, 10).unwrap();
         assert_eq!((from, to), (120.5, 94.5));
-        let r = swing_range(&b, 10).unwrap();
-        assert!((r.top, r.bottom, r.bearish) == (120.5, 94.5, true));
-        assert!(swing_range(&b[..3], 10).is_none());
     }
 
     #[test]

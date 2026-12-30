@@ -34,7 +34,6 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "alert" => (icon::BELL_RINGING, "Works while OpenView is open"),
         "news" => (icon::NEWSPAPER, "Coming and past releases"),
         "fib" => (icon::STAIRS, "Lines, labels and fill"),
-        "smc" => (icon::STACK, "Structure, zones, Fibonacci"),
         "colours" => (icon::PALETTE, "Candles, lines and background"),
         "levels" => (icon::RULER, "Support, pivot, resistance"),
         "symbols" => (icon::MAGNIFYING_GLASS, "Search every market"),
@@ -310,7 +309,7 @@ pub fn width(ui: &mut Ui, want: f32) {
 mod tests {
     #[test]
     fn every_popup_has_an_icon() {
-        for id in ["app-settings", "indicators", "settings", "alert", "smc", "fib", "news", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "update"] {
+        for id in ["app-settings", "indicators", "settings", "alert", "fib", "news", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "update"] {
             assert_ne!(super::about(id).0, egui_phosphor::regular::INFO, "{id}");
         }
     }

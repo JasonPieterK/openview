@@ -314,6 +314,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
                 width: l.width as f32,
                 left: matches!(l.extend, Extend::Left | Extend::Both),
                 right: matches!(l.extend, Extend::Right | Extend::Both),
+                dash: 0,
             });
         }
     }
@@ -321,7 +322,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
         let loc = if b.xloc.contains("time") { XLoc::BarTime } else { XLoc::BarIndex };
         let ink = b.text_color.as_ref().map_or([150, 150, 150, 255], rgba);
         let right = if b.extend == "right" || b.extend == "both" { n as f64 + 50.0 } else { at(b.right, loc) };
-        out.art.push(Art::Box { a: (at(b.left, loc), b.top), b: (right, b.bottom), fill: b.bgcolor.as_ref().map(rgba), border: b.border_color.as_ref().map(rgba), text: b.text.clone(), ink, halign: 0 });
+        out.art.push(Art::Box { a: (at(b.left, loc), b.top), b: (right, b.bottom), fill: b.bgcolor.as_ref().map(rgba), border: b.border_color.as_ref().map(rgba), text: b.text.clone(), ink, halign: 0, size: 13.0 });
     }
     for l in ids.filter_map(|id| last.get_label(id)).take(500) {
         let x = at(l.x, l.xloc);
@@ -337,7 +338,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
         let back = l.color.as_ref().map(rgba);
         let ink = l.textcolor.as_ref().map_or(if back.is_some() { [255, 255, 255, 255] } else { [150, 150, 150, 255] }, rgba);
         let text = if l.text.is_empty() { "•".into() } else { l.text.chars().take(60).collect() };
-        out.art.push(Art::Text { at: (x, y), text, ink, back, side });
+        out.art.push(Art::Text { at: (x, y), text, ink, back, side, size: 11.0 });
     }
     // A fill names two plots (numbered from a million) or two horizontal lines.
     let series = |id: usize| -> Option<Vec<f64>> {
@@ -365,7 +366,7 @@ fn run_inner(source: &str, params: &[f64], bars: &[Bar], libs: &Libraries) -> Re
             let long = trade.size > 0.0;
             let mut mark = |bar: u64, price: f64, buy: bool, text: String| {
                 let back = Some(if buy { [41, 98, 255, 220] } else { [242, 54, 69, 220] });
-                out.art.push(Art::Text { at: (bar as f64, price), text, ink: [255, 255, 255, 255], back, side: if buy { -1 } else { 1 } });
+                out.art.push(Art::Text { at: (bar as f64, price), text, ink: [255, 255, 255, 255], back, side: if buy { -1 } else { 1 }, size: 11.0 });
             };
             mark(trade.entry_bar, trade.entry_price, long, if long { "Long".into() } else { "Short".into() });
             if let Some((bar, price)) = trade.exit_bar.zip(trade.exit_price) {

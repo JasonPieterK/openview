@@ -1,11 +1,9 @@
 //! Painting of the chart extras: zones, Fibonacci, key levels, tags and watermark.
 
 use crate::chart::price;
-use crate::theme::{bold, mono, ui_font, Palette};
+use crate::theme::{bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke};
 use openview::core::Bar;
-use openview::overlays::{Range, LEVEL_NAMES};
-use openview::smc::{FibStyle, Item, Level};
 
 pub struct Area<'a> {
     pub painter: &'a egui::Painter,
@@ -86,114 +84,6 @@ pub fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// Premium, equilibrium and discount shading with strong and weak extremes.
-pub fn zones(a: &Area, r: Range, from_x: f32, y: impl Fn(f64) -> f32, items: [(Item, f32); 4]) {
-    let span = r.top - r.bottom;
-    let mid = (r.top + r.bottom) / 2.0;
-    let x = from_x.max(a.main.left());
-    let right = a.main.right();
-    let bands = [("Premium", r.top, r.top - 0.08 * span), ("Equilibrium", mid + 0.035 * span, mid - 0.035 * span), ("Discount", r.bottom + 0.08 * span, r.bottom)];
-    for ((name, hi, lo), (item, fade)) in bands.into_iter().zip(items) {
-        if fade <= 0.0 {
-            continue;
-        }
-        let mut p = a.painter.clone();
-        p.multiply_opacity(fade);
-        let band = Rect::from_x_y_ranges(x..=right, y(hi)..=y(lo));
-        p.rect_filled(band, 0.0, rgb(item.color).gamma_multiply(0.22));
-        if item.label {
-            p.text(band.center(), Align2::CENTER_CENTER, name, mono(11.0), a.pal.ink);
-        }
-    }
-    let (item, fade) = items[3];
-    if fade > 0.0 {
-        let mut p = a.painter.clone();
-        p.multiply_opacity(fade);
-        let (high, low) = if r.bearish { ("Strong high", "Weak low") } else { ("Weak high", "Strong low") };
-        for (name, at, above) in [(high, r.top, -1.0), (low, r.bottom, 1.0)] {
-            across(&p, x..=right, y(at), Stroke::new(width(item.width, 1.2), rgb(item.color)), item.dash);
-            if item.label {
-                p.text(pos2(right - 60.0, y(at) + 8.0 * above), Align2::CENTER_CENTER, name, mono(11.0), rgb(item.color));
-            }
-        }
-    }
-}
-
-/// Fibonacci as TradingView draws it: a solid line per level with a tinted band
-/// below it, `ratio(price)` on each line, and a dashed line through the swing
-/// points. Levels run from the first swing point to the price axis.
-/// `tag_x`: where right-hand labels start (past the newest bar, as TradingView's
-/// "Right" labels); without it they end at the right edge.
-#[allow(clippy::too_many_arguments)]
-pub fn fib(a: &Area, swing: &[egui::Pos2], end: f32, price_at: impl Fn(f64) -> f64, levels: &[Level], y: impl Fn(f64) -> f32, style: &FibStyle, labels: bool, fade: f32, tag_x: Option<f32>) {
-    let Some(first) = swing.first() else { return };
-    let mut p = a.painter.clone();
-    p.multiply_opacity(fade);
-    let x = if style.extend_left { a.main.left() } else { first.x.max(a.main.left()) };
-    let right = if style.extend_right { a.main.right() } else { end.max(x).min(a.main.right()) };
-    let mut prev: Option<f32> = None;
-    let mut written = f32::NAN;
-    for level in levels {
-        let v = price_at(level.ratio);
-        let at = y(v);
-        if !at.is_finite() {
-            return;
-        }
-        // One colour, as on the person's TradingView chart, unless they want the level colours.
-        let color = if style.plain { a.pal.ink } else { rgb(level.color) };
-        if let (Some(before), true) = (prev, style.fill) {
-            // The fill keeps each level's own colour, also when the lines are one colour.
-            p.rect_filled(Rect::from_x_y_ranges(x..=right, before.min(at)..=before.max(at)), 0.0, rgb(level.color).gamma_multiply(0.14));
-        }
-        across(&p, x..=right, at, Stroke::new(width(level.width, 1.0), color), level.dash);
-        // A label that would sit on the one before is left out.
-        if labels && !((at - written).abs() < 13.0) {
-            let g = p.layout_no_wrap(style.label(level.ratio, &price(v)), ui_font(12.0), color);
-            // Past the newest candle where the whole label fits there, else at the right end.
-            let (spot, side) = match (style.left, tag_x) {
-                (true, _) => (x + 8.0, Align2::LEFT_BOTTOM),
-                (false, Some(t)) if t.max(x + 8.0) + g.size().x + 4.0 < a.main.right() => (t.max(x + 8.0), Align2::LEFT_BOTTOM),
-                _ => (right - 6.0, Align2::RIGHT_BOTTOM),
-            };
-            let r = side.anchor_size(pos2(spot, at - 1.0), g.size());
-            p.galley(r.min, g, color);
-            written = at;
-        }
-        prev = Some(at);
-    }
-    for w in swing.windows(2).filter(|_| style.trend) {
-        p.extend(Shape::dashed_line(w, Stroke::new(1.0, rgb([120, 123, 134])), 5.0, 4.0));
-    }
-}
-
-/// Named support and resistance lines; returns their axis tags.
-pub fn levels(a: &Area, values: [Option<f64>; 7], y: impl Fn(f64) -> f32, items: [(Item, f32); 3], names: &mut Vec<Named>) -> Vec<Tag> {
-    let mut out = Vec::new();
-    for (k, (name, v)) in LEVEL_NAMES.iter().zip(values).enumerate() {
-        let (item, fade) = items[match k {
-            0..=2 => 0,
-            3 => 1,
-            _ => 2,
-        }];
-        let Some(v) = v.filter(|_| fade > 0.0) else { continue };
-        let at = y(v);
-        if at < a.main.top() || at > a.main.bottom() {
-            continue;
-        }
-        let mut p = a.painter.clone();
-        p.multiply_opacity(fade);
-        let color = rgb(item.color);
-        let line = Stroke::new(width(item.width, if k == 3 { 3.0 } else { 2.0 }), color);
-        across(&p, a.main.left()..=a.main.right(), at, line, item.dash);
-        if item.label {
-            let ink = color.gamma_multiply(fade);
-            names.push(Named { x: a.main.left(), y: at, name: name.to_uppercase(), ink, diamond: ink });
-        }
-        out.push(Tag { y: at, text: price(v), fill: color.gamma_multiply(fade), ink: Color32::WHITE });
-    }
-    out
-}
-
 /// The name of a level line, waiting to be written.
 pub struct Named {
     /// Where its line starts.
@@ -265,18 +155,6 @@ fn joined(names: &[&str]) -> String {
         }
     }
     out.join(" · ")
-}
-
-/// A break of structure as LuxAlgo draws it: a line from the swing point to the breaking
-/// bar and "BOS" or "CHoCH" at its middle, above a rising break and below a falling one.
-/// Internal breaks are dashed and written smaller.
-#[allow(clippy::too_many_arguments)]
-pub fn structure_break(p: &egui::Painter, x: std::ops::RangeInclusive<f32>, y: f32, ink: Color32, label: &str, minor: bool, up: bool, set_width: f32) {
-    let line = Stroke::new(width(set_width, if minor { 1.0 } else { 1.6 }), ink);
-    across(p, x.clone(), y, line, if minor { 1 } else { 0 });
-    let mid = (*x.start() + *x.end()) / 2.0;
-    let (at, align) = if up { (y - 1.0, Align2::CENTER_BOTTOM) } else { (y + 1.0, Align2::CENTER_TOP) };
-    p.text(pos2(mid, at), align, label, ui_font(if minor { 11.0 } else { 13.0 }), ink);
 }
 
 /// The narrowest price pane the pivot table is drawn on.

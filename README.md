@@ -6,7 +6,7 @@
 </p>
 
 <p align="center"><b>Chart it. Trade it.</b><br>
-Free and open source for Windows: TradingView-style charts with 182 checked indicators, joined to MetaTrader 5 trading.</p>
+Free and open source for Windows: TradingView-style charts with 185 indicators, joined to MetaTrader 5 trading.</p>
 
 <p align="center">
   <img src="https://shieldcn.dev/badge/platform-Windows%2010%2F11-2563eb.svg" alt="Platform: Windows 10/11">
@@ -18,9 +18,9 @@ Free and open source for Windows: TradingView-style charts with 182 checked indi
 
 **Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
-| **182** indicators | **22** drawing tools | **13** timeframes |
+| **185** indicators | **22** drawing tools | **13** timeframes |
 |:---:|:---:|:---:|
-| 150 match public libraries, 32 match published formulas or TradingView scripts | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
+| 154 match public libraries, 30 match published formulas or TradingView scripts | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
 
 Crypto, gold, forex, indices and stocks. No account needed.
 
@@ -41,9 +41,9 @@ Moving averages, trend, momentum, volatility, volume and statistics. Stack as ma
 <p align="center"><img src="assets/screenshots/catalog.jpg" width="820" alt="Indicator catalog"></p>
 
 <details>
-<summary><b>All 182 indicators, default settings and how to read them</b></summary>
+<summary><b>All 185 indicators, default settings and how to read them</b></summary>
 
-The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi`, `stoch`, `volume`, `orderblocks`, `fvg`, `bos`, `sr`, `autofib`, `sma_cross` and `msb_ob`. The rest are in the Archive group, and search finds them all.
+The indicator list shows the ones that match TradingView first: `sma`, `ema`, `ema9`, `ema21`, `ema34`, `ema90`, `rsi`, `stoch`, `sr`, `smc`, `msb_ob`, `sma_cross`, `autofib` and `autofib_ext`. The rest start in the Archive group, and search finds them all. The button at the end of a row moves an indicator into the Archive or out of it.
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 | `frama` | Fractal Adaptive Moving Average | Length 16 | Speeds up when price moves in clean swings. |
 | `ma_ribbon` | Moving Average Ribbon | Start 20, Step 20 | Several averages; fanned out: trend. Tangled: no trend. |
 | `ema_cross` | EMA Cross | Fast 9, Slow 21 | Fast crossing above slow: turn up, below: turn down. |
-| `sma_cross` | Moving Average Crossover | Fast 9, Slow 21 | TradingView's Moving average crossover: marks where the fast SMA crosses the slow one. 50/200 gives the golden and death cross. |
+| `sma_cross` | Moving average crossover | Short 9, Long 21 | TradingView's script: marks where the short SMA crosses the long one, also on a higher timeframe. 50/200 gives the golden and death cross. |
 | `gmma` | Guppy Multiple Moving Average | none | Two groups of averages; groups apart and parallel: strong trend. |
 | `alligator` | Williams Alligator | Jaw 13, Teeth 8, Lips 5 | Three shifted averages; intertwined: asleep, spread: trending. |
 | `midpoint` | Midpoint | Length 14 | Middle of the highest and lowest close. |
@@ -177,16 +177,14 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 | `er` | Efficiency Ratio | Length 10 | Near 1: clean move. Near 0: noise. |
 | `correl` | Correlation (close vs volume) | Length 20 | How closely volume moves with price, -1 to 1. |
 | `percentrank` | Percent Rank | Length 100 | Share of past values below the current one. |
-| `orderblocks` | Order Blocks | Swing 5, Show 5 | LuxAlgo-style internal order blocks: where the move that broke structure began; gone once a wick goes through. |
-| `fvg` | Fair Value Gaps | Show 250 | LuxAlgo-style gaps left by unusually big candles; often revisited. |
-| `bos` | Break of Structure | Internal 5, Swing 50 | LuxAlgo-style BOS and CHoCH: a close past the last swing point; dashed for internal structure. |
+| `smc` | Smart Money Concepts [LuxAlgo] | As the script: internal and swing structure, 5 internal order blocks, equal highs and lows, strong and weak high and low | LuxAlgo's script with all its settings: BOS and CHoCH, order blocks, EQH / EQL, fair value gaps, daily, weekly and monthly highs and lows, premium and discount zones, swing points, coloured candles. |
 | `sr` | Support / Resistance (Pivot Points) | Timeframe 1 (Auto), Pivots back 15 | TradingView's Pivot Points Standard: P, R1 to R5, S1 to S5 from the previous day, week or month. |
-| `msb_ob` | Market Structure Break & Order Block | ZigZag length 9, Fib factor 0.33 | TradingView's MSB-OB: MSB lines where structure breaks, with order, breaker and mitigation blocks. |
+| `msb_ob` | Market Structure Break & Order Block | ZigZag Length 9, Fib Factor 0.33 | EmreKb's script with all its settings: MSB lines where structure breaks, with order, breaker and mitigation blocks. |
 | `swings` | Swing Highs / Lows | Swing 5 | Marks swing highs and lows; confirmed only after later bars. |
 | `fractals` | Williams Fractals | none | Five-bar turning points; confirmed two bars late. |
 | `zigzag` | Zig Zag | Deviation % 1 | Joins swings; the last leg can move. |
-| `autofib` | Auto Fibonacci Retracement | Deviation 3, Depth 10 | TradingView's Auto fib retracement: levels on the last zigzag swing. |
-| `autofib_ext` | Auto Fibonacci Extension | Deviation 3, Depth 10 | Targets measured from the last three swing points. |
+| `autofib` | Auto fib retracement | Deviation 3, Depth 10, Extend Right | TradingView's script with all its settings: 22 levels, each with its switch, value and colour, on the last zigzag swing. |
+| `autofib_ext` | Auto Fibonacci Extension | Deviation 3, Depth 10, Extend Right | Targets measured from the last three swing points; the same settings. |
 | `pivots` | Pivot Points (standard) | none | Levels from the previous period; above pivot leans up. |
 | `pivots_fib` | Pivot Points (Fibonacci) | none | Pivot with Fibonacci-spaced levels. |
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
@@ -322,7 +320,7 @@ Not published yet. An APK builds from this source and has not been tried on a re
 
 | Question | Answer |
 |---|---|
-| Is it free? | Yes. The source is open under the MIT licence |
+| Is it free? | Yes. The source is open under the MIT licence, except one indicator that may not be used commercially (see License and credits) |
 | Can it place trades? | Yes: market orders through your MetaTrader 5, with a confirmation unless you switch One-click on |
 | Why does Windows warn me? | The setup file is not code signed yet |
 | Do I need MetaTrader 5? | Only for trading, gold, forex, indices and stocks |
@@ -384,6 +382,8 @@ The site is in `site/`. cPanel Git Version Control deploys it from the `deploy-w
 Pine Script runs on [Pinecone](https://github.com/ferranbt/pinecone) (`pine-lang`, MPL-2.0). Its built-ins, interpreter and parser are included in `vendor/` with small fixes (MPL-2.0 too).
 
 [MIT License](LICENSE). Copyright (c) 2026 Jason Pieter Kusumajaya. Published and developed by Jason.
+
+Two files keep the licence of the TradingView script they come from. `src/indicators/luxalgo_smc.rs` is a port of "Smart Money Concepts" by [LuxAlgo](https://www.tradingview.com/u/LuxAlgo/) under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): **not for commercial use**, so OpenView with this file in it is not either. `src/indicators/msb.rs` is a port of "Market Structure Break & Order Block" by EmreKb under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/).
 
 [egui](https://github.com/emilk/egui) draws the interface. Icons are [Phosphor](https://phosphoricons.com/) (MIT). IBM Plex (OFL) is the typeface. [opentick](https://github.com/RitOnchain/opentick) was an inspiration. Full list: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

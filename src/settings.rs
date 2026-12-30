@@ -216,10 +216,14 @@ impl App {
                     });
                 });
                 kit::group(ui, "On the chart", |ui| {
-                    if kit::link(ui, icon::STACK, "Structure and zones", "Levels, order blocks, Fibonacci") {
-                        self.smc_open = true;
-                        self.settings = None;
-                    }
+                    let mark = &mut self.state.smc.watermark;
+                    kit::toggle(ui, icon::DROP_HALF, "Watermark", "Symbol and timeframe behind the chart", &mut mark.on);
+                    ui.add_enabled_ui(mark.on, |ui| {
+                        kit::row(ui, icon::PALETTE, "Watermark colour", "", |ui| {
+                            kit::name(ui.color_edit_button_srgb(&mut mark.color), "Watermark colour");
+                        });
+                        kit::toggle(ui, icon::TAG, "Name the source", "Where the prices are from", &mut mark.label);
+                    });
                 });
                 return;
             }

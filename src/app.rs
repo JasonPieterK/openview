@@ -11,6 +11,7 @@ use egui_phosphor::regular as icon;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
+use openview::indicators::inputs::{Kind as Kinds, Spec};
 use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
@@ -37,7 +38,6 @@ pub struct App {
     trade: trade::Trading,
     levels_open: bool,
     updates: settings::Updates,
-    smc_open: bool,
     fib_open: bool,
     news: news_view::News,
     news_open: bool,
@@ -348,7 +348,108 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
     });
 }
 
-/// The layout switches for one kind of Fibonacci.
+/// An indicator's typed settings, by group: switches, menus, numbers and colours, the ones
+/// that belong together on one line.
+fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>) {
+    *values = openview::indicators::inputs::clean(specs, values);
+    let mut k = 0;
+    while k < specs.len() {
+        let group = specs[k].group;
+        let end = specs[k..].iter().position(|s| s.group != group).map_or(specs.len(), |n| k + n);
+        // The first setting of each line.
+        let lines: Vec<usize> = (k..end).filter(|&i| !specs[i].beside).collect();
+        let until = |i: usize| (i + 1..end).find(|&j| !specs[j].beside).unwrap_or(end);
+        kit::heading(ui, group);
+        if specs[k].name == "Level" {
+            // Short lines, many of them: two columns, as on TradingView.
+            egui::Grid::new(group).num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                for pair in lines.chunks(2) {
+                    for &i in pair {
+                        ui.horizontal(|ui| (i..until(i)).for_each(|j| typed_input(ui, &specs[j], j, "", &mut values[j])));
+                    }
+                    ui.end_row();
+                }
+            });
+        } else {
+            for i in lines {
+                ui.horizontal(|ui| {
+                    if specs[i].kind != Kinds::Switch {
+                        input_name(ui, 190.0, specs[i].name);
+                    }
+                    for j in i..until(i) {
+                        typed_input(ui, &specs[j], j, specs[i].name, &mut values[j]);
+                    }
+                });
+            }
+        }
+        k = end;
+    }
+}
+
+/// The name of a setting, at the left of a column `wide` wide.
+fn input_name(ui: &mut egui::Ui, wide: f32, name: &str) {
+    ui.allocate_ui_with_layout(vec2(wide, 22.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(wide);
+        ui.add(egui::Label::new(name).wrap());
+    });
+}
+
+/// One control. `line` is the name its line starts with.
+fn typed_input(ui: &mut egui::Ui, spec: &Spec, k: usize, line: &str, v: &mut f64) {
+    // A word before a colour that shares its line with other colours.
+    if spec.beside && spec.kind == Kinds::Colour && line == "Color" {
+        ui.label(RichText::new(spec.name.trim_end_matches(" Color")).size(12.0));
+    }
+    let res = match spec.kind {
+        Kinds::Switch => {
+            let mut on = *v > 0.0;
+            let res = if line.is_empty() {
+                named(ui.checkbox(&mut on, ""), "Show this level")
+            } else {
+                // As wide as the names of the other lines, so that what follows lines up.
+                ui.allocate_ui_with_layout(vec2(190.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(190.0);
+                    ui.checkbox(&mut on, spec.name)
+                })
+                .inner
+            };
+            *v = f64::from(u8::from(on));
+            res
+        }
+        Kinds::Whole(lo, hi) => ui.add(egui::DragValue::new(v).range(lo..=hi).speed(0.2).max_decimals(0)),
+        Kinds::Number(lo, hi, step) => ui.add(egui::DragValue::new(v).range(lo..=hi).speed(step).max_decimals(3).custom_formatter(|v, _| ((v * 1000.0).round() / 1000.0).to_string())),
+        Kinds::Pick(list) => {
+            egui::ComboBox::from_id_salt(("typed", k)).selected_text(list[(*v as usize).min(list.len() - 1)]).show_ui(ui, |ui| {
+                for (n, t) in list.iter().enumerate() {
+                    ui.selectable_value(v, n as f64, *t);
+                }
+            })
+            .response
+        }
+        Kinds::Timeframe => {
+            egui::ComboBox::from_id_salt(("typed", k)).selected_text(spec.text(*v)).show_ui(ui, |ui| {
+                ui.selectable_value(v, 0.0, "Chart");
+                for t in TIMEFRAMES {
+                    ui.selectable_value(v, t.2 as f64, t.0);
+                }
+            })
+            .response
+        }
+        Kinds::Colour => {
+            let mut c = openview::indicators::inputs::unpack(*v);
+            let res = ui.color_edit_button_srgba_unmultiplied(&mut c);
+            if res.changed() {
+                *v = openview::indicators::inputs::pack(c);
+            }
+            res
+        }
+    };
+    if spec.beside {
+        res.on_hover_text(spec.name);
+    }
+}
+
+/// The layout switches of the Fibonacci drawings.
 fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     kit::group(ui, "Layout", |ui| {
         kit::row(ui, icon::TEXT_ALIGN_RIGHT, "Labels position", "", |ui| kit::seg(ui, &mut style.left, &[(false, "Right"), (true, "Left")]));
@@ -521,7 +622,6 @@ impl App {
             books: HashMap::new(),
             levels_open: false,
             updates: Default::default(),
-            smc_open: false,
             fib_open: false,
             news: Default::default(),
             news_open: false,
@@ -696,9 +796,10 @@ impl App {
         }
     }
 
-    /// Timeframes whose own candles a pane's locked Support / Resistance needs.
+    /// Timeframes whose own candles a pane's indicators need besides its own.
     fn locks_of(p: &crate::state::Pane) -> Vec<usize> {
-        let mut out: Vec<usize> = p.studies.iter().filter(|s| !s.off).filter_map(|s| openview::indicators::pivot_lock_of(&s.id, &s.params)).filter(|&tf| tf != p.tf).collect();
+        let mut out: Vec<usize> = p.studies.iter().filter(|s| !s.off).flat_map(|s| openview::indicators::needs(&s.id, &s.params)).filter(|&tf| tf != p.tf).collect();
+        out.sort_unstable();
         out.dedup();
         out
     }
@@ -710,8 +811,8 @@ impl App {
     }
 
     fn levels_on(&self) -> bool {
-        let smc = &self.state.smc;
-        smc.resistance.on || smc.pivot.on || smc.support.on
+        let table = self.state.pivot_table && self.state.layout.panes.iter().take(self.state.layout.count).any(|p| p.studies.iter().any(|s| s.id == "sr" && !s.off));
+        table || self.levels_open
     }
 
     /// Yesterday for pane `i`: from hourly candles, since a short chart does not hold a whole day.
@@ -1050,26 +1151,27 @@ impl App {
     }
 
     fn setup_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button(format!("{}  Apply my daily setup", icon::MAGIC_WAND)).on_hover_text("MA cross, RSI, structure, zones, Fibonacci and levels in one tap").clicked() {
+        if ui.button(format!("{}  Apply my daily setup", icon::MAGIC_WAND)).on_hover_text("MA cross, RSI, Smart Money Concepts, Fibonacci and pivot levels in one tap").clicked() {
             self.state.apply_setup(self.active);
             self.views.iter_mut().for_each(|v| v.dirty = true);
             ui.close();
         }
         ui.separator();
-        if ui.button(format!("{}  Structure and zones", icon::STACK)).on_hover_text("BOS, CHoCH, FVG, order blocks, zones, pivot: switches and colours").clicked() {
-            self.smc_open = true;
-            ui.close();
-        }
         if ui.button(format!("{}  Colours", icon::PALETTE)).on_hover_text("Candles, background, lines: your own colours, saved by name").clicked() {
             self.colours_open = true;
             ui.close();
         }
         if ui.button(format!("{}  Edit levels", icon::RULER)).on_hover_text("Type your own support, pivot and resistance prices").clicked() {
-            let set = self.state.levels.get(&drawing_key(&self.state.layout.panes[self.active].symbol)).copied().unwrap_or_default();
-            self.level_text = set.map(|v| if v > 0.0 { v.to_string() } else { String::new() });
-            self.levels_open = true;
+            self.show_levels();
             ui.close();
         }
+    }
+
+    /// The window for levels typed by hand, for the active chart's symbol.
+    fn show_levels(&mut self) {
+        let set = self.state.levels.get(&drawing_key(&self.state.layout.panes[self.active].symbol)).copied().unwrap_or_default();
+        self.level_text = set.map(|v| if v > 0.0 { v.to_string() } else { String::new() });
+        self.levels_open = true;
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -1198,23 +1300,15 @@ impl App {
                     ui.label(RichText::new(group).font(bold(12.0)).color(ink));
                 });
                 for ind in kept.iter().filter(|i| i.category == group) {
-                    // The automatic Fibonacci sets are the chart's own, each with its switch.
                     let studies = &mut self.state.layout.panes[self.active].studies;
-                    let fib = match ind.id {
-                        "autofib" => Some(&mut self.state.smc.fib.on),
-                        "autofib_ext" => Some(&mut self.state.smc.fib_ext.on),
-                        _ => None,
-                    };
-                    let on = if let Some(fib) = &fib { **fib } else { studies.iter().any(|s| s.id == ind.id) };
+                    let on = studies.iter().any(|s| s.id == ind.id);
                     let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 24.0 }));
                     if ui.add(row).clicked() {
-                        if let Some(fib) = fib {
-                            *fib = !on;
-                        } else if on {
+                        if on {
                             studies.retain(|s| s.id != ind.id);
                             self.editing = None;
                         } else {
-                            studies.push(Study::new(ind.id, ind.defaults()));
+                            studies.push(Study::standard(ind.id));
                         }
                         self.views[self.active].dirty = true;
                     }
@@ -1581,12 +1675,7 @@ impl App {
                 ui.set_width(right);
                 egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
                     for ind in &list {
-                        let fib = match ind.id {
-                            "autofib" => self.state.smc.fib.on,
-                            "autofib_ext" => self.state.smc.fib_ext.on,
-                            _ => false,
-                        };
-                        let used = fib || self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
+                        let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
                         ui.horizontal(|ui| {
                             let favorites = &mut self.state.favorites;
                             let starred = favorites.iter().position(|f| f == ind.id);
@@ -1611,11 +1700,7 @@ impl App {
                                 let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
                                 // A chart takes any number of indicators.
                                 if ui.add_sized(room, row).clicked() {
-                                    match ind.id {
-                                        "autofib" => self.state.smc.fib.on = true,
-                                        "autofib_ext" => self.state.smc.fib_ext.on = true,
-                                        _ => self.state.layout.panes[self.active].studies.push(Study::new(ind.id, ind.defaults())),
-                                    }
+                                    self.state.layout.panes[self.active].studies.push(Study::standard(ind.id));
                                     self.views[self.active].dirty = true;
                                 }
                             });
@@ -1646,6 +1731,9 @@ impl App {
         let mut open = true;
         let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 });
         let custom = &self.state.custom;
+        // Pivot levels name their three looks; other boxes are rising or falling.
+        let rows: &[&str] = if self.state.layout.panes[self.active].studies.get(i).is_some_and(|s| s.id == "sr") { &["Support", "Resistance", "Pivot point"] } else { &["Rising boxes", "Falling boxes"] };
+        let mut own_levels = false;
         let plots: Vec<&str> = self.views[self.active].studies.get(i).map(|o| o.plots.iter().map(|p| p.name).collect()).unwrap_or_default();
         let guides: Vec<f64> = self.views[self.active].studies.get(i).map(|o| o.levels.clone()).unwrap_or_default();
         let boxes = self.views[self.active].studies.get(i).is_some_and(|o| !o.zones.is_empty());
@@ -1678,14 +1766,23 @@ impl App {
             })
         });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            kit::width(ui, 420.0);
+            let specs = def.and_then(|d| openview::indicators::specs(d.id));
+            kit::width(ui, if specs.is_some() { 460.0 } else { 420.0 });
+            // Nothing to style: the colours are among the inputs, as on TradingView.
+            let styled = !plots.is_empty() || boxes || !guides.is_empty() || study.levels.is_some();
+            if !styled && *tab == 1 {
+                *tab = 0;
+            }
             let tabs = [format!("{}  Inputs", icon::SLIDERS_HORIZONTAL), format!("{}  Style", icon::PAINT_BRUSH), format!("{}  Visibility", icon::EYE)];
-            kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
+            if styled {
+                kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
+            } else {
+                kit::seg(ui, tab, &[(0, &tabs[0]), (2, &tabs[2])]);
+            }
             ui.add_space(8.0);
-            let label = |ui: &mut egui::Ui, name: &str| {
-                ui.add_sized([150.0, 22.0], egui::Label::new(name));
-            };
-            egui::ScrollArea::vertical().max_height(360.0).min_scrolled_height(220.0).show(ui, |ui| match *tab {
+            let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
+            let tall = (ui.ctx().content_rect().height() - 330.0).clamp(220.0, 560.0);
+            egui::ScrollArea::vertical().id_salt(("study", *tab)).max_height(tall).min_scrolled_height(tall).show(ui, |ui| match *tab {
                 0 => {
                     if !inputs.is_empty() {
                         for k in study.params.len()..inputs.len() {
@@ -1698,7 +1795,10 @@ impl App {
                             });
                         }
                     }
-                    if let Some(def) = def {
+                    if let Some(specs) = specs {
+                        typed_inputs(ui, specs, &mut study.params);
+                    }
+                    if let Some(def) = def.filter(|_| specs.is_none()) {
                         study.params.resize(def.params.len(), 0.0);
                         for (k, (name, default)) in def.params.iter().enumerate() {
                             if study.params[k] <= 0.0 {
@@ -1706,7 +1806,7 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 label(ui, name);
-                                if matches!(def.id, "sr" | "smc") && *name == "Timeframe" {
+                                if def.id == "sr" && *name == "Timeframe" {
                                     // The pivots stay on this timeframe's numbers on every chart.
                                     let at = openview::indicators::structure::PIVOT_LOCKS.iter().find(|l| f64::from(l.0) == study.params[k].round()).map_or("Daily", |l| l.1);
                                     egui::ComboBox::from_id_salt(("lock", k)).selected_text(at).show_ui(ui, |ui| {
@@ -1720,9 +1820,9 @@ impl App {
                                         ui.selectable_value(&mut study.params[k], 1.0, "To cents, like a sheet");
                                         ui.selectable_value(&mut study.params[k], 2.0, "None, like TradingView");
                                     });
-                                } else if matches!(def.id, "sr" | "smc") && *name == "Levels" {
+                                } else if def.id == "sr" && *name == "Levels" {
                                     ui.add(egui::DragValue::new(&mut study.params[k]).range(1.0..=5.0).speed(0.05).custom_formatter(|v, _| format!("R1–R{0:.0} and S1–S{0:.0}", v)));
-                                } else if name.starts_with("Show ") || matches!(*name, "Auto threshold" | "Delete old / broken boxes") {
+                                } else if name.starts_with("Show ") {
                                     // Switches: 1 on, 2 off.
                                     let mut on = study.params[k] < 1.5;
                                     if ui.checkbox(&mut on, "").changed() {
@@ -1765,13 +1865,22 @@ impl App {
                             });
                         }
                     }
-                    ui.horizontal(|ui| {
-                        label(ui, "Offset (bars)");
-                        ui.add(egui::DragValue::new(&mut study.offset).range(-500..=500).speed(0.2));
-                    });
+                    if study.id == "sr" {
+                        ui.horizontal(|ui| {
+                            label(ui, "Yesterday's table");
+                            ui.checkbox(&mut self.state.pivot_table, "");
+                        });
+                        own_levels = ui.button(format!("{}  Type your own levels", icon::RULER)).clicked();
+                    }
+                    if !plots.is_empty() {
+                        ui.horizontal(|ui| {
+                            label(ui, "Offset (bars)");
+                            ui.add(egui::DragValue::new(&mut study.offset).range(-500..=500).speed(0.2));
+                        });
+                    }
                 }
                 1 => {
-                    let zones: &[&str] = if boxes { &["Rising boxes", "Falling boxes"] } else { &[] };
+                    let zones: &[&str] = if boxes { rows } else { &[] };
                     for (j, name) in plots.iter().copied().chain(zones.iter().copied()).enumerate() {
                         if study.styles.len() <= j {
                             study.styles.resize(j + 1, Default::default());
@@ -1828,14 +1937,17 @@ impl App {
             });
             ui.separator();
             if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
-                *study = Study::new(&study.id, def.map(|d| d.defaults()).unwrap_or_default());
+                *study = Study { height: study.height, ..Study::standard(&study.id) };
             }
         });
         if *study != before {
             self.views[self.active].dirty = true;
         }
-        if !open {
+        if !open || own_levels {
             self.editing = None;
+        }
+        if own_levels {
+            self.show_levels();
         }
     }
 
@@ -1880,88 +1992,18 @@ impl App {
         self.alert_open &= open && !done;
     }
 
-    fn smc_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("smc-t"), self.smc_open);
-        if t <= 0.0 {
-            return;
-        }
-        let mut open = true;
-        let before = self.state.smc.clone();
-        let smc = &mut self.state.smc;
-        dialog(ctx, "Structure and zones", "smc", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            let tall = ui.ctx().content_rect().height() - 160.0;
-            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                kit::width(ui, 520.0);
-                // One card each: the switch on top, its look underneath.
-                for (name, explain, item) in smc.items() {
-                    kit::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(name).font(bold(14.0))).on_hover_text(explain);
-                            help(ui, explain);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut item.on, name));
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.color_edit_button_srgb(&mut item.color).on_hover_text("Colour");
-                            ui.checkbox(&mut item.label, format!("{}  Label", icon::TAG)).on_hover_text("Show its name on the chart");
-                            line_controls(ui, &mut item.width, &mut item.dash);
-                        });
-                    });
-                }
-                kit::group(ui, "Sizes", |ui| {
-                    let row = |ui: &mut egui::Ui, name: &str, explain: &str, w: egui::DragValue| {
-                        kit::row(ui, icon::RULER, name, "", |ui| {
-                            help(ui, explain);
-                            ui.add(w).on_hover_text("Drag, or double-click to type");
-                        });
-                    };
-                    const SWING: &str = "Candles on each side that make a swing point. Bigger shows fewer, stronger points.";
-                    const LEG: &str = "Candles after a high or low before it counts as a swing point. Bigger shows fewer, stronger breaks.";
-                    row(ui, "BOS / CHoCH internal", LEG, egui::DragValue::new(&mut smc.bos_len).range(2..=500));
-                    row(ui, "BOS / CHoCH swing", LEG, egui::DragValue::new(&mut smc.swing_structure_len).range(2..=500));
-                    row(ui, "Order block swing", LEG, egui::DragValue::new(&mut smc.ob_len).range(2..=500));
-                    row(ui, "Order blocks shown", "Only the newest ones that price has not used up.", egui::DragValue::new(&mut smc.ob_show).range(1..=50));
-                    row(ui, "Gaps shown", "Only the newest gaps that are still open.", egui::DragValue::new(&mut smc.fvg_show).range(1..=250));
-                    row(ui, "HH / LL swing", SWING, egui::DragValue::new(&mut smc.swing_len).range(2..=500));
-                    row(ui, "Zone range swing", SWING, egui::DragValue::new(&mut smc.range_len).range(2..=500));
-                    row(ui, "Fibonacci reversal", "How far price must turn, in average candle ranges (ATR 10), to start a new swing.", egui::DragValue::new(&mut smc.fib_deviation).range(0.1..=50.0).speed(0.1));
-                    row(ui, "Fibonacci depth", "Candles used to find the swing points.", egui::DragValue::new(&mut smc.fib_depth).range(2..=500));
-                });
-                if ui.button(format!("{}  Fibonacci levels and layout", icon::STAIRS)).clicked() {
-                    self.fib_open = true;
-                }
-                if ui.button(format!("{}  Reset colours and sizes", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
-                    let on: Vec<bool> = smc.items().iter().map(|i| i.2.on).collect();
-                    *smc = Default::default();
-                    for ((_, _, item), on) in smc.items().into_iter().zip(on) {
-                        item.on = on;
-                    }
-                }
-            });
-        });
-        if *smc != before {
-            self.views.iter_mut().for_each(|v| v.dirty = true);
-        }
-        self.smc_open &= open;
-    }
-
     fn fib_window(&mut self, ctx: &egui::Context) {
         let t = motion::presence(ctx, egui::Id::unique("fib-t"), self.fib_open);
         if t <= 0.0 {
             return;
         }
         let mut open = true;
-        let before = self.state.smc.clone();
         let smc = &mut self.state.smc;
-        let page_id = egui::Id::unique("fib-page");
-        // 0 Auto Fib Retracement, 1 Auto Fib Extension, 2 drawn by you: each has its own look.
-        let mut page: u8 = ctx.data(|m| m.get_temp(page_id)).unwrap_or(0);
-        dialog(ctx, "Fibonacci", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let tall = ui.ctx().content_rect().height() - 160.0;
             egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
                 kit::width(ui, 520.0);
-                kit::seg(ui, &mut page, &[(0, "Retracement"), (1, "Extension"), (2, "Drawn by you")]);
-                ui.add_space(6.0);
-                fib_controls(ui, match page { 1 => &mut smc.fib_ext_style, 2 => &mut smc.fib_drawn, _ => &mut smc.fib_style });
+                fib_controls(ui, &mut smc.fib_drawn);
                 kit::heading(ui, "Fibonacci levels");
                 if kit::phone(ui.ctx()) {
                     // Two lines a level: a phone has no room for five columns.
@@ -1995,17 +2037,11 @@ impl App {
                 }
                 if ui.button(format!("{}  Reset Fibonacci", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                     let fresh = openview::smc::Smc::default();
-                    (smc.fib_levels, smc.fib_style, smc.fib_ext_style, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_style, fresh.fib_ext_style, fresh.fib_drawn);
+                    (smc.fib_levels, smc.fib_drawn) = (fresh.fib_levels, fresh.fib_drawn);
                 }
             });
         });
-        ctx.data_mut(|m| m.insert_temp(page_id, page));
-        if *smc != before {
-            self.views.iter_mut().for_each(|v| v.dirty = true);
-        }
         self.fib_open &= open;
-        // One sheet at a time: this one takes over from Structure and zones.
-        self.smc_open &= !self.fib_open;
     }
 
     fn colours_window(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -2064,7 +2100,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new("Zone and structure colours are under Structure and zones.").size(12.0));
+            ui.label(RichText::new("Zone and structure colours are in each indicator's settings.").size(12.0));
         });
         self.colours_open &= open;
     }
@@ -2238,17 +2274,6 @@ impl App {
     }
 
     fn charts(&mut self, ui: &mut egui::Ui, pal: Palette, cells: &[(usize, Rect)]) {
-        // "Auto Fib Retracement" from the list, an old layout or an agent is the
-        // chart's own TradingView-style set, not a second indicator.
-        for (k, pane) in self.state.layout.panes.iter_mut().enumerate() {
-            for (id, on) in [("autofib", &mut self.state.smc.fib.on), ("autofib_ext", &mut self.state.smc.fib_ext.on)] {
-                if pane.studies.iter().any(|s| s.id == id) {
-                    pane.studies.retain(|s| s.id != id);
-                    *on = true;
-                    self.views[k].dirty = true;
-                }
-            }
-        }
         let count = self.state.layout.count;
         // The drawing bars and the label box sit over the chart in use.
         let full = cells.iter().find(|c| c.0 == self.active).or(cells.first()).map_or_else(|| ui.available_rect_before_wrap(), |c| c.1);
@@ -2354,15 +2379,6 @@ impl App {
                     }
                     Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
                     Action::MoveTags(at) => self.state.docks.tags = Some(at),
-                    Action::HideFib(ext) => {
-                        if ext {
-                            self.state.smc.fib_ext.on = false;
-                        } else {
-                            self.state.smc.fib.on = false;
-                        }
-                    }
-                    Action::OpenFib => self.fib_open = true,
-                    Action::FibFill => self.state.smc.fib_style.fill ^= true,
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2417,7 +2433,7 @@ impl App {
             self.alert_open,
             self.settings.is_some(),
             self.levels_open,
-            self.smc_open,
+            self.fib_open,
             self.colours_open,
             self.agent_open,
             self.account_open,
@@ -2446,7 +2462,7 @@ impl App {
             self.settings = None;
         }
         self.levels_open &= !on(5);
-        self.smc_open &= !on(6);
+        self.fib_open &= !on(6);
         self.colours_open &= !on(7);
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
@@ -2696,7 +2712,6 @@ impl eframe::App for App {
         self.update_window(&ctx);
         self.fib_window(&ctx);
         self.news_window(&ctx, pal);
-        self.smc_window(&ctx);
         self.colours_window(&ctx, pal);
         self.agent_window(&ctx);
         self.pine_window(&ctx);

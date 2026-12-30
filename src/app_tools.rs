@@ -248,7 +248,7 @@ impl App {
                 What::Candles(key, count) => match self.bars.get(key).filter(|b| !b.is_empty()) {
                     Some(bars) => {
                         let source = if key.0.src == Source::Mt5 { "MetaTrader 5" } else { "Binance" };
-                        Some(Ok(format!("{} ({source}) {}{}{}", key.0.name, TIMEFRAMES[key.1].0, rows(bars, *count), swings(bars, self.state.smc.swing_len))))
+                        Some(Ok(format!("{} ({source}) {}{}{}", key.0.name, TIMEFRAMES[key.1].0, rows(bars, *count), swings(bars, 5))))
                     }
                     None => match self.nodata.get(key) {
                         Some(why) => Some(Err(failed(why))),
@@ -449,7 +449,7 @@ impl App {
         let study = p.studies.get(k).ok_or("no such index; see indicators list")?;
         let all = self.bars.get(&self.key(i)).map_or(&[][..], Vec::as_slice);
         let bars = &all[..self.views[i].replay.unwrap_or(all.len()).min(all.len())];
-        let out = openview::study::run(&self.state.custom, study, bars, p.tf);
+        let out = openview::study::run(&self.state.custom, study, bars, p.tf, &self.own_candles(i, study));
         if out.plots.is_empty() {
             return Ok("this indicator draws zones or marks, not values; get_chart lists them".into());
         }

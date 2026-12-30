@@ -9,10 +9,8 @@ import json, math, pathlib, subprocess, sys, tempfile, warnings
 import numpy as np, pandas as pd, talib as T, pandas_ta_classic as P, ta, tulipy as U
 from finta import TA as F
 from scipy.signal import argrelextrema
-from smartmoneyconcepts import smc
 from talipp.indicators import ZigZag
 from talipp.indicators.ZigZag import PivotType
-from talipp.indicators.FibonacciRetracement import FibonacciRetracement as Fib
 from talipp.ohlcv import OHLCV
 from backtesting.test import GOOG, EURUSD
 
@@ -92,6 +90,11 @@ def refs(df):
     for i, k in enumerate([20, 40, 60, 80, 100, 120]):
         add("ma_ribbon", "TA-Lib", lambda: T.EMA(c, k), i)
     add("ema_cross", "TA-Lib", lambda: T.EMA(c, 9), 0); add("ema_cross", "TA-Lib", lambda: T.EMA(c, 21), 1)
+    def crossings():
+        a, z = T.SMA(c, 9), T.SMA(c, 21)
+        d, b = a - z, np.r_[np.nan, (a - z)[:-1]]
+        return np.where(((d > 0) & (b <= 0)) | ((d < 0) & (b >= 0)), a, np.nan)
+    add("sma_cross", "TradingView rule", crossings, 2)
     add("sma_cross", "TA-Lib", lambda: T.SMA(c, 9), 0); add("sma_cross", "TA-Lib", lambda: T.SMA(c, 21), 1)
     for i, k in enumerate([3, 5, 8, 10, 12, 15, 30, 35, 40, 45, 50, 60]):
         add("gmma", "TA-Lib", lambda: T.EMA(c, k), i)
@@ -470,64 +473,7 @@ def add_talib(add, o, h, l, c, v, C):
 
 # Structure studies that now follow TradingView scripts (LuxAlgo SMC, Auto fib with the
 # ZigZag library, Pivot Points Standard, MSB-OB); tests/tradingview.rs checks them.
-TRADINGVIEW = ("fvg", "orderblocks", "bos", "sr", "autofib", "msb_ob")
-
-
-def zone_refs(df, ours):
-    """Studies that draw boxes and levels: {id: (library, expected set, our set)}."""
-    d = df.reset_index(drop=True).rename(columns=str.lower)
-    n = len(d)
-    h, l = d.high.values, d.low.values
-    num = lambda x: round(float(x), 9)
-    # Ours: (start, top, bottom, bullish) plus (end, label) for breaks.
-    mine = {i: {(z[0], num(z[2]), num(z[3]), z[4]) for z in ours[i]["zones"]} for i in ("fvg", "orderblocks", "sr", "autofib")}
-    mine["bos"] = {(z[0], z[1], num(z[2]), z[4], z[5]) for z in ours["bos"]["zones"]}
-    want = {}
-
-    f = smc.fvg(d)
-    want["fvg"] = ("smartmoneyconcepts", {(i, num(f.Top[i]), num(f.Bottom[i]), bool(f.FVG[i] == 1)) for i in f.index[f.FVG.notna() & (f.MitigatedIndex == 0)]})
-
-    # smartmoneyconcepts keeps prices as float32: give it data that float32 holds exactly enough.
-    sw = smc.swing_highs_lows(d, swing_length=5)
-    ob = smc.ob(d, sw)
-    live = ob.index[ob.OB.notna() & (ob.MitigatedIndex == 0)]
-    top = lambda i: max(ob.Top[i], ob.Bottom[i])
-    bottom = lambda i: min(ob.Top[i], ob.Bottom[i])
-    want["orderblocks"] = ("smartmoneyconcepts", {(i, num(top(i)), num(bottom(i)), bool(ob.OB[i] == 1)) for i in live})
-
-    b = smc.bos_choch(d, sw)
-    rows = set()
-    for i in b.index[b.BOS.notna() | b.CHOCH.notna()]:
-        choch = not math.isnan(b.CHOCH[i])
-        # It keeps the level as float32, so a close exactly on the level can count as a break.
-        level, up = round(float(b.Level[i]), 6), (b.CHOCH[i] if choch else b.BOS[i]) == 1
-        broke = next(j for j in range(i + 2, n) if (d.close[j] > level if up else d.close[j] < level))
-        rows.add((i, broke, num(b.Level[i]), bool((b.CHOCH[i] if choch else b.BOS[i]) == 1), "CHoCH" if choch else "BOS"))
-    want["bos"] = ("smartmoneyconcepts", rows)
-
-    fh, fl = T.FRACTAL(h, l, 10, 10)  # flags sit on the confirming bar
-    highs = np.flatnonzero(np.nan_to_num(fh)) - 10
-    lows = np.flatnonzero(np.nan_to_num(fl)) - 10
-    want["sr"] = ("TA-Lib", {(int(i), num(h[i]), num(h[i]), False) for i in highs} | {(int(i), num(l[i]), num(l[i]), True) for i in lows})
-
-    hh, ll = T.MAX(h, 150)[-1], T.MIN(l, 150)[-1]
-    hi = n - 150 + int(np.argmax(h[-150:]))
-    lo = n - 150 + int(np.argmin(l[-150:]))
-    up = lo < hi
-    a, z = (hh, ll) if up else (ll, hh)
-    ratios = [0.0] + [getattr(Fib, k) for k in ("R0_236", "R0_382", "R0_5", "R0_618", "R0_786", "R1")]
-    want["autofib"] = ("TA-Lib + talipp ratios", {(min(hi, lo), num(a + (z - a) * r), num(a + (z - a) * r), bool(up)) for r in ratios})
-
-    return {k: (lib, expected, mine[k]) for k, (lib, expected) in want.items()}
-
-
-def same_zones(expected, got):
-    """Equal sets, allowing the float32 rounding inside smartmoneyconcepts."""
-    a, b = sorted(expected), sorted(got)
-    return len(a) == len(b) > 0 and all(
-        all(abs(x - y) <= 1e-6 * max(1, abs(x)) if isinstance(x, float) else x == y for x, y in zip(p, q))
-        for p, q in zip(a, b)
-    )
+TRADINGVIEW = ("smc", "sr", "autofib", "msb_ob")
 
 
 def compare(got, want):
@@ -556,12 +502,6 @@ def main():
             tried = [(lib, *compare(got, s)) for lib, s in candidates]
             good = [lib for lib, ok, _ in tried if ok]
             results.setdefault((ind, plot), {})[name] = (good, "; ".join(f"{lib}: {d}" for lib, ok, d in tried if not ok))
-        for ind, (lib, expected, got) in zone_refs(df, ours).items():
-            if ind in TRADINGVIEW:
-                continue
-            ok = same_zones(expected, got)
-            detail = "" if ok else f"{lib}: expected {len(expected)}, got {len(got)}, common {len(expected & got)}"
-            results.setdefault((ind, 0), {})[name] = ([lib] if ok else [], detail)
         # Checked against TradingView's own scripts in tests/tradingview.rs.
         for ind in TRADINGVIEW:
             results.setdefault((ind, 0), {})[name] = (["TradingView script"], "")
@@ -610,7 +550,7 @@ def report(ids, matched, results, none):
         "## Checked against TradingView scripts", "",
         "`cargo test --test tradingview` compares these with what the TradingView script gives on the same candles.", "",
         "| Indicator | TradingView script |", "|---|---|",
-        "| `orderblocks`, `fvg`, `bos` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |",
+        "| `smc` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |",
         "| `autofib` | Auto fib retracement with TradingView's ZigZag library |",
         "| `sr` | Pivot Points Standard, Traditional |",
         "| `msb_ob` | Market Structure Break & Order Block |",

@@ -1,7 +1,7 @@
 //! Price-structure studies: order blocks, gaps, swings, pivots.
 
 use super::math::{nans, S};
-use super::{smc_rules, Output, Plot, Style, Zone};
+use super::{Output, Plot, Style, Zone};
 use crate::core::Bar;
 
 /// Bars that are the strict extreme of `k` neighbours on each side.
@@ -20,86 +20,6 @@ fn pivot_points(b: &[Bar], k: usize) -> (Vec<usize>, Vec<usize>) {
         }
     }
     (hi, lo)
-}
-
-/// Order block colours from the owner's TradingView setup: green bullish, magenta bearish,
-/// swing (major) blocks darker and internal (minor) ones lighter.
-pub const OB_COLOURS: [[u8; 3]; 4] = [[76, 175, 80], [240, 98, 146], [27, 94, 32], [136, 14, 79]];
-
-/// Order blocks as LuxAlgo's Smart Money Concepts draws them (see `smc_rules`): the newest
-/// `swing_show` swing blocks under the newest `internal_show` internal ones. Internal blocks
-/// are `minor`. A count of 0 leaves that kind out.
-pub fn order_blocks_with(b: &[Bar], o: &smc_rules::Options, internal_show: usize, swing_show: usize) -> Output {
-    let n = b.len();
-    let s = smc_rules::run_with(b, o);
-    let zone = |k: &smc_rules::Block, minor: bool| {
-        let c = OB_COLOURS[usize::from(!k.bullish) + if minor { 0 } else { 2 }];
-        Zone { start: k.bar, end: n - 1, top: k.high.max(k.low), bottom: k.high.min(k.low), bullish: k.bullish, label: "OB", minor, color: Some(c), level: false, fill: false }
-    };
-    let mut zones: Vec<Zone> = s.swing_blocks.iter().take(swing_show).rev().map(|k| zone(k, false)).collect();
-    zones.extend(s.blocks.iter().take(internal_show).rev().map(|k| zone(k, true)));
-    Output { zones, ..Default::default() }
-}
-
-/// Internal order blocks only, as before (`len` the internal length).
-pub fn order_blocks(b: &[Bar], len: usize, show: usize) -> Output {
-    order_blocks_with(b, &smc_rules::Options { internal_len: len, ..Default::default() }, show, 0)
-}
-
-/// Fair value gap colours from the owner's TradingView setup: blue bullish, orange bearish.
-pub const FVG_COLOURS: [[u8; 3]; 2] = [[41, 98, 255], [255, 152, 0]];
-
-/// Fair value gaps as LuxAlgo's Smart Money Concepts draws them: each box runs from the
-/// middle candle to `extend` bars after the third, until price fills it.
-pub fn fair_value_gaps_with(b: &[Bar], show: usize, extend: usize, auto_threshold: bool) -> Output {
-    let n = b.len();
-    let zones = smc_rules::run_with(b, &smc_rules::Options { gap_threshold: auto_threshold, ..Default::default() })
-        .gaps
-        .iter()
-        .take(show)
-        .rev()
-        .map(|g| Zone { start: g.bar, end: (g.bar + 1 + extend).min(n - 1), top: g.near.max(g.far), bottom: g.near.min(g.far), bullish: g.bullish, label: "FVG", minor: false, color: Some(FVG_COLOURS[usize::from(!g.bullish)]), level: false, fill: false })
-        .collect();
-    Output { zones, ..Default::default() }
-}
-
-pub fn fair_value_gaps(b: &[Bar], show: usize) -> Output {
-    fair_value_gaps_with(b, show, 1, true)
-}
-
-/// Equal highs (EQH) and lows (EQL) as lines between the two swing points.
-pub fn equal_highs_lows(b: &[Bar], len: usize, threshold: f64) -> Output {
-    let s = smc_rules::run_with(b, &smc_rules::Options { equal_len: len, equal_threshold: threshold, ..Default::default() });
-    let zones = s
-        .equals
-        .iter()
-        .map(|e| {
-            let v = (e.from_price + e.to_price) / 2.0;
-            Zone { start: e.from, end: e.to, top: v, bottom: v, bullish: !e.high, label: if e.high { "EQH" } else { "EQL" }, minor: true, color: Some(if e.high { [242, 54, 69] } else { [8, 153, 129] }), level: false, fill: false }
-        })
-        .collect();
-    Output { zones, ..Default::default() }
-}
-
-/// Breaks of structure and changes of character as LuxAlgo's Smart Money Concepts draws
-/// them: internal ones (`minor`) and swing ones.
-pub fn break_of_structure(b: &[Bar], internal: usize, swing: usize) -> Output {
-    let s = smc_rules::run(b, internal, swing);
-    let zone = |x: &smc_rules::Break, minor: bool| Zone {
-        start: x.from,
-        end: x.to,
-        top: x.level,
-        bottom: x.level,
-        bullish: x.bullish,
-        label: if x.choch { "CHoCH" } else { "BOS" },
-        minor,
-        color: None,
-        level: false,
-        fill: false,
-    };
-    let mut zones: Vec<Zone> = s.internal.iter().map(|x| zone(x, true)).chain(s.swing.iter().map(|x| zone(x, false))).collect();
-    zones.sort_by_key(|z| (z.end, z.start));
-    Output { zones, ..Default::default() }
 }
 
 /// TradingView's Pivot Points Standard, Traditional type: levels from the previous period's
@@ -293,40 +213,6 @@ pub fn zigzag(b: &[Bar], dev: f64) -> Output {
         }
     }
     Output { plots: vec![Plot { name: "ZigZag", values: z, style: Style::Line }], ..Default::default() }
-}
-
-fn ratio_label(r: f64) -> &'static str {
-    const NAMES: [(f64, &str); 12] = [
-        (0.0, "0"), (0.236, "0.236"), (0.382, "0.382"), (0.5, "0.5"), (0.618, "0.618"), (0.786, "0.786"),
-        (1.0, "1"), (1.272, "1.272"), (1.618, "1.618"), (2.618, "2.618"), (3.618, "3.618"), (4.236, "4.236"),
-    ];
-    NAMES.iter().find(|x| (x.0 - r).abs() < 1e-9).map_or("", |x| x.1)
-}
-
-/// TradingView's Auto Fib Retracement: the levels across the last zigzag leg, 0 at its end.
-pub fn auto_fib(b: &[Bar], deviation: f64, depth: usize) -> Output {
-    let mut zones = Vec::new();
-    if let Some((i, j, from, to)) = crate::overlays::swing_fib(b, deviation, depth) {
-        let up = to > from;
-        for l in crate::smc::LEVELS.iter().filter(|l| l.on) {
-            let y = to + (from - to) * l.ratio;
-            let label = ratio_label(l.ratio);
-            zones.push(Zone { start: i.min(j), end: b.len() - 1, top: y, bottom: y, bullish: up, label, minor: false, color: Some(l.color), level: true, fill: true });
-        }
-    }
-    Output { zones, ..Default::default() }
-}
-
-/// TradingView's Auto fib extension: the last leg but one measured on from the last swing point.
-pub fn auto_fib_extension(b: &[Bar], deviation: f64, depth: usize) -> Output {
-    let mut zones = Vec::new();
-    if let Some((at, from, to, start)) = crate::overlays::swing_ext(b, deviation, depth) {
-        for l in crate::smc::shown(&crate::smc::LEVELS, true) {
-            let y = start + (to - from) * l.ratio;
-            zones.push(Zone { start: at[2], end: b.len() - 1, top: y, bottom: y, bullish: to > from, label: ratio_label(l.ratio), minor: false, color: Some(l.color), level: true, fill: true });
-        }
-    }
-    Output { zones, ..Default::default() }
 }
 
 pub enum Pivot {

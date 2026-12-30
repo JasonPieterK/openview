@@ -1,3 +1,4 @@
+use super::inputs::{self, spec, Kind, Spec};
 use super::math::*;
 use super::{extra, structure};
 use super::{Indicator, Output, Plot, Style};
@@ -303,76 +304,45 @@ fn schaff(x: &[f64], len: usize, fast: usize, slow: usize) -> S {
     let k = smooth(stoch(&m, &m, &m, len));
     smooth(stoch(&k, &k, &k, len))
 }
-/// MSB-OB as TradingView draws it: boxes, MSB lines with their labels and the zigzag,
-/// within TradingView's limits of 500 boxes, 500 lines and 50 labels.
-fn msb_output(b: &[Bar], len: usize, fib: f64) -> Output {
-    msb_output_with(b, len, fib, true, true)
-}
-
-/// `zigzag`: draw the zigzag; `delete`: remove boxes price closed through.
-fn msb_output_with(b: &[Bar], len: usize, fib: f64, zigzag: bool, delete: bool) -> Output {
-    use super::{msb, Art};
-    let n = b.len();
-    if n == 0 {
-        return Output::default();
-    }
-    let m = msb::run_with(b, len, fib.clamp(0.0, 1.0), delete);
-    // Colours of the person's TradingView setup: magenta and pink for bearish order and
-    // breaker / mitigation blocks, dark and light green for bullish ones; the name in white
-    // at the box's right end, ten bars past the newest bar as the script draws it.
-    let fill = |kind: &str| -> [u8; 4] {
-        match kind {
-            "Be-OB" => [174, 61, 127, 200],
-            "Bu-OB" => [62, 141, 96, 200],
-            k if k.starts_with("Be") => [246, 153, 208, 200],
-            _ => [153, 218, 184, 200],
-        }
-    };
-    let skip = m.boxes.len().saturating_sub(500);
-    let mut art: Vec<Art> = m.boxes[skip..]
-        .iter()
-        .map(|x| Art::Box { a: (x.left as f64 - 0.5, x.top), b: (x.right as f64, x.bottom), fill: Some(fill(x.kind)), border: None, text: x.kind.into(), ink: if x.kind.ends_with("OB") { [255, 255, 255, 255] } else { [0, 0, 0, 255] }, halign: 1 })
-        .collect();
-    let (up, down, leg) = ([76, 175, 80, 255], [244, 67, 54, 255], [61, 99, 221, 255]);
-    // Lines in the order they were drawn: zigzag legs and breaks, newest 500.
-    let mut lines: Vec<(usize, Art)> = m.legs.iter().filter(|_| zigzag).map(|&(a, z)| (a.0.max(z.0), Art::Line { a: (a.0 as f64, a.1), b: (z.0 as f64, z.1), color: leg, width: 1.0, left: false, right: false })).collect();
-    lines.extend(m.breaks.iter().map(|x| (x.to, Art::Line { a: (x.from as f64, x.level), b: (x.to as f64, x.level), color: if x.bullish { up } else { down }, width: 2.0, left: false, right: false })));
-    lines.sort_by_key(|l| l.0);
-    let skip = lines.len().saturating_sub(500);
-    art.extend(lines.into_iter().skip(skip).map(|l| l.1));
-    let skip = m.breaks.len().saturating_sub(50);
-    art.extend(m.breaks[skip..].iter().map(|x| Art::Text { at: (x.label_at as f64, x.level), text: "MSB".into(), ink: if x.bullish { up } else { down }, back: None, side: if x.bullish { 1 } else { -1 } }));
-    Output { art, ..Default::default() }
-}
-
-/// Smart Money Concept's settings, in order: on/off switches are 1 on, 2 off.
-pub const SMC_PARAMS: [(&str, f64); 22] = [
-    ("Show internal structure", 1.0),
-    ("Internal length", 5.0),
-    ("Show swing structure", 1.0),
-    ("Swing length", 50.0),
-    ("Show internal order blocks", 1.0),
-    ("Internal order blocks", 5.0),
-    ("Show swing order blocks", 1.0),
-    ("Swing order blocks", 5.0),
-    ("Order block filter", 1.0),
-    ("Order block mitigation", 1.0),
-    ("Show equal highs / lows", 1.0),
-    ("Bars confirmation", 3.0),
-    ("Threshold", 0.1),
-    ("Show fair value gaps", 1.0),
-    ("Auto threshold", 1.0),
-    ("Extend FVG", 5000.0),
-    ("Show MSB & OB", 1.0),
-    ("ZigZag length", 9.0),
-    ("Fib factor", 0.33),
-    ("Show support / resistance", 1.0),
-    ("Timeframe", 2.0),
-    ("Levels", 3.0),
+/// TradingView's "Moving average crossover": the script's settings and the two that its
+/// `timeframe` and `timeframe_gaps` add.
+pub const CROSS_SPECS: [Spec; 4] = [
+    spec("Settings", "Short MA length", Kind::Whole(1.0, 5000.0), 9.0),
+    spec("Settings", "Long MA length", Kind::Whole(1.0, 5000.0), 21.0),
+    spec("Calculation", "Timeframe", Kind::Timeframe, 0.0),
+    spec("Calculation", "Wait for timeframe closes", Kind::Switch, 1.0),
 ];
 
-pub(super) fn msb_part(b: &[Bar], len: usize, fib: f64) -> Output {
-    msb_output(b, len, fib)
+pub(super) fn crossover(b: &[Bar], p: &[f64], own: super::higher::Own) -> Output {
+    let (short, long, secs, wait) = (n(p[0]), n(p[1]), p[2] as i64, p[3] >= 0.5);
+    let chart = |values: [S; 3]| {
+        let [a, z, x] = values;
+        out(vec![line("Short MA", a), line("Long MA", z), Plot { name: "Cross", values: x, style: Style::Crosses }])
+    };
+    let lines = |c: &[f64]| {
+        let (a, z) = (sma(c, short), sma(c, long));
+        let mut x = nans(c.len());
+        for (i, _) in crate::overlays::crosses(&a, &z) {
+            x[i] = a[i];
+        }
+        [a, z, x]
+    };
+    if b.is_empty() || secs <= super::higher::step(b) {
+        return chart(lines(&px(b).c));
+    }
+    // A higher timeframe: each of its candles gives one value, on the chart candle that ends it.
+    let spans = super::higher::spans(b, secs, own);
+    let values = lines(&spans.iter().map(|s| s.bar.c).collect::<Vec<_>>());
+    chart(values.map(|v| {
+        let mut on = nans(b.len());
+        for (k, (s, v)) in spans.iter().zip(v).enumerate() {
+            // The running candle has no close yet.
+            if let Some((_, end)) = s.over.filter(|_| k + 1 < spans.len() || !wait) {
+                on[end] = v;
+            }
+        }
+        on
+    }))
 }
 
 macro_rules! ind {
@@ -387,6 +357,11 @@ const VT: &str = "Volatility";
 const VO: &str = "Volume";
 const ST: &str = "Structure";
 const SS: &str = "Statistics";
+
+static SMC_PARAMS: [(&str, f64); super::luxalgo_smc::SPECS.len()] = inputs::params(&super::luxalgo_smc::SPECS);
+static MSB_PARAMS: [(&str, f64); super::msb::SPECS.len()] = inputs::params(&super::msb::SPECS);
+static FIB_PARAMS: [(&str, f64); super::auto_fib::SPECS.len()] = inputs::params(&super::auto_fib::SPECS);
+static CROSS_PARAMS: [(&str, f64); CROSS_SPECS.len()] = inputs::params(&CROSS_SPECS);
 
 pub static ALL: &[Indicator] = &[
     // ---- moving averages ----
@@ -513,10 +488,7 @@ pub static ALL: &[Indicator] = &[
         let c = px(b).c;
         out(vec![line("Fast", ema(&c, n(p[0]))), line("Slow", ema(&c, n(p[1])))])
     }),
-    ind!("sma_cross", "Moving Average Crossover", MA, true, [("Fast", 9.0), ("Slow", 21.0)], |b, p| {
-        let c = px(b).c;
-        out(vec![line("Fast", sma(&c, n(p[0]))), line("Slow", sma(&c, n(p[1])))])
-    }),
+    Indicator { id: "sma_cross", name: "Moving average crossover", category: MA, overlay: true, params: &CROSS_PARAMS, calc: |b, p| crossover(b, p, &[]) },
     ind!("gmma", "Guppy Multiple Moving Average", MA, true, [], |b, _| {
         let c = px(b).c;
         let names = ["S3", "S5", "S8", "S10", "S12", "S15", "L30", "L35", "L40", "L45", "L50", "L60"];
@@ -1119,31 +1091,22 @@ pub static ALL: &[Indicator] = &[
         }))], &[20.0, 80.0])
     }),
     // ---- market structure ----
-    // As on the owner's TradingView: internal and swing blocks, 5 of each; filter 1 ATR,
-    // 2 cumulative mean range; mitigation 1 High/Low, 2 Close.
-    ind!("orderblocks", "Order Blocks", ST, true, [("Internal length", 5.0), ("Internal order blocks", 5.0), ("Swing order blocks", 5.0), ("Swing length", 50.0), ("Order block filter", 1.0), ("Order block mitigation", 1.0)], |b, p| {
-        let o = super::smc_rules::Options { internal_len: n(p[0]), swing_len: n(p[3]), atr_filter: p[4] < 1.5, close_mitigation: p[5] >= 1.5, ..Default::default() };
-        structure::order_blocks_with(b, &o, n(p[1]), n(p[2]))
-    }),
-    // Extend: bars past the third candle (the owner's 5000 runs to the right edge).
-    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 250.0), ("Extend FVG", 5000.0), ("Auto threshold", 1.0)], |b, p| structure::fair_value_gaps_with(b, n(p[0]), n(p[1]), p[2] < 1.5)),
-    Indicator { id: "smc", name: "Smart Money Concept", category: ST, overlay: true, params: &SMC_PARAMS, calc: |b, p| super::smc_output(b, None, p) },
-    ind!("bos", "Break of Structure", ST, true, [("Internal", 5.0), ("Swing", 50.0)], |b, p| structure::break_of_structure(b, n(p[0]), n(p.get(1).copied().unwrap_or(50.0)))),
+    Indicator { id: "smc", name: "Smart Money Concepts [LuxAlgo]", category: ST, overlay: true, params: &SMC_PARAMS, calc: |b, p| super::luxalgo_smc::output(b, p, &[]) },
     // 1 Auto, 2 day, 3 week, 4 month, 5 year; anything else (an old layout's swing length) is Auto.
     // Timeframe: 1 Auto, 2 Daily, 3 Weekly, 4 Monthly, 5 Yearly, 6 1H, 7 4H (see
     // `structure::PIVOT_LOCKS`). The chart swaps in the locked timeframe's own candles where it
     // has them (`pivots_locked`); here the chart's candles are grouped instead.
-    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0)], |b, p| {
+    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0), ("Show names", 1.0)], |b, p| {
         let every = match n(p[0]) { k @ 2..=7 => k - 1, _ => 0 };
         // Rounding: 1 to cents like a hand-kept sheet, 2 none (TradingView).
         structure::pivots_chart(b, every, n(p[1]), n(p[2]), p[3] < 1.5)
     }),
-    ind!("msb_ob", "Market Structure Break & Order Block", ST, true, [("ZigZag length", 9.0), ("Fib factor", 0.33), ("Show zigzag", 1.0), ("Delete old / broken boxes", 1.0)], |b, p| msb_output_with(b, n(p[0]), p[1], p[2] < 1.5, p[3] < 1.5)),
+    Indicator { id: "msb_ob", name: "Market Structure Break & Order Block", category: ST, overlay: true, params: &MSB_PARAMS, calc: |b, p| super::msb::output(b, p) },
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),
     ind!("fractals", "Williams Fractals", ST, true, [], |b, _| structure::swings(b, 2)),
     ind!("zigzag", "Zig Zag", ST, true, [("Deviation %", 1.0)], |b, p| structure::zigzag(b, p[0])),
-    ind!("autofib", "Auto Fibonacci Retracement", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib(b, p[0].min(50.0), n(p.get(1).copied().unwrap_or(10.0)))),
-    ind!("autofib_ext", "Auto Fibonacci Extension", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib_extension(b, p[0].min(50.0), n(p[1]))),
+    Indicator { id: "autofib", name: "Auto fib retracement", category: ST, overlay: true, params: &FIB_PARAMS, calc: |b, p| super::auto_fib::output(b, p, false) },
+    Indicator { id: "autofib_ext", name: "Auto Fibonacci Extension", category: ST, overlay: true, params: &FIB_PARAMS, calc: |b, p| super::auto_fib::output(b, p, true) },
     ind!("pivots", "Pivot Points (standard)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Standard)),
     ind!("pivots_fib", "Pivot Points (Fibonacci)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Fibonacci)),
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),

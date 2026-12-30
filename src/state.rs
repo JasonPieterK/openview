@@ -76,6 +76,10 @@ impl Study {
     pub fn new(id: &str, params: Vec<f64>) -> Study {
         Study { id: id.into(), params, ..Study::default() }
     }
+    /// As the list adds it: its defaults.
+    pub fn standard(id: &str) -> Study {
+        Study::new(id, crate::indicators::whole(id, &[]))
+    }
     pub fn hidden_on(&self, tf: usize) -> bool {
         self.off || self.hidden_tfs & 1u32.checked_shl(tf as u32).unwrap_or(0) != 0
     }
@@ -113,8 +117,8 @@ impl Default for Pane {
             tf: 3,
             kind: ChartType::Candles,
             studies: vec![
-                Study::new("sma_cross", vec![9.0, 21.0]),
-                Study::new("rsi", vec![14.0]),
+                Study::standard("sma_cross"),
+                Study::standard("rsi"),
             ],
             compare: None,
             log: false,
@@ -307,7 +311,7 @@ impl Default for State {
             watch_change: true,
             check_updates: true,
             pivot_day: 2,
-            pivot_table: true,
+            pivot_table: false,
             levels: BTreeMap::new(),
             favorites: Vec::new(),
             archive: BTreeMap::new(),
@@ -318,13 +322,13 @@ impl Default for State {
 }
 
 impl State {
-    /// One tap: moving average cross, RSI, structure, zones, Fibonacci and levels.
+    /// One tap: moving average cross, RSI, Smart Money Concepts, Fibonacci and pivot levels, in
+    /// the look of the person's TradingView chart.
     pub fn apply_setup(&mut self, pane: usize) {
-        let study = |id: &str, params: &[f64]| Study::new(id, params.to_vec());
         if let Some(p) = self.layout.panes.get_mut(pane) {
-            p.studies = vec![study("sma_cross", &[9.0, 21.0]), study("rsi", &[14.0])];
+            p.studies = crate::upgrade::daily_setup();
         }
-        self.smc.switch_all_on();
+        self.smc.watermark.on = true;
     }
 
     /// Whether an indicator sits in the Archive group: where it starts, unless it was moved.
@@ -361,6 +365,7 @@ impl State {
     /// Clamp anything a hand-edited or old file could get wrong.
     pub fn sanitize(&mut self) {
         self.smc.sanitize();
+        crate::upgrade::state(self);
         self.tiles = self.tiles.take().filter(|t| t.valid());
         self.saved_tiles.retain(|_, t| t.valid());
         self.opening_tf = self.opening_tf.filter(|k| *k < crate::core::TIMEFRAMES.len());

@@ -17,6 +17,7 @@ pub mod oauth;
 pub mod overlays;
 pub mod pine;
 pub mod smc;
+pub mod upgrade;
 pub mod state;
 pub mod study;
 pub mod tiles;

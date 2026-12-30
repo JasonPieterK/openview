@@ -7,10 +7,10 @@ Reproduce: `python tests/compare.py`.
 
 | Result | Indicators |
 |---|---|
-| Match a public library | 150 |
-| Match a published formula or TradingView script (no library has the same definition) | 32 |
-| Not verified | 0 |
-| Total | 182 |
+| Match a public library | 154 |
+| Match a published formula or TradingView script (no library has the same definition) | 30 |
+| Not verified (`autofib_ext`) | 1 |
+| Total | 185 |
 
 If any one series of an indicator has only a formula, it counts as formula.
 
@@ -20,7 +20,7 @@ If any one series of an indicator has only a formula, it counts as formula.
 
 | Indicator | TradingView script |
 |---|---|
-| `orderblocks`, `fvg`, `bos` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |
+| `smc` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |
 | `autofib` | Auto fib retracement with TradingView's ZigZag library |
 | `sr` | Pivot Points Standard, Traditional |
 | `msb_ob` | Market Structure Break & Order Block |
@@ -65,7 +65,6 @@ so old marks can change. TradingView draws them the same way.
 | `bbw` | ta |
 | `bias` | pandas-ta |
 | `bop` | TA-Lib |
-| `bos` | TradingView script |
 | `brar` | pandas-ta |
 | `cci` | TA-Lib |
 | `cfo` | pandas-ta |
@@ -88,6 +87,10 @@ so old marks can change. TradingView draws them the same way.
 | `dx` | TA-Lib |
 | `elder_ray` | TA-Lib, TradingView rule, finta |
 | `ema` | TA-Lib, pandas-ta |
+| `ema9` | TA-Lib, pandas-ta |
+| `ema21` | TA-Lib, pandas-ta |
+| `ema34` | TA-Lib, pandas-ta |
+| `ema90` | TA-Lib, pandas-ta |
 | `ema_cross` | TA-Lib |
 | `entropy` | pandas-ta |
 | `envelope` | TA-Lib |
@@ -97,7 +100,6 @@ so old marks can change. TradingView draws them the same way.
 | `force` | TA-Lib, ta |
 | `fractals` | TA-Lib, Williams rule |
 | `frama` | TA-Lib |
-| `fvg` | TradingView script |
 | `fwma` | pandas-ta |
 | `gator` | pandas-ta |
 | `gmma` | TA-Lib |
@@ -142,7 +144,7 @@ so old marks can change. TradingView draws them the same way.
 | `net_volume` | TradingView rule |
 | `nvi` | TA-Lib, TradingView rule, ta |
 | `obv` | TA-Lib |
-| `orderblocks` | TradingView script |
+| `smc` | TradingView script |
 | `pct_return` | pandas-ta |
 | `pdist` | pandas-ta |
 | `percentrank` | TradingView rule |

@@ -6,7 +6,7 @@
 //! repository; only their output is kept here.
 
 use openview::core::Bar;
-use openview::indicators::{by_id, msb, smc_rules};
+use openview::indicators::{by_id, luxalgo_smc as smc, msb, specs, inputs};
 use serde_json::Value;
 
 fn sets() -> Vec<(String, Vec<Bar>, Value)> {
@@ -69,6 +69,8 @@ fn moving_average_crossover() {
     for (name, bars, e) in sets() {
         let o = by_id("sma_cross").unwrap().run(&bars, &by_id("sma_cross").unwrap().defaults());
         let crosses: Vec<usize> = openview::overlays::crosses(&o.plots[0].values, &o.plots[1].values).into_iter().map(|c| c.0).collect();
+        let marked: Vec<usize> = (0..bars.len()).filter(|&i| o.plots[2].values[i].is_finite()).collect();
+        assert_eq!(marked, crosses, "{name}: a cross on each");
         let want: Vec<usize> = e["crosses"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
         assert_eq!(crosses, want, "{name}");
     }
@@ -102,8 +104,12 @@ fn smart_money_concepts() {
     for (name, bars, e) in sets() {
         for cut in e["smc"].as_array().unwrap() {
             let k = cut["cut"].as_u64().unwrap() as usize;
-            let s = smc_rules::run(&bars[..k], 5, 50);
-            let breaks = |got: &[smc_rules::Break], want: &Value, what: &str| {
+            let mut p = by_id("smc").unwrap().defaults();
+            inputs::set(specs("smc").unwrap(), &mut p, smc::GAPS, "Fair Value Gaps", 1.0);
+            let s = smc::find(&bars[..k], &smc::Settings::read(&p), &[]);
+            let internal: Vec<smc::Break> = s.events.iter().filter_map(|e| if let smc::Event::Internal(x) = e { Some(*x) } else { None }).collect();
+            let swing: Vec<smc::Break> = s.events.iter().filter_map(|e| if let smc::Event::Swing(x) = e { Some(*x) } else { None }).collect();
+            let breaks = |got: &[smc::Break], want: &Value, what: &str| {
                 let want = rows(want);
                 assert_eq!(got.len(), want.len(), "{name} at {k}: {what} count");
                 for (g, w) in got.iter().zip(&want) {
@@ -115,10 +121,10 @@ fn smart_money_concepts() {
                     assert!(same, "{name} at {k}: {what} {g:?} against {w:?}");
                 }
             };
-            breaks(&s.internal, &cut["internal"], "internal break");
-            breaks(&s.swing, &cut["swing"], "swing break");
+            breaks(&internal, &cut["internal"], "internal break");
+            breaks(&swing, &cut["swing"], "swing break");
             let want = rows(&cut["blocks"]);
-            let shown: Vec<_> = s.blocks.iter().take(5).collect();
+            let shown: Vec<_> = s.internal_blocks.iter().take(5).collect();
             assert_eq!(shown.len(), want.len(), "{name} at {k}: blocks");
             for (g, w) in shown.iter().zip(&want) {
                 assert!(g.bar as u64 == w[0].as_u64().unwrap() && close(g.high, w[1].as_f64().unwrap()) && close(g.low, w[2].as_f64().unwrap()) && g.bullish == w[3].as_bool().unwrap(), "{name} at {k}: block {g:?} against {w:?}");

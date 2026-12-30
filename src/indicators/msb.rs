@@ -1,5 +1,9 @@
-//! Market Structure Break & Order Block ("MSB-OB" on TradingView), written in Rust from a
-//! description of that script's rules so that it gives the same output.
+// This source code is subject to the terms of the Mozilla Public License 2.0 at
+// https://mozilla.org/MPL/2.0/
+// © EmreKb
+
+//! "Market Structure Break & Order Block" ("MSB-OB") by EmreKb on TradingView, in Rust, with
+//! the script's settings and defaults. This file stays under the Mozilla Public License 2.0.
 //!
 //! - A zigzag of `len` bars: the trend turns down when a low is the lowest of the last
 //!   `len` lows, and up when a high is the highest of the last `len` highs. Each turn stores
@@ -12,7 +16,76 @@
 //!   the move inside the leg) and a breaker or mitigation block, each reaching 10 bars past
 //!   the newest bar. A close through a box of a kind removes the oldest box of that kind.
 
+use super::inputs::{beside, points, rgb, spec, Kind, Reader, Spec, SIZES};
+use super::{Art, Output, Rgba, Zone};
 use crate::core::Bar;
+
+const GREEN: f64 = rgb(76, 175, 80, 0);
+const RED: f64 = rgb(255, 82, 82, 0);
+const GREEN_FILL: f64 = rgb(76, 175, 80, 70);
+const RED_FILL: f64 = rgb(255, 82, 82, 70);
+
+pub const SETTINGS: &str = "Settings";
+pub const BU_OB: &str = "Bu-OB Display Settings";
+pub const BE_OB: &str = "Be-OB Display Settings";
+pub const BU_BB: &str = "Bu-BB & Bu-MB Display Settings";
+pub const BE_BB: &str = "Be-BB & Be-MB Display Settings";
+
+/// The script's settings with its names, order and defaults.
+pub const SPECS: [Spec; 17] = [
+    spec(SETTINGS, "ZigZag Length", Kind::Whole(1.0, 500.0), 9.0),
+    spec(SETTINGS, "Show Zigzag", Kind::Switch, 1.0),
+    spec(SETTINGS, "Fib Factor for breakout confirmation", Kind::Number(0.0, 1.0, 0.01), 0.33),
+    spec(SETTINGS, "Text Size", Kind::Pick(&SIZES), 0.0),
+    spec(SETTINGS, "Delete Old/Broken Boxes", Kind::Switch, 1.0),
+    spec(BU_OB, "Color", Kind::Colour, GREEN_FILL),
+    beside(BU_OB, "Border Color", Kind::Colour, GREEN),
+    beside(BU_OB, "Text Color", Kind::Colour, GREEN),
+    spec(BE_OB, "Color", Kind::Colour, RED_FILL),
+    beside(BE_OB, "Border Color", Kind::Colour, RED),
+    beside(BE_OB, "Text Color", Kind::Colour, RED),
+    spec(BU_BB, "Color", Kind::Colour, GREEN_FILL),
+    beside(BU_BB, "Border Color", Kind::Colour, GREEN),
+    beside(BU_BB, "Text Color", Kind::Colour, GREEN),
+    spec(BE_BB, "Color", Kind::Colour, RED_FILL),
+    beside(BE_BB, "Border Color", Kind::Colour, RED),
+    beside(BE_BB, "Text Color", Kind::Colour, RED),
+];
+
+/// What the script draws, within its limits of 500 boxes, 500 lines and 50 labels.
+pub fn output(b: &[Bar], values: &[f64]) -> Output {
+    let n = b.len();
+    if n == 0 {
+        return Output::default();
+    }
+    let mut r = Reader::new(values);
+    let (len, zigzag, fib, size, delete) = (r.at(), r.on(), r.num(), points(r.at()), r.on());
+    // Fill, border and text of bullish and bearish order blocks, then of breakers.
+    let looks: [[Rgba; 3]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| r.colour()));
+    let m = run_with(b, len, fib, delete);
+    let skip = m.boxes.len().saturating_sub(500);
+    let mut out = Output::default();
+    for x in &m.boxes[skip..] {
+        let [fill, border, ink] = looks[usize::from(!x.bullish) + if x.kind.ends_with("OB") { 0 } else { 2 }];
+        out.art.push(Art::Box { a: (x.left as f64, x.top), b: (x.right as f64, x.bottom), fill: Some(fill), border: Some(border).filter(|c| c[3] > 0), text: x.kind.into(), ink, halign: 1, size });
+        out.marks.push(Zone { start: x.left, end: x.right.min(n - 1), top: x.top, bottom: x.bottom, bullish: x.bullish, label: x.kind, minor: false, color: None, level: false, fill: false });
+    }
+    let (up, down, blue) = ([76, 175, 80, 255], [255, 82, 82, 255], [41, 98, 255, 255]);
+    // Lines in the order they were drawn: zigzag legs and breaks, newest 500.
+    let line = |a: (usize, f64), b: (usize, f64), color: Rgba, width: f32| Art::Line { a: (a.0 as f64, a.1), b: (b.0 as f64, b.1), color, width, left: false, right: false, dash: 0 };
+    let mut lines: Vec<(usize, Art)> = m.legs.iter().filter(|_| zigzag).map(|&(a, z)| (a.0.max(z.0), line(a, z, blue, 1.0))).collect();
+    lines.extend(m.breaks.iter().map(|x| (x.to, line((x.from, x.level), (x.to, x.level), if x.bullish { up } else { down }, 2.0))));
+    lines.sort_by_key(|l| l.0);
+    let skip = lines.len().saturating_sub(500);
+    out.art.extend(lines.into_iter().skip(skip).map(|l| l.1));
+    let skip = m.breaks.len().saturating_sub(50);
+    for x in &m.breaks[skip..] {
+        let (ink, side) = if x.bullish { (up, 1) } else { (down, -1) };
+        out.art.push(Art::Text { at: (x.label_at as f64, x.level), text: "MSB".into(), ink, back: None, side, size: points(1) });
+        out.marks.push(Zone { start: x.from.min(x.to), end: x.to.max(x.from), top: x.level, bottom: x.level, bullish: x.bullish, label: "MSB", minor: false, color: None, level: false, fill: false });
+    }
+    out
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MsbBox {
