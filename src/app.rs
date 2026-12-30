@@ -2721,7 +2721,11 @@ impl eframe::App for App {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).extend();
+                    // As wide as its words, but a long message wraps.
+                    let words = self.toast_shown.0.as_deref().unwrap_or_default();
+                    let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
+                    ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
+                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
                     if let Some(text) = &self.toast_shown.0 {
                         ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
                     }

@@ -71,6 +71,10 @@ pub struct Deal {
     pub reason: u8,
 }
 
+/// What the helper says of a request that found its work already done; not a failure.
+pub const UNCHANGED: &str = "already set";
+pub const GONE: &str = "already closed";
+
 /// The mark OpenView puts on its own orders.
 pub const MAGIC: u64 = 560_142;
 
@@ -391,31 +395,63 @@ mod tests {
         let thread = std::thread::spawn(move || run(rx, out));
         let gold = Symbol::new(Source::Mt5, "XAUUSD");
         tx.send(Msg::Want(Want { charts: vec![(gold.clone(), 0)], watch: vec![gold] })).unwrap();
-        let wait = |want: &dyn Fn(&Event) -> bool| loop {
-            let e = events.recv_timeout(Duration::from_secs(20)).expect("helper event");
-            if want(&e) {
-                return e;
+        // The account and the answers come from separate helpers, in any order, so what the
+        // account last held is kept while waiting for an answer.
+        let held = std::cell::RefCell::new((Vec::new(), Vec::new()));
+        let next = |until: Instant| {
+            let e = events.recv_timeout(until.saturating_duration_since(Instant::now())).expect("helper event");
+            match &e {
+                Event::Positions(p) => held.borrow_mut().0 = p.clone(),
+                Event::Resting(r) => held.borrow_mut().1 = r.clone(),
+                _ => {}
             }
+            e
+        };
+        let wait = |want: &dyn Fn(&Event) -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let e = next(until);
+                if want(&e) {
+                    return e;
+                }
+            }
+        };
+        let account = |want: &dyn Fn(&[Position], &[Resting]) -> bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while !want(&held.borrow().0, &held.borrow().1) {
+                next(until);
+            }
+            held.borrow().clone()
         };
         wait(&|e| matches!(e, Event::History(..)));
         tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(1, true, _)));
-        let Event::Positions(p) = wait(&|e| matches!(e, Event::Positions(p) if !p.is_empty())) else { unreachable!() };
+        let (p, _) = account(&|p, _| !p.is_empty());
         assert_eq!((p[0].volume, p[0].sl, p[0].buy), (0.1, 1990.0, true));
         tx.send(Msg::Order(2, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(2, true, _)));
+        // The same stops again: MetaTrader's 10025 "No changes" is done, not failed.
+        tx.send(Msg::Order(21, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(21, true, why) if why == UNCHANGED));
+        tx.send(Msg::Order(22, Order::Modify { ticket: p[0].ticket, sl: 2100.0, tp: 0.0 })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(22, false, why) if why.starts_with("Stop loss or take profit")));
         tx.send(Msg::Order(3, Order::Close { ticket: p[0].ticket, volume: 0.0 })).unwrap();
-        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(3, true, _)));
-        wait(&|e| matches!(e, Event::Positions(p) if p.is_empty()));
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(3, true, why) if why.is_empty()));
+        account(&|p, _| p.is_empty());
+        // Closed meanwhile, by a stop or in the terminal: nothing is left to do.
+        for (id, order) in [(23, Order::Close { ticket: p[0].ticket, volume: 0.0 }), (24, Order::Modify { ticket: p[0].ticket, sl: 0.0, tp: 0.0 }), (25, Order::Cancel { ticket: 1 })] {
+            tx.send(Msg::Order(id, order)).unwrap();
+            assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(got, true, why) if got == id && why == GONE));
+        }
         tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(4, false, _)));
         tx.send(Msg::Order(5, Order::Pending { symbol: "XAUUSD".into(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 1890.0, tp: 1950.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(5, true, _)));
-        let Event::Resting(r) = wait(&|e| matches!(e, Event::Resting(r) if !r.is_empty())) else { unreachable!() };
+        let (_, r) = account(&|_, r| !r.is_empty());
         assert_eq!((r[0].buy, r[0].stop, r[0].price, r[0].sl, r[0].magic), (true, false, 1900.0, 1890.0, MAGIC));
         tx.send(Msg::Order(6, Order::Cancel { ticket: r[0].ticket })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(6, true, _)));
-        wait(&|e| matches!(e, Event::Resting(r) if r.is_empty()));
+        account(&|_, r| r.is_empty());
         drop(tx);
         thread.join().unwrap();
     }

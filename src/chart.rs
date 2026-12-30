@@ -2,8 +2,9 @@
 
 use crate::extras::{self, Tag};
 use crate::motion;
+use crate::order_pad;
 use crate::trade_lines;
-use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
+use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, Source, TIMEFRAMES};
@@ -1656,43 +1657,28 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut ticket: Option<Rect> = None;
     // One press to the order box: sell at bid, volume, buy at ask.
     if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
-        if view.replay.is_none() && rect.width() > 320.0 && area[3] >= 48.0 {
-            let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
-                let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let down = res.is_pointer_button_down_on();
-                let fill = if down { fill.lerp_to_gamma(Color32::BLACK, 0.35) } else if res.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
-                let body = if down { at.shrink(2.0) } else { at };
-                let p = ui.painter();
-                p.rect_filled(body, 6.0, fill);
-                p.text(body.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, label, bold(15.0), Color32::WHITE);
-                p.text(body.center() + vec2(0.0, 10.0), Align2::CENTER_CENTER, price(value), mono(13.0), Color32::WHITE);
-                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                res.clicked()
-            };
-            let wide = ((plot_right - pos.x - 100.0) / 2.0).clamp(90.0, 150.0);
-            let size = vec2(wide, 48.0);
-            let block = vec2(size.x * 2.0 + 92.0, 48.0);
-            let below = pos.y + 54.0;
-            let moved = cx.ticket_at;
-            let pos = moved.map_or(pos, |at| place(at, block));
-            ticket = Some(Rect::from_min_size(pos, block));
-            if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
-                actions.push(Action::MoveTicket(at));
-            }
-            if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0 }));
-            }
-            let mut v = t.volume;
-            let step = if t.step > 0.0 { t.step } else { 0.01 };
-            let at = Rect::from_min_size(pos + vec2(size.x + 6.0, 10.0), vec2(64.0, 28.0));
-            if ui.put(at, egui::DragValue::new(&mut v).speed(step).range(step..=10_000.0).max_decimals(3)).on_hover_text("Volume in lots").changed() {
+        let room = vec2(area[2], area[3]);
+        if let Some(size) = order_pad::size(room, crate::kit::finger()).filter(|_| view.replay.is_none()) {
+            let at = cx.ticket_at.map_or(pos, |at| place(at, size.all));
+            ticket = Some(Rect::from_min_size(at, size.all));
+            let id = ui.scope_id().with((cx.index, "order-pad"));
+            let done = order_pad::show(ui, pal, at, size, t, (bid, ask), id);
+            if let Some(v) = done.volume {
                 actions.push(Action::Volume(v));
             }
-            if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0 }));
+            if let Some(buy) = done.order {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy, volume: None, sl: 0.0, tp: 0.0 }));
             }
-            if moved.is_none() {
-                pos_y = below;
+            // It snaps to the edges and the middle, so the pointer's own way is kept apart.
+            if let Some(by) = done.moved {
+                let raw = ui.data(|d| d.get_temp::<Pos2>(id)).unwrap_or(at) + by;
+                ui.data_mut(|d| d.insert_temp(id, raw));
+                actions.push(Action::MoveTicket(openview::state::snapped([raw.x, raw.y], area, [size.all.x, size.all.y], 18.0)));
+            } else {
+                ui.data_mut(|d| d.remove::<Pos2>(id));
+            }
+            if cx.ticket_at.is_none() {
+                pos_y = at.y + size.all.y + 6.0;
             }
         }
     }

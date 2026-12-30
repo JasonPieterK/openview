@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Buy and Sell are larger, never see-through, and have the lots between them: press the number to type it, or use 0.1, 0.5, 1 and the step buttons. Works on phones, small charts and the desktop; drag its edge to move it.
+- Actions on many positions no longer call "No changes" an error: "Done: 11 changed, 1 already set". A position closed meanwhile counts as already closed and is never reopened by Reverse. A real failure names the trade and the reason, and more of the broker's reasons are in plain words.
 - Support, resistance and pivot names have no box behind them and stand in the middle of the chart you see, also while you move and zoom. The running period's lines cross the whole chart and past ones are hidden; both can be changed under Settings > Chart and in the indicator's settings.
 - The pointer is an open hand on the chart and a closed one while you drag it (Windows showed a four-way arrow), a pointing hand on everything you can press, and an arrow over plain words.
 - Many open trades: their lines get thinner and fainter, and ones that lie together share a line and a tag with the count, lots and profit. Point at or tap the tag to see and close each. Dragging a shared stop or target asks once for all of them.

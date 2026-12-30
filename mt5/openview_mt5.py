@@ -23,21 +23,37 @@ FRAMES = {
 REASONS = {
     10004: "The price moved (requote). Try again.",
     10006: "The broker rejected the order.",
+    10012: "The broker did not answer in time. Check MetaTrader 5 before trying again.",
+    10013: "The broker does not accept this request.",
     10014: "That volume is not allowed for this symbol.",
     10015: "The price is no longer valid. Try again.",
     10016: "Stop loss or take profit is on the wrong side or too close.",
     10017: "Trading is disabled for this account.",
     10018: "The market is closed.",
     10019: "Not enough free margin.",
+    10020: "The price moved. Try again.",
     10021: "No price right now.",
+    10024: "Too many requests at once. Wait a moment and try again.",
     10026: "The broker does not allow automated orders on this account.",
     10027: "Turn on Algo Trading in MetaTrader 5.",
+    10028: "The broker is still working on this trade. Try again.",
+    10029: "Too close to the market price: the broker has frozen this trade.",
     10031: "No connection to the broker.",
     10033: "Too many pending orders.",
     10034: "The volume limit for this symbol is reached.",
+    10038: "The volume to close is larger than the position.",
+    10039: "A close order for this position is already on its way.",
     10040: "Too many open positions.",
+    10042: "Only buying is allowed for this symbol.",
+    10043: "Only selling is allowed for this symbol.",
+    10044: "Only closing is allowed for this symbol.",
+    10045: "The broker closes the oldest position first (FIFO).",
+    10046: "This account cannot hold buys and sells of one symbol at once.",
 }
 DONE = (10008, 10009, 10010)
+# Not failures: what was asked for is already so. OpenView counts these texts apart.
+UNCHANGED, GONE = "already set", "already closed"
+ALREADY = {10025: UNCHANGED, 10036: GONE}
 ORDERS = ("order", "close", "modify", "pending", "cancel")
 
 
@@ -177,11 +193,7 @@ def send(request, info):
         result = mt5.order_send(dict(request, type_filling=filling))
         if result is None or result.retcode != 10030:  # 10030: unsupported filling mode
             break
-    if result is None:
-        return False, "MetaTrader did not answer: %s" % (mt5.last_error(),)
-    if result.retcode in DONE:
-        return True, ""
-    return False, REASONS.get(result.retcode, "%s (code %s)" % (result.comment, result.retcode))
+    return answer(result)
 
 
 def market(symbol, buy, volume, position=None, sl=0.0, tp=0.0):
@@ -230,6 +242,8 @@ def answer(result):
         return False, "MetaTrader did not answer: %s" % (mt5.last_error(),)
     if result.retcode in DONE:
         return True, ""
+    if result.retcode in ALREADY:
+        return True, ALREADY[result.retcode]
     return False, REASONS.get(result.retcode, "%s (code %s)" % (result.comment, result.retcode))
 
 
@@ -246,10 +260,12 @@ def trade(q):
     if cmd == "pending":
         return pending(q)
     if cmd == "cancel":
+        if not mt5.orders_get(ticket=int(q["ticket"])):
+            return True, GONE
         return answer(mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": int(q["ticket"])}))
     p = one_position(q["ticket"])
     if p is None:
-        return False, "That position is already closed."
+        return True, GONE
     if cmd == "close":
         return market(p.symbol, p.type != 0, q.get("volume") or p.volume, position=p.ticket)
     info = mt5.symbol_info(p.symbol)

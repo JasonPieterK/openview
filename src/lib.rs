@@ -30,6 +30,7 @@ mod cue;
 mod cursor;
 mod extras;
 mod motion;
+mod order_pad;
 mod theme;
 mod trade_lines;
 
