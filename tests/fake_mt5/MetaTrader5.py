@@ -122,9 +122,9 @@ def positions_get(ticket=None):
     return [p for p in _positions if ticket is None or p.ticket == ticket]
 
 
-def orders_get():
+def orders_get(ticket=None):
     _load()
-    return _orders
+    return [o for o in _orders if ticket is None or o.ticket == ticket]
 
 
 def history_deals_get(a, b):
@@ -151,6 +151,11 @@ def _order(req):
     if req["action"] == TRADE_ACTION_SLTP:
         for p in _positions:
             if p.ticket == req["position"]:
+                # As the real terminal answers when nothing would change.
+                if (p.sl, p.tp) == (req["sl"], req["tp"]):
+                    return NS(retcode=10025, comment="No changes")
+                if req["sl"] and (req["sl"] > p.price_current if p.type == 0 else req["sl"] < p.price_current):
+                    return NS(retcode=10016, comment="Invalid stops")
                 p.sl, p.tp = req["sl"], req["tp"]
         return NS(retcode=10009, comment="")
     if req["action"] == TRADE_ACTION_REMOVE:

@@ -2,7 +2,9 @@
 
 use crate::extras::{self, Tag};
 use crate::motion;
-use crate::theme::{bold, mono, ui_font, Palette, BUY, SELL};
+use crate::order_pad;
+use crate::trade_lines;
+use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
 use openview::core::{Bar, Source, TIMEFRAMES};
@@ -173,6 +175,8 @@ pub struct Trade {
     pub step: f64,
     /// Money per lot per 1.0 move; 0 until the terminal has said.
     pub per_unit: f64,
+    /// The account's currency, such as USD.
+    pub currency: String,
 }
 
 pub struct Ctx<'a> {
@@ -201,6 +205,10 @@ pub struct Ctx<'a> {
     pub levels: [f64; 6],
     /// Draw the grid lines.
     pub grid: bool,
+    /// Draw the support, resistance and pivot lines of finished periods.
+    pub past_levels: bool,
+    /// The running period's lines cross the whole chart.
+    pub long_levels: bool,
     /// Show the pivot table.
     pub table: bool,
     pub bid_ask: Option<(f64, f64)>,
@@ -920,8 +928,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             *cx.selected = Some(i);
         }
-    } else if !drawing_tool && view.grab.is_none() && hover.and_then(under).is_some() {
-        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    } else if !drawing_tool && view.grab.is_none() && resp.hovered() {
+        // An open hand over the chart, a closed one while it is held; a drawing is to be pressed.
+        let on = hover.and_then(under).is_some();
+        ctx.set_cursor_icon(if resp.is_pointer_button_down_on() { egui::CursorIcon::Grabbing } else if on { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grab });
     }
     let grabbing = view.grab.is_some();
     if resp.is_pointer_button_down_on() {
@@ -1044,7 +1054,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Zones under the candles. Pivot levels of the running period also give a price tag
     // on the axis, added with the others further down.
     let mut level_tags: Vec<Tag> = Vec::new();
-    let mut names: Vec<extras::Named> = Vec::new();
+    let mut lines: Vec<extras::LevelLine> = Vec::new();
     let light = pal.bg.r() as u32 + pal.bg.g() as u32 + pal.bg.b() as u32 > 3 * 128;
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
@@ -1066,6 +1076,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let color = look.color.map(extras::rgb).or(own).unwrap_or(if z.bullish { pal.up } else { pal.down });
             // Zones that are still open run to the price axis.
             let open = z.end + 1 >= n;
+            if z.level && !z.fill && !open && !cx.past_levels {
+                continue;
+            }
             let (a, b) = (x(z.start as f32), if open { plot_right } else { x(z.end as f32) });
             if pivots {
                 // Pivot points, drawn like the person's TradingView levels: the running
@@ -1079,11 +1092,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let ink = look.color.map_or(ink, extras::rgb);
                 if open {
                     let w = look.width.unwrap_or(if z.label == "P" { 4.0 } else { 2.4 });
-                    extras::stroked(&clip, vec![pos2(a, y), pos2(plot_right, y)], Stroke::new(w, line), look.dash);
-                    if y > main.top() && y < main.bottom() && s.params.get(4).is_none_or(|v| *v < 1.5) {
-                        names.push(extras::Named { x: a, y, name, ink, diamond });
-                    }
                     if y > main.top() && y < main.bottom() {
+                        // The names can be switched off in the indicator's inputs; the line stays.
+                        let name = if s.params.get(4).is_none_or(|v| *v < 1.5) { name } else { String::new() };
+                        lines.push(extras::LevelLine { x: if cx.long_levels { main.left() } else { a }, y, name, ink, diamond, line: Stroke::new(w, line), dash: look.dash });
                         level_tags.push(Tag { y, text: price(level), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
                     }
                 } else {
@@ -1105,6 +1117,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
         }
     }
+
+    // Every level's line; the names go over the candles further down.
+    let names = extras::level_lines(&clip, main, lines);
 
     // The newest candle shows the real price at once: a glide would show prices that never traded.
     let last = bars[n - 1];
@@ -1242,10 +1257,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
 
-    // Key levels, then every price label on the axis, last price included.
+    // The level names, then every price label on the axis, last price included.
     let values: [Option<f64>; 7] = std::array::from_fn(|k| cx.levels.get(k).copied().filter(|v| *v > 0.0).or(view.levels[k]));
     let mut list: Vec<Tag> = Vec::new();
-    extras::level_names(&painter.with_clip_rect(main), pal.bg, plot_right, names);
+    extras::level_names(&clip, names);
     let table = cx.table && pane.studies.iter().any(|s| s.id == "sr" && !s.hidden_on(pane.tf)) && view.day.is_some();
     let shown = motion::presence(ui.ctx(), egui::Id::unique(("pivot-table", cx.index)), table);
     if let Some(d) = view.day.filter(|_| shown > 0.0) {
@@ -1299,62 +1314,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
     // Open positions: entry, stop and target lines that drag like MetaTrader's.
     if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none()) {
-        for p in &t.positions {
-            let side = if p.buy { "Buy" } else { "Sell" };
-            let total = p.profit + p.swap;
-            for (k, (value, color, name)) in [(p.open, pal.accent, side), (p.sl, pal.down, "SL"), (p.tp, pal.up, "TP")].into_iter().enumerate() {
-                if value <= 0.0 {
-                    continue;
-                }
-                let held = ui.scope_id().with((cx.index, "line", p.ticket, k));
-                let dragged = ctx.data(|d| d.get_temp::<f32>(held));
-                let y = dragged.unwrap_or_else(|| scale.y(value));
-                if y < main.top() || y > main.bottom() {
-                    continue;
-                }
-                let line = Rect::from_x_y_ranges(rect.left() + 180.0..=plot_right, y - 5.0..=y + 5.0);
-                let res = ui.interact(line, held.with("hit"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
-                if res.dragged() {
-                    if let Some(at) = res.interact_pointer_pos() {
-                        ctx.data_mut(|d| d.insert_temp(held, at.y.clamp(main.top(), main.bottom())));
-                    }
-                }
-                if res.drag_stopped() {
-                    ctx.data_mut(|d| d.remove::<f32>(held));
-                    let to = scale.value(y);
-                    // Dragging the entry line sets the target on the winning side and the stop on the other.
-                    let (sl, tp) = match k {
-                        1 => (to, p.tp),
-                        2 => (p.sl, to),
-                        _ if (to > p.open) == p.buy => (p.sl, to),
-                        _ => (to, p.tp),
-                    };
-                    actions.push(Action::Trade(crate::app::trade::Ask::Modify { ticket: p.ticket, sl, tp }));
-                }
-                let stroke = Stroke::new(if res.hovered() || dragged.is_some() { 1.8 } else { 1.0 }, color);
-                painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], stroke);
-                let text = match k {
-                    0 => format!("{side} {}   {total:+.2}", crate::app::trade::lots(p.volume)),
-                    _ => {
-                        let at = scale.value(y);
-                        let money = (at - p.open) * if p.buy { 1.0 } else { -1.0 } * p.volume * t.per_unit;
-                        if t.per_unit > 0.0 { format!("{name} {}   {}{}", price(at), if money >= 0.005 { "+" } else { "" }, openview::core::money(money)) } else { format!("{name} {}", price(at)) }
-                    }
-                };
-                let g = painter.layout_no_wrap(text, mono(11.0), pal.panel);
-                let at = Rect::from_min_size(pos2(plot_right - g.size().x - 40.0, y - 9.0), vec2(g.size().x + 10.0, 18.0));
-                painter.rect_filled(at, 3.0, color);
-                painter.galley(at.min + vec2(5.0, (18.0 - g.size().y) / 2.0), g, pal.panel);
-                if k == 0 {
-                    let close = Rect::from_min_size(pos2(at.right() + 4.0, y - 9.0), vec2(18.0, 18.0));
-                    let res = ui.interact(close, held.with("close"), Sense::click()).on_hover_text("Close position");
-                    painter.rect_filled(close, 3.0, if res.hovered() { pal.down } else { pal.panel2 });
-                    painter.text(close.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink);
-                    if res.clicked() {
-                        actions.push(Action::Trade(crate::app::trade::Ask::Close(p.ticket)));
-                    }
-                }
-            }
+        let at = trade_lines::Place { painter: &painter, pal, main: Rect::from_min_max(main.min, pos2(plot_right, main.bottom())), index: cx.index, narrow };
+        if let Some(ask) = trade_lines::show(ui, &at, t, |v| scale.y(v), |y| scale.value(y)) {
+            actions.push(Action::Trade(ask));
         }
     }
 
@@ -1662,43 +1624,28 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut ticket: Option<Rect> = None;
     // One press to the order box: sell at bid, volume, buy at ask.
     if let (Some(t), Some((bid, ask)), false) = (&cx.trade, cx.bid_ask, cx.hide_ticket) {
-        if view.replay.is_none() && rect.width() > 320.0 && area[3] >= 48.0 {
-            let button = |ui: &mut egui::Ui, at: Rect, label: &str, value: f64, fill: Color32| {
-                let res = ui.interact(at, ui.scope_id().with((cx.index, label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let down = res.is_pointer_button_down_on();
-                let fill = if down { fill.lerp_to_gamma(Color32::BLACK, 0.35) } else if res.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
-                let body = if down { at.shrink(2.0) } else { at };
-                let p = ui.painter();
-                p.rect_filled(body, 6.0, fill);
-                p.text(body.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, label, bold(15.0), Color32::WHITE);
-                p.text(body.center() + vec2(0.0, 10.0), Align2::CENTER_CENTER, price(value), mono(13.0), Color32::WHITE);
-                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                res.clicked()
-            };
-            let wide = ((plot_right - pos.x - 100.0) / 2.0).clamp(90.0, 150.0);
-            let size = vec2(wide, 48.0);
-            let block = vec2(size.x * 2.0 + 92.0, 48.0);
-            let below = pos.y + 54.0;
-            let moved = cx.ticket_at;
-            let pos = moved.map_or(pos, |at| place(at, block));
-            ticket = Some(Rect::from_min_size(pos, block));
-            if let Some(at) = grip(ui, Rect::from_min_size(pos + vec2(block.x - 14.0, 12.0), vec2(14.0, 24.0)), "ticket", pos, block) {
-                actions.push(Action::MoveTicket(at));
-            }
-            if button(ui, Rect::from_min_size(pos, size), "SELL", bid, SELL) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0 }));
-            }
-            let mut v = t.volume;
-            let step = if t.step > 0.0 { t.step } else { 0.01 };
-            let at = Rect::from_min_size(pos + vec2(size.x + 6.0, 10.0), vec2(64.0, 28.0));
-            if ui.put(at, egui::DragValue::new(&mut v).speed(step).range(step..=10_000.0).max_decimals(3)).on_hover_text("Volume in lots").changed() {
+        let room = vec2(area[2], area[3]);
+        if let Some(size) = order_pad::size(room, crate::kit::finger()).filter(|_| view.replay.is_none()) {
+            let at = cx.ticket_at.map_or(pos, |at| place(at, size.all));
+            ticket = Some(Rect::from_min_size(at, size.all));
+            let id = ui.scope_id().with((cx.index, "order-pad"));
+            let done = order_pad::show(ui, pal, at, size, t, (bid, ask), id);
+            if let Some(v) = done.volume {
                 actions.push(Action::Volume(v));
             }
-            if button(ui, Rect::from_min_size(pos + vec2(size.x + 76.0, 0.0), size), "BUY", ask, BUY) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0 }));
+            if let Some(buy) = done.order {
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy, volume: None, sl: 0.0, tp: 0.0 }));
             }
-            if moved.is_none() {
-                pos_y = below;
+            // It snaps to the edges and the middle, so the pointer's own way is kept apart.
+            if let Some(by) = done.moved {
+                let raw = ui.data(|d| d.get_temp::<Pos2>(id)).unwrap_or(at) + by;
+                ui.data_mut(|d| d.insert_temp(id, raw));
+                actions.push(Action::MoveTicket(openview::state::snapped([raw.x, raw.y], area, [size.all.x, size.all.y], 18.0)));
+            } else {
+                ui.data_mut(|d| d.remove::<Pos2>(id));
+            }
+            if cx.ticket_at.is_none() {
+                pos_y = at.y + size.all.y + 6.0;
             }
         }
     }

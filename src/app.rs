@@ -1870,6 +1870,8 @@ impl App {
                             label(ui, "Yesterday's table");
                             ui.checkbox(&mut self.state.pivot_table, "");
                         });
+                        ui.checkbox(&mut self.state.long_levels, "Levels across the whole chart").on_hover_text("Off: they start with their own period");
+                        ui.checkbox(&mut self.state.past_levels, "Past levels").on_hover_text("Lines of the periods before");
                         own_levels = ui.button(format!("{}  Type your own levels", icon::RULER)).clicked();
                     }
                     if !plots.is_empty() {
@@ -2313,6 +2315,8 @@ impl App {
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 grid: self.state.grid,
+                past_levels: self.state.past_levels,
+                long_levels: self.state.long_levels,
                 table: self.state.pivot_table,
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
@@ -2323,6 +2327,7 @@ impl App {
                     volume: self.trade.volume_for(&key.0.name),
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
+                    currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2734,7 +2739,11 @@ impl eframe::App for App {
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).extend();
+                    // As wide as its words, but a long message wraps.
+                    let words = self.toast_shown.0.as_deref().unwrap_or_default();
+                    let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
+                    ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
+                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
                     if let Some(text) = &self.toast_shown.0 {
                         ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
                     }
@@ -2766,6 +2775,7 @@ impl eframe::App for App {
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
+        crate::cursor::finish(&ctx);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

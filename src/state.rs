@@ -200,6 +200,10 @@ pub struct State {
     pub corners: u8,
     pub blur: bool,
     pub grid: bool,
+    /// Support, resistance and pivot lines of finished periods.
+    pub past_levels: bool,
+    /// The running period's lines cross the whole chart; off, they start with their period.
+    pub long_levels: bool,
     /// Timeframe the charts open on; `None` keeps the last one.
     pub opening_tf: Option<usize>,
     pub start_home: bool,
@@ -306,6 +310,8 @@ impl Default for State {
             corners: 0,
             blur: true,
             grid: true,
+            past_levels: false,
+            long_levels: true,
             opening_tf: None,
             start_home: false,
             watch_change: true,

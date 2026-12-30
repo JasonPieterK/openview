@@ -55,6 +55,8 @@ pub(crate) enum Ask {
     Cancel(u64),
     Close(u64),
     Modify { ticket: u64, sl: f64, tp: f64 },
+    /// One stop loss or take profit price for several positions; None keeps each one's own.
+    Stops { tickets: Vec<u64>, sl: Option<f64>, tp: Option<f64> },
 }
 
 /// An order waiting for the person's yes.
@@ -97,6 +99,15 @@ impl Bulk {
     fn name(self) -> &'static str {
         Bulk::ALL.iter().find(|x| x.0 == self).map_or("", |x| x.2)
     }
+    /// What it did to a position.
+    fn done(self) -> &'static str {
+        match self {
+            Bulk::CloseAll | Bulk::CloseProfit | Bulk::CloseLoss => "closed",
+            Bulk::Half => "halved",
+            Bulk::Reverse => "reversed",
+            Bulk::Breakeven | Bulk::Stops => "changed",
+        }
+    }
     fn takes(self, p: &Position) -> bool {
         let profit = p.profit + p.swap;
         match self {
@@ -118,6 +129,8 @@ struct BulkBox {
     side: Option<bool>,
     sl: String,
     tp: String,
+    /// Whether `sl` and `tp` are typed as money.
+    in_money: bool,
 }
 
 /// The positions an action applies to: the ticked ones, or all when none is ticked.
@@ -157,7 +170,7 @@ fn price_for(entry: f64, buy: bool, volume: f64, per_unit: f64, gain: f64, digit
 }
 
 /// What a position wins at `level`; negative is a loss.
-fn gain_at(entry: f64, buy: bool, volume: f64, per_unit: f64, level: f64) -> f64 {
+pub(crate) fn gain_at(entry: f64, buy: bool, volume: f64, per_unit: f64, level: f64) -> f64 {
     (level - entry) * if buy { 1.0 } else { -1.0 } * volume * per_unit
 }
 
@@ -199,12 +212,61 @@ fn split_due(p: &Position, split: &mut Split, spec: &Spec) -> Option<f64> {
 }
 
 /// Requests still waiting from one bulk action, and how it went.
+#[derive(Default)]
 struct Batch {
     left: HashSet<u64>,
-    total: usize,
-    failed: usize,
-    why: String,
-    since: Instant,
+    /// The second halves of a reverse: the position is closed, the new one not yet open.
+    reopening: HashSet<u64>,
+    /// What happened to each one that worked, such as "closed".
+    verb: &'static str,
+    done: usize,
+    /// Found as asked for already: the stops set, or the position closed.
+    unchanged: usize,
+    gone: usize,
+    /// Left out, being too small to halve.
+    small: usize,
+    /// Each trade that failed, and why.
+    failed: Vec<(String, String)>,
+}
+
+impl Batch {
+    /// "Done: 11 changed, 1 already set", and every real failure with its trade and reason.
+    fn text(&self) -> String {
+        let parts: Vec<String> = [(self.done, self.verb), (self.unchanged, openview::mt5::UNCHANGED), (self.gone, openview::mt5::GONE), (self.small, "too small to halve")]
+            .into_iter()
+            .filter(|p| p.0 > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+        let done = if parts.is_empty() { "Nothing done".to_string() } else { format!("Done: {}", parts.join(", ")) };
+        if self.failed.is_empty() {
+            return done;
+        }
+        // One reason is said once, with the trades it stopped.
+        let mut why: Vec<(&str, Vec<&str>)> = Vec::new();
+        for (name, reason) in &self.failed {
+            match why.iter_mut().find(|w| w.0 == reason) {
+                Some(w) => w.1.push(name),
+                None => why.push((reason, vec![name])),
+            }
+        }
+        let mut out = format!("{done}, {} failed", self.failed.len());
+        for (reason, names) in why {
+            let more = if names.len() > 4 { format!(" and {} more", names.len() - 4) } else { String::new() };
+            out += &format!("\n{}{more}: {reason}", names[..names.len().min(4)].join(", "));
+        }
+        let text = format!("{out} [{}]", openview::errors::ORDER.code);
+        openview::errors::log(&text);
+        text
+    }
+}
+
+/// A request not yet answered.
+struct Sent {
+    at: Instant,
+    /// The position or order it touches; 0 for a new one.
+    ticket: u64,
+    /// The trade in words, for a message about it.
+    name: String,
 }
 
 #[derive(Default)]
@@ -223,13 +285,12 @@ pub(super) struct Trading {
     shown: Option<Ticket>,
     bulk: Option<BulkBox>,
     bulk_last: &'static str,
-    batch: Option<Batch>,
+    batches: Vec<Batch>,
     /// Ticked rows; bulk actions then touch only these.
     ticked: HashSet<u64>,
     /// The order to send once a reverse's close has succeeded.
     after: HashMap<u64, Order>,
-    /// Requests not yet answered: when each left and which position it touches.
-    sent: HashMap<u64, (Instant, u64)>,
+    sent: HashMap<u64, Sent>,
     pub values: HashMap<String, f64>,
     pub guards: bool,
     /// Loss limit and profit target as typed.
@@ -327,6 +388,34 @@ fn money(v: f64) -> String {
     if v >= 0.005 { format!("+{text}") } else { text }
 }
 
+/// A result with its currency: "+$163.95", "-€45.00", "+12.00 AUD".
+pub(crate) fn cash(v: f64, currency: &str) -> String {
+    let text = openview::core::money(v.abs());
+    let sign = match text.as_str() {
+        "0.00" => "",
+        _ if v > 0.0 => "+",
+        _ => "-",
+    };
+    let mark = match currency {
+        "USD" => "$",
+        "EUR" => "€",
+        "GBP" => "£",
+        "JPY" => "¥",
+        "IDR" => "Rp",
+        "" => "",
+        other => return format!("{sign}{text} {other}"),
+    };
+    format!("{sign}{mark}{text}")
+}
+
+/// A stop or target with what it is worth: "3546.00 · +$163.95".
+fn worth(at: f64, gain: Option<f64>, currency: &str) -> String {
+    match gain {
+        Some(v) => format!("{} · {}", price(at), cash(v, currency)),
+        None => price(at),
+    }
+}
+
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
 
 fn badge(ui: &mut egui::Ui, text: &str, color: Color32) {
@@ -339,23 +428,51 @@ impl Trading {
     /// The message for one answered request (a bulk action speaks once, at its end),
     /// and the order that waited for it.
     pub fn answered(&mut self, id: u64, ok: bool, why: &str) -> (Option<String>, Option<Order>) {
-        let next = self.after.remove(&id).filter(|_| ok);
-        let took = self.sent.remove(&id).map_or(0, |s| s.0.elapsed().as_millis());
-        if let Some(b) = self.batch.as_mut().filter(|b| b.left.contains(&id)) {
+        let already = ok && (why == openview::mt5::UNCHANGED || why == openview::mt5::GONE);
+        // A position that was closed already is not opened the other way.
+        let next = self.after.remove(&id).filter(|_| ok && !already);
+        let (took, name) = self.sent.remove(&id).map_or((0, String::new()), |s| (s.at.elapsed().as_millis(), s.name));
+        if let Some(b) = self.batches.iter_mut().find(|b| b.left.contains(&id)) {
             b.left.remove(&id);
-            if !ok {
-                b.failed += 1;
-                b.why = why.to_string();
-            }
-            if !b.left.is_empty() || next.is_some() {
+            if next.is_some() {
+                // Its second half is still to come.
                 return (None, next);
             }
-            let done = format!("{} of {} done in {} ms", b.total - b.failed, b.total, b.since.elapsed().as_millis());
-            let text = if b.failed == 0 { done } else { openview::errors::ORDER.report(&format!("{done}; {}", b.why)) };
-            self.batch = None;
-            return (Some(text), next);
+            match (ok, why) {
+                (true, openview::mt5::UNCHANGED) => b.unchanged += 1,
+                (true, openview::mt5::GONE) => b.gone += 1,
+                (true, _) => b.done += 1,
+                (false, _) if b.reopening.contains(&id) => b.failed.push((name, format!("closed, but not opened the other way. {why}"))),
+                (false, _) => b.failed.push((name, why.to_string())),
+            }
+            return (self.finished(), None);
         }
-        (Some(if ok { format!("Order done in {took} ms") } else { openview::errors::ORDER.report(why) }), next)
+        let text = match (ok, already) {
+            (true, true) => format!("Nothing to do: {why}"),
+            (true, false) => format!("Order done in {took} ms"),
+            _ if name.is_empty() => openview::errors::ORDER.report(why),
+            _ => openview::errors::ORDER.report(&format!("{name}: {why}")),
+        };
+        (Some(text), next)
+    }
+
+    /// The last word on a bulk action with nothing left to wait for.
+    fn finished(&mut self) -> Option<String> {
+        let k = self.batches.iter().position(|b| b.left.is_empty())?;
+        Some(self.batches.remove(k).text())
+    }
+
+    /// A trade in words: "Buy 0.1 XAUUSD #123".
+    fn name_of(&self, order: &Order) -> String {
+        let side = |buy: bool| if buy { "Buy" } else { "Sell" };
+        match order {
+            Order::Market { symbol, buy, volume, .. } | Order::Pending { symbol, buy, volume, .. } => format!("{} {} {symbol}", side(*buy), lots(*volume)),
+            Order::Close { ticket, .. } | Order::Modify { ticket, .. } => match self.positions.iter().find(|p| p.ticket == *ticket) {
+                Some(p) => format!("{} {} {} #{ticket}", side(p.buy), lots(p.volume), p.symbol),
+                None => format!("#{ticket}"),
+            },
+            Order::Cancel { ticket } => format!("Order #{ticket}"),
+        }
     }
 
     /// How far back the person's history view goes.
@@ -456,28 +573,33 @@ impl App {
             Order::Close { ticket, .. } | Order::Modify { ticket, .. } | Order::Cancel { ticket } => *ticket,
             Order::Market { .. } | Order::Pending { .. } => 0,
         };
+        let name = self.trade.name_of(&order);
         let id = self.feeds.order(order)?;
-        self.trade.sent.insert(id, (Instant::now(), ticket));
+        self.trade.sent.insert(id, Sent { at: Instant::now(), ticket, name });
         Some(id)
     }
 
     pub(super) fn traded(&mut self, id: u64, ok: bool, why: &str) {
-        let (text, next) = self.trade.answered(id, ok, why);
+        let mine = self.trade.batches.iter().position(|b| b.left.contains(&id));
+        let (mut text, next) = self.trade.answered(id, ok, why);
+        if let Some(order) = next {
+            let name = self.trade.name_of(&order);
+            let locked = self.trade.locked();
+            let sent = if locked { None } else { self.post(order) };
+            if let Some(b) = mine.and_then(|k| self.trade.batches.get_mut(k)) {
+                match sent {
+                    Some(id) => {
+                        b.left.insert(id);
+                        b.reopening.insert(id);
+                    }
+                    None => b.failed.push((name, format!("closed, but not opened the other way. {}", if locked { "The daily loss limit is reached." } else { "MetaTrader 5 is not connected." }))),
+                }
+                text = self.trade.finished();
+            }
+        }
         if let Some(text) = text {
             self.cue(if text.contains("[OV-") { Cue::Rejected } else { Cue::Filled });
             self.say(text);
-        }
-        if let Some(order) = next {
-            if self.trade.locked() {
-                self.trade.batch = None;
-                self.say(openview::errors::ORDER.report("closed, but not reopened: the daily loss limit is reached"));
-                return;
-            }
-            if let Some(id) = self.post(order) {
-                if let Some(b) = &mut self.trade.batch {
-                    b.left.insert(id);
-                }
-            }
         }
     }
 
@@ -531,7 +653,7 @@ impl App {
     fn close_many(&mut self, tickets: &[u64]) {
         let ids: HashSet<u64> = tickets.iter().filter_map(|&ticket| self.post(Order::Close { ticket, volume: 0.0 })).collect();
         if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new(), since: Instant::now() });
+            self.trade.batches.push(Batch { left: ids, verb: "closed", ..Batch::default() });
         }
     }
 
@@ -566,6 +688,17 @@ impl App {
             self.say(text.clone());
             return Err(text);
         }
+        if let Ask::Stops { tickets, sl, tp } = ask {
+            if self.trade.one_click() {
+                let stops: Vec<(u64, f64, f64)> = self.trade.positions.iter().filter(|p| tickets.contains(&p.ticket)).map(|p| (p.ticket, sl.unwrap_or(p.sl), tp.unwrap_or(p.tp))).collect();
+                self.send_stops(&stops);
+                return Ok("sent".into());
+            }
+            let symbol = self.trade.positions.iter().find(|p| tickets.contains(&p.ticket)).map(|p| p.symbol.clone());
+            let text = |v: Option<f64>| v.map(price).unwrap_or_default();
+            self.trade.bulk = Some(BulkBox { kind: Bulk::Stops, tickets, symbol, side: None, sl: text(sl), tp: text(tp), in_money: false });
+            return Ok("waiting for your confirmation on screen".into());
+        }
         let fixed = matches!(ask, Ask::Open { volume: Some(_), .. } | Ask::Pending { .. });
         let (order, title, volume, sl, tp) = match ask {
             Ask::Open { symbol, buy, volume, sl, tp } => {
@@ -591,6 +724,8 @@ impl App {
                 let p = find(ticket)?;
                 (Order::Modify { ticket, sl, tp }, format!("Change stops on {}", p.symbol), p.volume, sl, tp)
             }
+            // Answered above.
+            Ask::Stops { .. } => return Ok(String::new()),
         };
         if self.trade.one_click() {
             return Ok(self.send_order(order));
@@ -628,7 +763,7 @@ impl App {
         let symbol = (kind == Bulk::Stops)
             .then(|| self.trade.positions.iter().find(|p| p.symbol == shown).or(self.trade.positions.first()).map(|p| p.symbol.clone()))
             .flatten();
-        self.bulk_or_run(BulkBox { kind, tickets, symbol, side: None, sl: String::new(), tp: String::new() });
+        self.bulk_or_run(BulkBox { kind, tickets, symbol, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
     }
 
     /// With one-click on, every action but typing stops runs on the press.
@@ -692,7 +827,8 @@ impl App {
         let positions = self.trade.positions.clone();
         let (mut open, mut confirm, mut cancel) = (true, false, false);
         let mut chosen: Vec<Position> = Vec::new();
-        let (mut in_money, mut each) = (self.trade.prefs.in_money, self.trade.prefs.per_position);
+        let (mut in_money, mut each) = (b.in_money, self.trade.prefs.per_position);
+        let mut switched = false;
         let per_unit = b.symbol.as_ref().and_then(|s| self.trade.values.get(s)).copied().unwrap_or(0.0);
         let digits = b.symbol.as_ref().and_then(|s| self.trade.specs.get(s)).map_or(0, |s| s.digits);
         let mut stops: Vec<(u64, f64, f64)> = Vec::new();
@@ -720,6 +856,7 @@ impl App {
                 if mode_row(ui, &mut in_money) {
                     b.sl.clear();
                     b.tp.clear();
+                    switched = true;
                 }
                 if in_money {
                     ui.horizontal(|ui| {
@@ -772,10 +909,10 @@ impl App {
                 if let (true, Some(&(_, sl, tp))) = (usable && per_unit > 0.0, stops.first()) {
                     let cur = &account.currency;
                     if sl > 0.0 {
-                        ui.label(RichText::new(format!("If stops hit: {} {cur}  (first at {})", money(at_stop), price(sl))).color(pal.down).size(12.0));
+                        ui.label(RichText::new(format!("If stops hit: {}  (first at {})", cash(at_stop, cur), price(sl))).color(pal.down).size(12.0));
                     }
                     if tp > 0.0 {
-                        ui.label(RichText::new(format!("If targets hit: {} {cur}  (first at {})", money(at_target), price(tp))).color(pal.up).size(12.0));
+                        ui.label(RichText::new(format!("If targets hit: {}  (first at {})", cash(at_target, cur), price(tp))).color(pal.up).size(12.0));
                     }
                 }
                 if !usable {
@@ -795,7 +932,10 @@ impl App {
                 cancel = ui.add(egui::Button::new(format!("{}  Cancel", icon::X)).min_size(vec2(90.0, 30.0))).clicked();
             });
         });
-        self.trade.prefs.in_money = in_money;
+        b.in_money = in_money;
+        if switched {
+            self.trade.prefs.in_money = in_money;
+        }
         self.trade.prefs.per_position = each;
         if confirm && b.kind == Bulk::Stops {
             self.send_stops(&stops);
@@ -814,7 +954,7 @@ impl App {
         let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp })).collect();
         self.say(format!("{} request(s) sent to MetaTrader", ids.len()));
         if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total: ids.len(), left: ids, failed: 0, why: String::new(), since: Instant::now() });
+            self.trade.batches.push(Batch { left: ids, verb: "changed", ..Batch::default() });
         }
     }
 
@@ -828,14 +968,14 @@ impl App {
             return;
         }
         let mut ids = HashSet::new();
-        let mut skipped = 0;
+        let mut small = 0;
         for p in chosen {
             let order = match kind {
                 Bulk::Breakeven => Order::Modify { ticket: p.ticket, sl: p.open, tp: p.tp },
                 Bulk::Half => {
                     let spec = self.trade.specs.get(&p.symbol).cloned().unwrap_or_default();
                     let Some(volume) = half(p.volume, &spec) else {
-                        skipped += 1;
+                        small += 1;
                         continue;
                     };
                     Order::Close { ticket: p.ticket, volume }
@@ -849,12 +989,12 @@ impl App {
                 }
             }
         }
-        let note = if skipped > 0 { format!(", {skipped} too small to halve") } else { String::new() };
-        self.say(format!("{} request(s) sent to MetaTrader{note}", ids.len()));
-        // A reverse counts its close and its new order.
-        let total = if kind == Bulk::Reverse { ids.len() * 2 } else { ids.len() };
-        if !ids.is_empty() {
-            self.trade.batch = Some(Batch { total, left: ids, failed: 0, why: String::new(), since: Instant::now() });
+        let batch = Batch { left: ids, verb: kind.done(), small, ..Batch::default() };
+        if batch.left.is_empty() {
+            self.say(batch.text());
+        } else {
+            self.say(format!("{} request(s) sent to MetaTrader", batch.left.len()));
+            self.trade.batches.push(batch);
         }
     }
 
@@ -918,6 +1058,7 @@ impl App {
         let armed = self.trade.prefs.splits.get(&ticket).map_or(0, |s| s.levels.len());
         let (mut open, mut set, mut off) = (true, false, false);
         let mut levels = Vec::new();
+        let currency = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
         dialog(ctx, &format!("Split take profit on {}", p.symbol), "split", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 360.0);
             ui.horizontal(|ui| {
@@ -927,9 +1068,16 @@ impl App {
             });
             ui.label(RichText::new(format!("{}  Works only while OpenView is open.", icon::WARNING)).color(pal.down).size(12.0));
             ui.label(RichText::new(format!("{} {} lots, price now {}. Each level closes a third; the last closes the rest.", if p.buy { "Buy" } else { "Sell" }, lots(p.volume), price(p.now))).size(12.0));
+            let value = self.trade.values.get(&p.symbol).copied().filter(|v| *v > 0.0);
+            let third = self.trade.specs.get(&p.symbol).cloned().unwrap_or_default().clamp(p.volume / 3.0).min(p.volume);
+            let filled = text.iter().filter(|t| !t.trim().is_empty()).count();
             for (k, text) in text.iter_mut().enumerate() {
+                // The last level closes what the others left.
+                let volume = if k + 1 == filled { (p.volume - third * k as f64).max(0.0) } else { third };
+                let gain = level(text).filter(|v| *v > 0.0).zip(value).map(|(at, v)| cash(gain_at(p.open, p.buy, volume, v, at), currency));
+                let sub = gain.map_or_else(|| "Closes a third".to_string(), |g| format!("Closes {} · {g}", lots(volume)));
                 kit::card(ui, |ui| {
-                    kit::row(ui, icon::TARGET, &format!("Target {}", k + 1), "Closes a third", |ui| {
+                    kit::row(ui, icon::TARGET, &format!("Target {}", k + 1), &sub, |ui| {
                         ui.add(egui::TextEdit::singleline(text).hint_text("price").font(mono(14.0)).desired_width(130.0));
                     });
                 });
@@ -1081,7 +1229,7 @@ impl App {
                         Some(at) => {
                             out[k] = at;
                             if at > 0.0 && per_unit > 0.0 && entry > 0.0 {
-                                let said = if in_money { format!("at price {}", price(at)) } else { format!("= {} {}", money(gain_at(entry, buy, volume, per_unit, at)), account.currency) };
+                                let said = worth(at, Some(gain_at(entry, buy, volume, per_unit, at)), &account.currency);
                                 ui.label(RichText::new(said).size(12.0).color(if k == 0 { pal.down } else { pal.up }));
                             }
                         }
@@ -1093,7 +1241,7 @@ impl App {
                     }
                 }
                 stops = Some(out);
-                if in_money {
+                if per_unit > 0.0 {
                     ui.label(RichText::new("An estimate. Spread, commission and slippage can change it.").size(12.0).color(pal.mute));
                 }
             }
@@ -1377,10 +1525,11 @@ impl App {
             // and keep three of the five row buttons in a menu. Side, Profit and Close stay.
             let at = |width: f32, share: f32| if avail > width { share } else { 0.0 };
             let every = avail > 720.0;
+            let currency = account.as_ref().map_or("", |a| a.currency.as_str());
             let tools = if every { 5.0 * ROW + 16.0 } else { 3.0 * ROW + 8.0 };
             // The tick box, Buy or Sell and the row buttons keep a fixed width; the figures share the rest.
             let side = 44.0;
-            let mut w = widths(avail - ROW - side - tools - 16.0, &[1.5, at(900.0, 1.1), at(900.0, 1.1), 0.7, at(560.0, 1.0), at(660.0, 1.0), at(660.0, 1.0), at(560.0, 1.0), 1.3]);
+            let mut w = widths(avail - ROW - side - tools - 16.0, &[1.4, at(1100.0, 1.0), at(1000.0, 1.1), 0.7, at(560.0, 0.9), at(660.0, 1.9), at(660.0, 1.9), at(620.0, 0.9), 1.1]);
             w.insert(0, ROW);
             w.insert(4, side);
             w.push(tools);
@@ -1393,7 +1542,7 @@ impl App {
                     let total = p.profit + p.swap;
                     let per_unit = self.trade.values.get(&p.symbol).copied().unwrap_or(0.0);
                     let spec = self.trade.specs.get(&p.symbol).cloned().unwrap_or_default();
-                    let waiting = self.trade.sent.values().any(|s| s.1 == p.ticket);
+                    let waiting = self.trade.sent.values().any(|s| s.ticket == p.ticket);
                     line(ui, ROW, &w, |ui, k| {
                         let number = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).font(mono(12.0)));
                         if waiting {
@@ -1428,9 +1577,18 @@ impl App {
                             6 => _ = number(ui, price(p.open)),
                             7 | 8 => {
                                 let at = if k == 7 { p.sl } else { p.tp };
-                                let res = number(ui, if at > 0.0 { price(at) } else { "-".into() });
-                                if at > 0.0 && per_unit > 0.0 {
-                                    res.on_hover_text(format!("{} if it hits", money(gain_at(p.open, p.buy, p.volume, per_unit, at))));
+                                if at > 0.0 {
+                                    // The price, and beside it what the position makes if it hits.
+                                    let gain = (per_unit > 0.0).then(|| gain_at(p.open, p.buy, p.volume, per_unit, at));
+                                    let text = worth(at, gain, currency);
+                                    let font = super::home::fit(ui.painter(), &text, mono(12.0), ui.available_width());
+                                    let mut job = egui::text::LayoutJob::default();
+                                    let (level, rest) = text.split_once(" · ").map_or((text.as_str(), String::new()), |(a, b)| (a, format!(" · {b}")));
+                                    job.append(level, 0.0, egui::TextFormat { font_id: font.clone(), color: ui.visuals().text_color(), ..Default::default() });
+                                    job.append(&rest, 0.0, egui::TextFormat { font_id: font, color: if gain.is_some_and(|g| g < 0.0) { pal.down } else { pal.up }, ..Default::default() });
+                                    ui.label(job).on_hover_text(format!("{text} if it hits, an estimate"));
+                                } else {
+                                    number(ui, "-".into());
                                 }
                             }
                             9 => _ = number(ui, price(p.now)),
@@ -1495,7 +1653,7 @@ impl App {
             }
         }
         if let Some((kind, ticket)) = one {
-            self.bulk_or_run(BulkBox { kind, tickets: vec![ticket], symbol: None, side: None, sl: String::new(), tp: String::new() });
+            self.bulk_or_run(BulkBox { kind, tickets: vec![ticket], symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
         }
         if let Some(ticket) = splitting {
             self.trade.split = Some((ticket, Default::default()));
@@ -1687,7 +1845,7 @@ impl App {
         }
         let n = chosen.len();
         let at_once = self.trade.one_click();
-        self.bulk_or_run(BulkBox { kind, tickets: chosen.iter().map(|p| p.ticket).collect(), symbol: None, side: None, sl: String::new(), tp: String::new() });
+        self.bulk_or_run(BulkBox { kind, tickets: chosen.iter().map(|p| p.ticket).collect(), symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
         Ok(if at_once { format!("sent for {n} position(s)") } else { format!("waiting for your confirmation on screen: {n} position(s)") })
     }
 }
@@ -1710,6 +1868,72 @@ mod tests {
         assert!(check_stops(true, 2000.0, 0.0, 0.0).is_ok());
         assert!(check_stops(true, 2000.0, 2010.0, 0.0).is_err());
         assert!(check_stops(false, 2000.0, 0.0, 2010.0).is_err());
+    }
+
+    fn waiting(verb: &'static str, n: u64) -> Trading {
+        let mut t = Trading { positions: (1..=n).map(|k| p(k, 1.0, 0.0)).collect(), ..Trading::default() };
+        for ticket in 1..=n {
+            let name = t.name_of(&Order::Close { ticket, volume: 0.0 });
+            t.sent.insert(ticket, Sent { at: Instant::now(), ticket, name });
+        }
+        t.batches.push(Batch { left: (1..=n).collect(), verb, ..Batch::default() });
+        t
+    }
+
+    #[test]
+    fn no_changes_is_done_and_not_an_error() {
+        let mut t = waiting("changed", 12);
+        for id in 1..=11 {
+            assert!(t.answered(id, true, "").0.is_none());
+        }
+        assert_eq!(t.answered(12, true, openview::mt5::UNCHANGED).0.unwrap(), "Done: 11 changed, 1 already set");
+        assert!(t.batches.is_empty() && t.sent.is_empty());
+    }
+
+    #[test]
+    fn a_failure_names_its_trade_and_reason() {
+        let mut t = waiting("closed", 4);
+        t.answered(1, true, "");
+        t.answered(2, true, openview::mt5::GONE);
+        t.answered(3, false, "The market is closed.");
+        let text = t.answered(4, false, "The market is closed.").0.unwrap();
+        assert_eq!(text, "Done: 1 closed, 1 already closed, 2 failed\nBuy 0.3  #3, Buy 0.3  #4: The market is closed. [OV-202]");
+        // Alone, too.
+        t.sent.insert(9, Sent { at: Instant::now(), ticket: 9, name: "Buy 0.1 XAUUSD #9".into() });
+        assert!(t.answered(9, false, "No price right now.").0.unwrap().contains("Buy 0.1 XAUUSD #9: No price right now."));
+    }
+
+    #[test]
+    fn a_reverse_counts_once_and_never_reopens_what_was_gone() {
+        let mut t = waiting("reversed", 2);
+        let open = || Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 0.3, sl: 0.0, tp: 0.0 };
+        t.after.insert(1, open());
+        t.after.insert(2, open());
+        let (text, next) = t.answered(1, true, "");
+        assert!(text.is_none() && next.is_some());
+        t.batches[0].left.insert(3);
+        t.batches[0].reopening.insert(3);
+        let (text, next) = t.answered(2, true, openview::mt5::GONE);
+        assert!(text.is_none() && next.is_none());
+        assert_eq!(t.answered(3, true, "").0.unwrap(), "Done: 1 reversed, 1 already closed");
+    }
+
+    #[test]
+    fn two_bulk_actions_at_once_keep_apart() {
+        let mut t = waiting("closed", 2);
+        t.batches.push(Batch { left: HashSet::from([7]), verb: "changed", small: 1, ..Batch::default() });
+        assert_eq!(t.answered(7, true, "").0.unwrap(), "Done: 1 changed, 1 too small to halve");
+        t.answered(1, true, "");
+        assert_eq!(t.answered(2, true, "").0.unwrap(), "Done: 2 closed");
+    }
+
+    #[test]
+    fn money_carries_its_sign_and_currency() {
+        assert_eq!(worth(3546.0, Some(163.95), "USD"), "3546.00 · +$163.95");
+        assert_eq!(worth(3546.0, None, "USD"), "3546.00");
+        assert_eq!(cash(-1045.0, "EUR"), "-€1,045.00");
+        assert_eq!(cash(-0.001, "USD"), "$0.00");
+        assert_eq!(cash(12.0, "AUD"), "+12.00 AUD");
     }
 
     #[test]

@@ -9,6 +9,12 @@
 - The indicator list is as large as what it shows on every tab, with the group badges in line at the right.
 - Panes under the chart (RSI, Stochastic and others) resize by dragging the edge above them; the heights are saved. A double-click puts them back.
 - The indicator names on the chart stay sorted by colour: moving averages on top, then structure, then the rest.
+- Buy and Sell are larger, never see-through, and have the lots between them: press the number to type it, or use 0.1, 0.5, 1 and the step buttons. Works on phones, small charts and the desktop; drag its edge to move it.
+- Actions on many positions no longer call "No changes" an error: "Done: 11 changed, 1 already set". A position closed meanwhile counts as already closed and is never reopened by Reverse. A real failure names the trade and the reason, and more of the broker's reasons are in plain words.
+- Support, resistance and pivot names have no box behind them and stand in the middle of the chart you see, also while you move and zoom. The running period's lines cross the whole chart and past ones are hidden; both can be changed under Settings > Chart and in the indicator's settings.
+- The pointer is an open hand on the chart and a closed one while you drag it (Windows showed a four-way arrow), a pointing hand on everything you can press, and an arrow over plain words.
+- Many open trades: their lines get thinner and fainter, and ones that lie together share a line and a tag with the count, lots and profit. Point at or tap the tag to see and close each. Dragging a shared stop or target asks once for all of them.
+- Every stop loss and take profit says what it is worth, "3546.00 · +$163.95": on the chart, while you drag it, in the order boxes, for each split target and in the positions table.
 - Phones: the chart opens full of candles (it showed five), also after changing symbol or timeframe. Yesterday's table and the price tags no longer cover the chart or the panes below; level names that lie together share one.
 - Phones on their side: the menu and the pop-ups scroll, all timeframes show at once, and the status and alerts move into the top bar so the chart is taller. Alerts are reachable on every phone.
 - Tablets and unfolded Folds get the desktop layout: drawing tools, replay, compare, chart types, several charts and the watchlist. Buttons are made for a finger; tap an indicator's name to show its eye, settings and remove buttons.

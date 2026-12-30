@@ -368,9 +368,12 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
     v.widgets.inactive.bg_fill = p.line;
     v.widgets.noninteractive.bg_stroke = Stroke::NONE;
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.ink);
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         // Menus, lists, tooltips and switch knobs.
+        // Words are not text boxes: the pointer stays an arrow over them.
+        s.interaction.selectable_labels = false;
         s.animation_time = if motion { crate::motion::MENU } else { 0.0 };
         s.spacing.item_spacing = egui::vec2(6.0, if compact { 3.0 } else { 6.0 });
         s.spacing.button_padding = egui::vec2(8.0, 5.0);
