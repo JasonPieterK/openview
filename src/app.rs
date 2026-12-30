@@ -1763,6 +1763,10 @@ impl App {
                             });
                         }
                     }
+                    if def.is_some_and(|d| matches!(d.id, "sr" | "smc")) {
+                        ui.checkbox(&mut self.state.long_levels, "Levels across the whole chart").on_hover_text("Off: they start with their own period");
+                        ui.checkbox(&mut self.state.past_levels, "Past levels").on_hover_text("Lines of the periods before");
+                    }
                     ui.horizontal(|ui| {
                         label(ui, "Offset (bars)");
                         ui.add(egui::DragValue::new(&mut study.offset).range(-500..=500).speed(0.2));
@@ -2284,6 +2288,8 @@ impl App {
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
                 grid: self.state.grid,
+                past_levels: self.state.past_levels,
+                long_levels: self.state.long_levels,
                 table: self.state.pivot_table,
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
@@ -2294,6 +2300,7 @@ impl App {
                     volume: self.trade.volume_for(&key.0.name),
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
+                    currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2746,6 +2753,7 @@ impl eframe::App for App {
         self.ghosts.popups(&ctx);
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
+        crate::cursor::finish(&ctx);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

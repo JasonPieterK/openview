@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Support, resistance and pivot names have no box behind them and stand in the middle of the chart you see, also while you move and zoom. The running period's lines cross the whole chart and past ones are hidden; both can be changed under Settings > Chart and in the indicator's settings.
+- The pointer is an open hand on the chart and a closed one while you drag it (Windows showed a four-way arrow), a pointing hand on everything you can press, and an arrow over plain words.
+- Many open trades: their lines get thinner and fainter, and ones that lie together share a line and a tag with the count, lots and profit. Point at or tap the tag to see and close each. Dragging a shared stop or target asks once for all of them.
+- Every stop loss and take profit says what it is worth, "3546.00 · +$163.95": on the chart, while you drag it, in the order boxes, for each split target and in the positions table.
 - Phones: the chart opens full of candles (it showed five), also after changing symbol or timeframe. Yesterday's table and the price tags no longer cover the chart or the panes below; level names that lie together share one.
 - Phones on their side: the menu and the pop-ups scroll, all timeframes show at once, and the status and alerts move into the top bar so the chart is taller. Alerts are reachable on every phone.
 - Tablets and unfolded Folds get the desktop layout: drawing tools, replay, compare, chart types, several charts and the watchlist. Buttons are made for a finger; tap an indicator's name to show its eye, settings and remove buttons.

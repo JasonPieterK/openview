@@ -220,6 +220,8 @@ impl App {
                         self.smc_open = true;
                         self.settings = None;
                     }
+                    kit::toggle(ui, icon::ARROWS_HORIZONTAL, "Levels across the chart", "Support, resistance and pivot; off starts them with their day", &mut self.state.long_levels);
+                    kit::toggle(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Past levels", "Lines of the days before", &mut self.state.past_levels);
                 });
                 return;
             }
