@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 use openview::core::{merge, Bar, Source, Symbol, TIMEFRAMES};
 use openview::draw::{Anchor, Tool};
 use openview::feed::{Event, Feeds, Key, Want};
-use openview::indicators::{archived, Kind, by_id, ALL};
+use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
@@ -1183,7 +1183,8 @@ impl App {
     /// The indicators by group, each under its group's colour. A press adds or takes off.
     fn indicator_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let mut groups: Vec<&str> = vec!["Momentum", "Moving averages", "Structure", "Volume"];
-        for ind in ALL.iter().filter(|i| !archived(i.id)) {
+        let kept: Vec<_> = ALL.iter().filter(|i| !self.state.archived(i.id)).collect();
+        for ind in &kept {
             if !groups.contains(&ind.category) {
                 groups.push(ind.category);
             }
@@ -1196,15 +1197,19 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(group).font(bold(12.0)).color(ink));
                 });
-                for ind in ALL.iter().filter(|i| i.category == group && !archived(i.id)) {
-                    // Auto Fib is the chart's own set, with a switch of its own.
-                    let fib = ind.id == "autofib";
+                for ind in kept.iter().filter(|i| i.category == group) {
+                    // The automatic Fibonacci sets are the chart's own, each with its switch.
                     let studies = &mut self.state.layout.panes[self.active].studies;
-                    let on = if fib { self.state.smc.fib.on } else { studies.iter().any(|s| s.id == ind.id) };
+                    let fib = match ind.id {
+                        "autofib" => Some(&mut self.state.smc.fib.on),
+                        "autofib_ext" => Some(&mut self.state.smc.fib_ext.on),
+                        _ => None,
+                    };
+                    let on = if let Some(fib) = &fib { **fib } else { studies.iter().any(|s| s.id == ind.id) };
                     let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 24.0 }));
                     if ui.add(row).clicked() {
-                        if fib {
-                            self.state.smc.fib.on = !on;
+                        if let Some(fib) = fib {
+                            *fib = !on;
                         } else if on {
                             studies.retain(|s| s.id != ind.id);
                             self.editing = None;
@@ -1490,17 +1495,15 @@ impl App {
                     });
                 }
             });
-            // What is on the chart is listed in the chart's own legend, with its switches.
-            let applied = 0.0;
-            let mut groups: Vec<&str> = ALL.iter().filter(|i| !archived(i.id)).map(|i| i.category).collect();
+            let mut groups: Vec<&str> = ALL.iter().filter(|i| !self.state.archived(i.id)).map(|i| i.category).collect();
             groups.sort_unstable();
             groups.dedup();
             let mut cats = vec!["Favorites", "All"];
             cats.extend(groups);
             // The rest, still there to add.
             cats.push("Archive");
-            // What is left for the list once the added ones are shown.
-            let tall = (ui.ctx().content_rect().height() - 290.0 - applied).clamp(300.0, 440.0);
+            // The list is as tall as its rows, up to this.
+            let tall = (ui.ctx().content_rect().height() - 290.0).clamp(300.0, 660.0);
             let q = self.query.to_lowercase();
             // Wide enough for "Moving averages".
             let side = 184.0;
@@ -1526,9 +1529,9 @@ impl App {
                     for c in cats {
                         let count = match c {
                             "Favorites" => self.state.favorites.len(),
-                            "All" => ALL.iter().filter(|i| !archived(i.id)).count(),
-                            "Archive" => ALL.iter().filter(|i| archived(i.id)).count(),
-                            c => ALL.iter().filter(|i| i.category == c && !archived(i.id)).count(),
+                            "All" => ALL.iter().filter(|i| !self.state.archived(i.id)).count(),
+                            "Archive" => ALL.iter().filter(|i| self.state.archived(i.id)).count(),
+                            c => ALL.iter().filter(|i| i.category == c && !self.state.archived(i.id)).count(),
                         };
                         let glyph = format!("{}  ", match c {
                             "Favorites" => icon::STAR,
@@ -1557,47 +1560,35 @@ impl App {
                         }
                     }
                 });
-                ui.separator();
+                // No separator here: a standing one stretches the window to the whole screen.
+                ui.add_space(8.0);
                 }
                 let dark = self.state.dark;
-                let studies = &mut self.state.layout.panes[self.active].studies;
-                let favorites = &mut self.state.favorites;
-                let fib_on = self.state.smc.fib.on;
-                let fib_ext = &mut self.state.smc.fib_ext.on;
+                let mut list: Vec<_> = ALL.iter().filter(|i| {
+                    let here = match self.category {
+                        "All" => !self.state.archived(i.id),
+                        "Favorites" => self.state.favorites.iter().any(|f| f == i.id),
+                        "Archive" => self.state.archived(i.id),
+                        c => i.category == c && !self.state.archived(i.id),
+                    };
+                    // Typing searches everything.
+                    (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
+                }).collect();
+                // EMA 9 before EMA 21.
+                list.sort_by_key(|i| (i.name.trim_end_matches(|c: char| c.is_ascii_digit()), i.name.len(), i.name));
                 let right = ui.available_width();
-                ui.allocate_ui_with_layout(vec2(right, tall), Layout::top_down(Align::Min), |ui| {
+                ui.vertical(|ui| {
                 ui.set_width(right);
-                egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, false]).show(ui, |ui| {
-                    let mut list: Vec<_> = ALL.iter().filter(|i| {
-                        let here = match self.category {
-                            "All" => !archived(i.id),
-                            "Favorites" => favorites.iter().any(|f| f == i.id),
-                            "Archive" => archived(i.id),
-                            c => i.category == c && !archived(i.id),
-                        };
-                        // Typing searches everything.
-                        (here || !q.is_empty()) && (i.name.to_lowercase().contains(&q) || i.id.contains(&q))
-                    }).collect();
-                    list.sort_by_key(|i| i.name);
-                    let extension = "auto fib extension";
-                    if matches!(self.category, "All" | "Structure") && q.is_empty() || !q.is_empty() && extension.contains(&q) {
-                        ui.horizontal(|ui| {
-                            // The same columns as the rows below: star, icon, name, note.
-                            ui.add_visible(false, egui::Button::new(RichText::new(icon::STAR)).frame(false).min_size(star_size));
-                            ui.label(RichText::new(icon::STAIRS).color(group_colour("Structure")));
-                            let tail = if width > 460.0 { 90.0 } else { 26.0 };
-                            let room = (ui.available_width() - tail).max(80.0);
-                            let row = egui::Button::new("Auto Fib Extension").frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
-                            if ui.add_sized(vec2(room, high), row).clicked() {
-                                *fib_ext = true;
-                                self.views[self.active].dirty = true;
-                            }
-                            group_tag(ui, "Structure", dark, *fib_ext, width > 460.0, pal);
-                        });
-                    }
+                egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
                     for ind in &list {
-                        let used = studies.iter().filter(|s| s.id == ind.id).count() + usize::from(ind.id == "autofib" && fib_on);
+                        let fib = match ind.id {
+                            "autofib" => self.state.smc.fib.on,
+                            "autofib_ext" => self.state.smc.fib_ext.on,
+                            _ => false,
+                        };
+                        let used = fib || self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
                         ui.horizontal(|ui| {
+                            let favorites = &mut self.state.favorites;
                             let starred = favorites.iter().position(|f| f == ind.id);
                             let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
                             if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
@@ -1607,16 +1598,27 @@ impl App {
                                 }
                             }
                             kind_icon(ui, ind);
-                            // On a phone the category column has no room, and long names are cut.
-                            let tail = if width > 460.0 { 90.0 } else { 26.0 };
-                            let room = (ui.available_width() - tail).max(80.0);
-                            let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(vec2(room, high)).right_text("");
-                            // A chart takes any number of indicators.
-                            if ui.add_sized(vec2(room, high), row).clicked() {
-                                studies.push(Study::new(ind.id, ind.defaults()));
-                                self.views[self.active].dirty = true;
-                            }
-                            group_tag(ui, ind.category, dark, used > 0, width > 460.0, pal);
+                            // From the right edge: the Archive button, the group, then the name in what is left.
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let away = self.state.archived(ind.id);
+                                let (glyph, tip) = if away { (icon::TRAY_ARROW_UP, "Take out of the Archive") } else { (icon::ARCHIVE, "Move to the Archive") };
+                                let button = egui::Button::new(RichText::new(glyph).color(pal.mute.gamma_multiply(0.7))).frame(false).min_size(star_size);
+                                if named(ui.add(button).on_hover_text(tip), &format!("{tip}: {}", ind.name)).clicked() {
+                                    self.state.set_archived(ind.id, !away);
+                                }
+                                group_tag(ui, ind.category, dark, used, width > 460.0, pal);
+                                let room = vec2(ui.available_width().max(80.0), high);
+                                let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
+                                // A chart takes any number of indicators.
+                                if ui.add_sized(room, row).clicked() {
+                                    match ind.id {
+                                        "autofib" => self.state.smc.fib.on = true,
+                                        "autofib_ext" => self.state.smc.fib_ext.on = true,
+                                        _ => self.state.layout.panes[self.active].studies.push(Study::new(ind.id, ind.defaults())),
+                                    }
+                                    self.views[self.active].dirty = true;
+                                }
+                            });
                         });
                     }
                     if list.is_empty() {
@@ -2239,10 +2241,12 @@ impl App {
         // "Auto Fib Retracement" from the list, an old layout or an agent is the
         // chart's own TradingView-style set, not a second indicator.
         for (k, pane) in self.state.layout.panes.iter_mut().enumerate() {
-            if pane.studies.iter().any(|s| s.id == "autofib") {
-                pane.studies.retain(|s| s.id != "autofib");
-                self.state.smc.fib.on = true;
-                self.views[k].dirty = true;
+            for (id, on) in [("autofib", &mut self.state.smc.fib.on), ("autofib_ext", &mut self.state.smc.fib_ext.on)] {
+                if pane.studies.iter().any(|s| s.id == id) {
+                    pane.studies.retain(|s| s.id != id);
+                    *on = true;
+                    self.views[k].dirty = true;
+                }
             }
         }
         let count = self.state.layout.count;
@@ -2300,7 +2304,8 @@ impl App {
             let print = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                let studies = format!("{:?}", pane.studies);
+                // Dragging a pane's edge is not a change to fade between.
+                let studies = format!("{:?}", pane.studies.iter().map(|s| Study { height: None, ..s.clone() }).collect::<Vec<_>>());
                 (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);

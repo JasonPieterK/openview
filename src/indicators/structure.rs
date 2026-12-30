@@ -317,6 +317,18 @@ pub fn auto_fib(b: &[Bar], deviation: f64, depth: usize) -> Output {
     Output { zones, ..Default::default() }
 }
 
+/// TradingView's Auto fib extension: the last leg but one measured on from the last swing point.
+pub fn auto_fib_extension(b: &[Bar], deviation: f64, depth: usize) -> Output {
+    let mut zones = Vec::new();
+    if let Some((at, from, to, start)) = crate::overlays::swing_ext(b, deviation, depth) {
+        for l in crate::smc::shown(&crate::smc::LEVELS, true) {
+            let y = start + (to - from) * l.ratio;
+            zones.push(Zone { start: at[2], end: b.len() - 1, top: y, bottom: y, bullish: to > from, label: ratio_label(l.ratio), minor: false, color: Some(l.color), level: true, fill: true });
+        }
+    }
+    Output { zones, ..Default::default() }
+}
+
 pub enum Pivot {
     Standard,
     Fibonacci,

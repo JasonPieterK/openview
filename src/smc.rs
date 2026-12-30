@@ -169,8 +169,8 @@ items! {
     equilibrium [134, 137, 147], "Equilibrium", "The middle of the current range.";
     discount [38, 198, 218], "Discount zone", "The bottom of the current range: price is cheap here.";
     extremes [149, 117, 205], "Strong and weak high/low", "A weak high or low is likely to be broken. A strong one is likely to hold.";
-    fib [100, 181, 246], "Auto Fib Retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
-    fib_ext [41, 98, 255], "Auto Fib Extension", "Targets measured from the last three swing points: how far the next move may reach.";
+    fib [100, 181, 246], "Auto Fibonacci Retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
+    fib_ext [41, 98, 255], "Auto Fibonacci Extension", "Targets measured from the last three swing points: how far the next move may reach.";
     resistance [178, 40, 60], "Resistance", "Prices above, where rising price often stops.";
     pivot [240, 150, 20], "Pivot point", "The average of yesterday's high, low and close. Above it leans up, below it leans down.";
     support [20, 130, 170], "Support", "Prices below, where falling price often stops.";

@@ -103,8 +103,9 @@ impl Indicator {
 }
 
 /// The ones the list shows first: each gives TradingView's output (tests/tradingview.rs).
-/// Every other indicator sits in the Archive group, still found by id and by search.
-pub const KEPT: [&str; 13] = ["sma", "ema", "rsi", "stoch", "volume", "orderblocks", "fvg", "bos", "sr", "autofib", "sma_cross", "msb_ob", "smc"];
+/// Every other indicator starts in the Archive group, still found by id and by search; the
+/// person moves indicators in and out of it (`State::archived`).
+pub const KEPT: [&str; 17] = ["sma", "ema", "ema9", "ema21", "ema34", "ema90", "rsi", "stoch", "orderblocks", "fvg", "bos", "sr", "autofib", "autofib_ext", "sma_cross", "msb_ob", "smc"];
 
 /// How a kept indicator's plot is drawn when the person has not styled it: colour,
 /// width and dash (0 solid, 1 dashed, 2 dotted), as on the TradingView setup it copies.
@@ -114,7 +115,10 @@ pub fn look(id: &str, plot: usize) -> Option<([u8; 3], f32, u8)> {
         ("sma_cross" | "ema_cross", 0) => ([232, 50, 60], 2.6, 0),
         ("sma_cross" | "ema_cross", 1) => ([245, 194, 66], 2.6, 0),
         ("sma", 0) => ([255, 152, 0], 2.0, 0),
-        ("ema", 0) => ([176, 97, 224], 2.0, 0),
+        ("ema" | "ema9", 0) => ([176, 97, 224], 2.0, 0),
+        ("ema21", 0) => ([41, 98, 255], 2.0, 0),
+        ("ema34", 0) => ([0, 188, 212], 2.0, 0),
+        ("ema90", 0) => ([239, 83, 80], 2.0, 0),
         // RSI 14: purple line, dotted pink average.
         ("rsi", 0) => ([126, 87, 194], 1.8, 0),
         ("rsi", 1) => ([233, 30, 99], 1.6, 2),
@@ -135,13 +139,29 @@ pub fn short_name(id: &str) -> Option<&'static str> {
         "stoch" => "Stoch",
         "volume" => "Vol",
         "sma" => "MA",
-        "ema" => "EMA",
+        "ema" | "ema9" | "ema21" | "ema34" | "ema90" => "EMA",
         _ => return None,
     })
 }
 
+/// In the Archive group unless the person moved it.
 pub fn archived(id: &str) -> bool {
     !KEPT.contains(&id)
+}
+
+/// Where a group stands in the chart's legend, so that rows of one colour stay together:
+/// yellow and orange first, then green and teal, then the rest.
+pub fn legend_rank(group: Option<&str>) -> u8 {
+    match group {
+        Some("Moving averages") => 0,
+        Some("Volatility") => 1,
+        Some("Structure") => 2,
+        Some("Trend") => 3,
+        Some("Momentum") => 4,
+        Some("Volume") => 5,
+        Some("Statistics") => 6,
+        _ => 7,
+    }
 }
 
 /// Support / Resistance from the candles of the timeframe it is locked to (`lock`), drawn

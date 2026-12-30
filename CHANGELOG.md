@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Indicators: EMA 9, EMA 21, EMA 34 and EMA 90 are four indicators in the list. Auto Fibonacci Extension can be starred. Volume starts in the Archive; the button at the end of a row moves any indicator into the Archive or out of it.
+- The indicator list is as large as what it shows on every tab, with the group badges in line at the right.
+- Panes under the chart (RSI, Stochastic and others) resize by dragging the edge above them; the heights are saved. A double-click puts them back.
+- The indicator names on the chart stay sorted by colour: moving averages on top, then structure, then the rest.
 - Phones: the chart opens full of candles (it showed five), also after changing symbol or timeframe. Yesterday's table and the price tags no longer cover the chart or the panes below; level names that lie together share one.
 - Phones on their side: the menu and the pop-ups scroll, all timeframes show at once, and the status and alerts move into the top bar so the chart is taller. Alerts are reachable on every phone.
 - Tablets and unfolded Folds get the desktop layout: drawing tools, replay, compare, chart types, several charts and the watchlist. Buttons are made for a finger; tap an indicator's name to show its eye, settings and remove buttons.

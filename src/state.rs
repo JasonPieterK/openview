@@ -67,6 +67,9 @@ pub struct Study {
     pub hidden_tfs: u32,
     /// Switched off with the eye: kept, but not drawn.
     pub off: bool,
+    /// The height of its own pane as a share of the chart's, once the person dragged it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
 }
 
 impl Study {
@@ -111,7 +114,6 @@ impl Default for Pane {
             kind: ChartType::Candles,
             studies: vec![
                 Study::new("sma_cross", vec![9.0, 21.0]),
-                Study::new("volume", vec![20.0]),
                 Study::new("rsi", vec![14.0]),
             ],
             compare: None,
@@ -208,6 +210,8 @@ pub struct State {
     pub levels: BTreeMap<String, [f64; 6]>,
     /// Starred indicator ids.
     pub favorites: Vec<String>,
+    /// Indicators the person moved: into the Archive (true) or out of it (false).
+    pub archive: BTreeMap<String, bool>,
     pub sound: bool,
     /// The phone only.
     pub vibrate: bool,
@@ -306,6 +310,7 @@ impl Default for State {
             pivot_table: true,
             levels: BTreeMap::new(),
             favorites: Vec::new(),
+            archive: BTreeMap::new(),
             sound: true,
             vibrate: true,
         }
@@ -320,6 +325,20 @@ impl State {
             p.studies = vec![study("sma_cross", &[9.0, 21.0]), study("rsi", &[14.0])];
         }
         self.smc.switch_all_on();
+    }
+
+    /// Whether an indicator sits in the Archive group: where it starts, unless it was moved.
+    pub fn archived(&self, id: &str) -> bool {
+        self.archive.get(id).copied().unwrap_or_else(|| crate::indicators::archived(id))
+    }
+
+    /// Move an indicator into the Archive group or out of it.
+    pub fn set_archived(&mut self, id: &str, away: bool) {
+        if crate::indicators::archived(id) == away {
+            self.archive.remove(id);
+        } else {
+            self.archive.insert(id.to_string(), away);
+        }
     }
 
     /// The card arrangement, built from the old side settings the first time.
@@ -355,6 +374,9 @@ impl State {
         }
         for p in &mut l.panes {
             p.tf = p.tf.min(crate::core::TIMEFRAMES.len() - 1);
+            for s in &mut p.studies {
+                s.height = s.height.filter(|h| h.is_finite() && *h > 0.0 && *h < 1.0);
+            }
         }
     }
 
@@ -407,6 +429,18 @@ mod tests {
         assert!(State::load(&path).dark);
         assert!(path.with_extension("bad").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn indicators_move_in_and_out_of_the_archive() {
+        let mut s = State::default();
+        assert!(s.archived("volume") && s.archived("macd") && !s.archived("ema34"));
+        s.set_archived("volume", false);
+        s.set_archived("rsi", true);
+        let mut back: State = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(!back.archived("volume") && back.archived("rsi"));
+        back.set_archived("rsi", false);
+        assert_eq!(back.archive.len(), 1, "back at its start needs no note");
     }
 
     #[test]

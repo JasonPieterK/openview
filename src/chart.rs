@@ -589,6 +589,37 @@ impl Scale {
     }
 }
 
+/// The least height of an indicator's own pane.
+const PANE_LEAST: f32 = 28.0;
+
+/// The height of each indicator pane in a chart `avail` tall: the share the person set, else
+/// the standard one. The price pane keeps at least 80.
+fn pane_heights(set: &[Option<f32>], avail: f32) -> Vec<f32> {
+    if set.is_empty() {
+        return Vec::new();
+    }
+    let n = set.len() as f32;
+    // A short chart (a phone on its side) leaves the price pane most of the height.
+    let standard = if avail < 360.0 { (avail * 0.34 / n).min(avail * 0.2).max(PANE_LEAST) } else { (avail * 0.5 / n).min(avail * 0.2).max(40.0) };
+    let mut high: Vec<f32> = set.iter().map(|h| h.map_or(standard, |h| (h * avail).max(PANE_LEAST))).collect();
+    let (sum, room) = (high.iter().sum::<f32>(), (avail - 80.0).max(PANE_LEAST * n));
+    if sum > room {
+        high.iter_mut().for_each(|h| *h *= room / sum);
+    }
+    high
+}
+
+/// Move the edge over pane `k` by `by`: what one side loses the other gets. `spare` is how much
+/// the price pane, above the first one, can give.
+fn move_edge(high: &mut [f32], k: usize, by: f32, spare: f32) {
+    let up = if k == 0 { spare } else { high[k - 1] - PANE_LEAST };
+    let by = by.min(high[k] - PANE_LEAST).max(-up.max(0.0));
+    high[k] -= by;
+    if k > 0 {
+        high[k - 1] += by;
+    }
+}
+
 fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     let (lo, hi) = values.filter(|v| v.is_finite()).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
     if lo > hi {
@@ -742,12 +773,35 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .map(|(i, _)| i)
         .collect();
     let avail = rect.height() - TIME_H;
-    // A short chart (a phone on its side) leaves the price pane most of the height.
-    let sub_h = if subs.is_empty() { 0.0 } else if avail < 360.0 { (avail * 0.34 / subs.len() as f32).min(avail * 0.2).max(28.0) } else { (avail * 0.5 / subs.len() as f32).min(avail * 0.2).max(40.0) };
-    let price_bottom = (rect.bottom() - TIME_H - sub_h * subs.len() as f32).max(rect.top() + 80.0);
+    let sub_h = pane_heights(&subs.iter().map(|&i| pane.studies[i].height).collect::<Vec<_>>(), avail);
+    let price_bottom = (rect.bottom() - TIME_H - sub_h.iter().sum::<f32>()).max(rect.top() + 80.0);
+    // Where each pane starts, and where the last one ends.
+    let mut sub_y = vec![price_bottom];
+    for h in &sub_h {
+        sub_y.push(sub_y[sub_y.len() - 1] + h);
+    }
     let main = Rect::from_min_max(rect.min, pos2(plot_right, price_bottom));
     let plot = Rect::from_min_max(rect.min, pos2(plot_right, rect.bottom() - TIME_H));
     let resp = ui.interact(plot, ui.scope_id().with(("plot", cx.index)), Sense::click_and_drag());
+    // The edge over each pane drags: that pane takes from the one above it, or gives to it.
+    let mut edge_lit = None;
+    for k in 0..subs.len() {
+        let edge = Rect::from_x_y_ranges(rect.x_range(), sub_y[k] - 4.0..=sub_y[k] + 4.0);
+        let res = ui.interact(edge, id.with(("pane-edge", k)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if res.hovered() || res.dragged() {
+            edge_lit = Some(k);
+        }
+        if res.double_clicked() {
+            subs.iter().for_each(|&i| pane.studies[i].height = None);
+        } else if let Some(p) = res.interact_pointer_pos().filter(|_| res.dragged()) {
+            let mut next = sub_h.clone();
+            move_edge(&mut next, k, p.y - sub_y[k], price_bottom - rect.top() - 80.0);
+            for (&i, h) in subs.iter().zip(next) {
+                pane.studies[i].height = Some(h / avail.max(1.0));
+            }
+            ctx.request_repaint();
+        }
+    }
     let axis = Rect::from_min_max(pos2(plot_right, rect.top()), pos2(rect.right(), price_bottom));
     let axis_resp = ui.interact(axis, ui.scope_id().with(("axis", cx.index)), Sense::click_and_drag());
 
@@ -1393,8 +1447,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Indicator panes.
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
     for (k, &si) in subs.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left(), price_bottom + sub_h * k as f32), vec2(width, sub_h));
-        painter.hline(rect.x_range(), r.top(), Stroke::new(4.0, pal.bg));
+        let r = Rect::from_min_size(pos2(rect.left(), sub_y[k]), vec2(width, sub_h[k]));
+        painter.hline(rect.x_range(), r.top(), Stroke::new(4.0, if edge_lit == Some(k) { pal.accent } else { pal.bg }));
         let o = &view.studies[si];
         let vals = o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()).chain(o.levels.iter().copied());
         let Some((mut a, mut b)) = range(vals) else { continue };
@@ -1826,7 +1880,18 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
         pos.y += step;
     }
-    for (ext, on, name) in [(false, smc.fib.on, "Auto Fib Retracement"), (true, smc.fib_ext.on, "Auto Fib Extension")] {
+    // The rows by group colour: yellow and orange, green and teal, then the others, each
+    // colour together; within one, in the order they were added.
+    let group_of = |i: usize| by_id(&pane.studies[i].id).map(|d| d.category);
+    let mut order: Vec<usize> = (0..pane.studies.len().min(view.studies.len())).collect();
+    order.sort_by_key(|&i| openview::indicators::legend_rank(group_of(i)));
+    let structure = openview::indicators::legend_rank(Some("Structure"));
+    let split = order.partition_point(|&i| openview::indicators::legend_rank(group_of(i)) < structure);
+    // Its own pane's place, counted in the order the panes stand.
+    let own_pane: Vec<Option<usize>> = (0..pane.studies.len()).map(|i| subs.iter().position(|&s| s == i)).collect();
+    for (half, part) in [&order[..split], &order[split..]].into_iter().enumerate() {
+    if half == 1 {
+    for (ext, on, name) in [(false, smc.fib.on, "Auto Fibonacci Retracement"), (true, smc.fib_ext.on, "Auto Fibonacci Extension")] {
         if on && !cx.hide_tags {
             // Its Fill switch sits past the hover buttons.
             pos = clear(pos, row_width(&painter, name) + 38.0);
@@ -1853,8 +1918,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             pos.y += step;
         }
     }
-    let mut k = 0;
-    for (i, (s, o)) in pane.studies.iter().zip(&view.studies).enumerate() {
+    }
+    for &i in part {
+        let (s, o) = (&pane.studies[i], &view.studies[i]);
         let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
         let mut params: Vec<String> = s.params.iter().map(|p| format!("{p}")).collect();
@@ -1876,7 +1942,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let inputs = if params.is_empty() { String::new() } else { format!(" {}", params.join(" ")) };
         let text = format!("{name}{inputs}   {}{note}", values.join("  "));
         if cx.hide_tags {
-            k += usize::from(!(overlay || s.hidden_on(pane.tf)));
             continue;
         }
         let at = if overlay || s.hidden_on(pane.tf) {
@@ -1889,8 +1954,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             pos.y += step;
             at
         } else {
-            let at = pos2(rect.left() + 10.0, price_bottom + sub_h * k as f32 + 4.0);
-            k += 1;
+            let at = pos2(rect.left() + 10.0, sub_y[own_pane[i].unwrap_or(0)] + 4.0);
             at
         };
         // TradingView writes the overlay names in the text colour.
@@ -1906,6 +1970,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if remove {
             actions.push(Action::RemoveStudy(i));
         }
+    }
     }
     pos = clear(pos, 80.0);
     if left_out > 0 && pos.y + 16.0 <= price_bottom {
@@ -1953,6 +2018,22 @@ mod tests {
         // Clear of them, a row stays put.
         assert_eq!(below(block, pos2(400.0, 60.0), 120.0), 60.0);
         assert_eq!(below(None, pos2(0.0, 60.0), 120.0), 60.0);
+    }
+
+    #[test]
+    fn pane_edges_trade_height() {
+        let mut h = pane_heights(&[None, Some(0.3)], 1000.0);
+        assert_eq!(h, [200.0, 300.0]);
+        // Down: the lower pane gives to the one above.
+        move_edge(&mut h, 1, 50.0, 400.0);
+        assert_eq!(h, [250.0, 250.0]);
+        // The first pane takes from the price pane, no more than it can spare.
+        move_edge(&mut h, 0, -900.0, 420.0);
+        assert_eq!(h, [670.0, 250.0]);
+        move_edge(&mut h, 1, 900.0, 0.0);
+        assert_eq!(h[1], PANE_LEAST);
+        // Saved shares that no longer fit shrink together.
+        assert!((pane_heights(&[Some(0.6), Some(0.6)], 500.0).iter().sum::<f32>() - 420.0).abs() < 0.01);
     }
 
     #[test]

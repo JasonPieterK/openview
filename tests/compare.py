@@ -70,6 +70,8 @@ def refs(df):
     add("vwma", "tulipy", lambda: U.vwma(c, v, 20))
     add("alma", "pandas-ta", lambda: P.alma(C, length=21, sigma=6.0, distribution_offset=0.85))
     add("lsma", "TA-Lib", lambda: T.LINEARREG(c, 25))
+    for k in (9, 21, 34, 90):
+        add(f"ema{k}", "TA-Lib", lambda k=k: T.EMA(c, k)); add(f"ema{k}", "pandas-ta", lambda k=k: P.ema(C, length=k, talib=False))
     add("zlema", "pandas-ta", lambda: P.zlma(C, length=20, mamode="ema", talib=False))
     add("zlema", "tulipy", lambda: U.zlema(c, 20))
     add("kama", "TA-Lib", lambda: T.KAMA(c, 10))

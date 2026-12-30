@@ -392,6 +392,11 @@ pub static ALL: &[Indicator] = &[
     // ---- moving averages ----
     ind!("sma", "Simple Moving Average", MA, true, [("Length", 9.0)], |b, p| one("SMA", sma(&px(b).c, n(p[0])))),
     ind!("ema", "Exponential Moving Average", MA, true, [("Length", 9.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    // The person's four averages, each its own indicator in the list.
+    ind!("ema9", "EMA 9", MA, true, [("Length", 9.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema21", "EMA 21", MA, true, [("Length", 21.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema34", "EMA 34", MA, true, [("Length", 34.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema90", "EMA 90", MA, true, [("Length", 90.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
     ind!("wma", "Weighted Moving Average", MA, true, [("Length", 20.0)], |b, p| one("WMA", wma(&px(b).c, n(p[0])))),
     ind!("rma", "Smoothed Moving Average (RMA)", MA, true, [("Length", 14.0)], |b, p| one("RMA", rma(&px(b).c, n(p[0])))),
     ind!("dema", "Double EMA", MA, true, [("Length", 20.0)], |b, p| one("DEMA", dema_of(&px(b).c, n(p[0])))),
@@ -1137,7 +1142,8 @@ pub static ALL: &[Indicator] = &[
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),
     ind!("fractals", "Williams Fractals", ST, true, [], |b, _| structure::swings(b, 2)),
     ind!("zigzag", "Zig Zag", ST, true, [("Deviation %", 1.0)], |b, p| structure::zigzag(b, p[0])),
-    ind!("autofib", "Auto Fib Retracement", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib(b, p[0].min(50.0), n(p.get(1).copied().unwrap_or(10.0)))),
+    ind!("autofib", "Auto Fibonacci Retracement", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib(b, p[0].min(50.0), n(p.get(1).copied().unwrap_or(10.0)))),
+    ind!("autofib_ext", "Auto Fibonacci Extension", ST, true, [("Deviation", 3.0), ("Depth", 10.0)], |b, p| structure::auto_fib_extension(b, p[0].min(50.0), n(p[1]))),
     ind!("pivots", "Pivot Points (standard)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Standard)),
     ind!("pivots_fib", "Pivot Points (Fibonacci)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Fibonacci)),
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),

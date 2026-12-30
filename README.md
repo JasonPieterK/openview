@@ -49,6 +49,7 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 | --- | --- | --- | --- |
 | `sma` | Simple Moving Average | Length 9 | Plain average of price. Above a rising line: trend up. |
 | `ema` | Exponential Moving Average | Length 9 | Average weighted to recent bars; turns sooner than SMA. |
+| `ema9`, `ema21`, `ema34`, `ema90` | EMA 9, EMA 21, EMA 34, EMA 90 | Length 9, 21, 34, 90 | The same average at four lengths, each its own indicator. |
 | `wma` | Weighted Moving Average | Length 20 | Linear weighted average; between SMA and EMA in speed. |
 | `rma` | Smoothed Moving Average (RMA) | Length 14 | Slow smoothing, the one inside RSI and ATR. |
 | `dema` | Double EMA | Length 20 | EMA with less lag; more false turns. |
@@ -184,7 +185,8 @@ The indicator list shows the 12 that match TradingView first: `sma`, `ema`, `rsi
 | `swings` | Swing Highs / Lows | Swing 5 | Marks swing highs and lows; confirmed only after later bars. |
 | `fractals` | Williams Fractals | none | Five-bar turning points; confirmed two bars late. |
 | `zigzag` | Zig Zag | Deviation % 1 | Joins swings; the last leg can move. |
-| `autofib` | Auto Fib Retracement | Deviation 3, Depth 10 | TradingView's Auto fib retracement: levels on the last zigzag swing. |
+| `autofib` | Auto Fibonacci Retracement | Deviation 3, Depth 10 | TradingView's Auto fib retracement: levels on the last zigzag swing. |
+| `autofib_ext` | Auto Fibonacci Extension | Deviation 3, Depth 10 | Targets measured from the last three swing points. |
 | `pivots` | Pivot Points (standard) | none | Levels from the previous period; above pivot leans up. |
 | `pivots_fib` | Pivot Points (Fibonacci) | none | Pivot with Fibonacci-spaced levels. |
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
