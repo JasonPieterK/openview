@@ -172,9 +172,6 @@ impl App {
     /// Search any symbol, or press a quick pick.
     fn news_picks(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let phone = kit::phone(ui.ctx());
-        if phone || kit::finger() {
-            ui.spacing_mut().interact_size.y = 44.0;
-        }
         let mut picked: Option<(Market, Option<Symbol>)> = None;
         let q = self.news.query.trim().to_string();
         let mut found: Vec<Symbol> = Vec::new();
@@ -189,14 +186,14 @@ impl App {
         let market = |app: &App, s: &Symbol| news::market_of(&s.name, symbols::kind(s, app.path_of(s)) == symbols::Kind::Crypto);
         // An icon and a name, lit when it is the one shown.
         let pick = |ui: &mut egui::Ui, on: bool, name: &str| -> (bool, Rect) {
-            let b = egui::Button::selectable(on, format!("       {name}")).frame_when_inactive(true).min_size(vec2(0.0, if phone { 44.0 } else { 30.0 }));
+            let b = egui::Button::selectable(on, format!("       {name}")).frame_when_inactive(true).min_size(vec2(0.0, if phone || kit::finger() { 44.0 } else { 30.0 }));
             let res = ui.add(b);
             res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
             (res.clicked(), res.rect)
         };
         ui.horizontal_wrapped(|ui| {
-            let wide = if phone { ui.available_width() } else { 220.0 };
-            let field = egui::TextEdit::singleline(&mut self.news.query).hint_text(format!("{}  Any symbol", icon::MAGNIFYING_GLASS)).margin(egui::Margin::symmetric(8, 6)).desired_width(wide - 16.0);
+            let wide = if phone { ui.available_width() } else { 180.0 };
+            let field = egui::TextEdit::singleline(&mut self.news.query).hint_text(format!("{}  Any symbol", icon::MAGNIFYING_GLASS)).margin(egui::Margin::symmetric(8, if phone || kit::finger() { 13 } else { 6 })).desired_width(wide - 16.0);
             let typed = ui.add(field);
             let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if !q.is_empty() {
@@ -296,7 +293,7 @@ impl App {
             ui.label(RichText::new(format!("No {name} news for these days.")).color(pal.mute));
         }
         // The line at the end keeps its place under the list.
-        let high = kit::rest(ui) - 26.0;
+        let high = kit::rest(ui) - if ui.available_width() < 600.0 { 44.0 } else { 26.0 };
         egui::ScrollArea::vertical().id_salt(("news", &name, past)).max_height(high).min_scrolled_height(high).auto_shrink([false, true]).show(ui, |ui| {
             kit::wall(ui, most.min(shown.len()), shown, |ui, e| card(ui, pal, e, &market, utc, now));
         });

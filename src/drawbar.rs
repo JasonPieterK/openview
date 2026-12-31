@@ -231,6 +231,7 @@ impl App {
         ctx.data_mut(|m| m.insert_temp(page_id, page));
         let ask = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique("fib-ask"))).is_some();
         self.fib_open |= ask;
-        self.drawing_open = open && !ask;
+        // While it fades out it must not open itself again.
+        self.drawing_open &= open && !ask;
     }
 }

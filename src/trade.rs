@@ -816,7 +816,7 @@ impl App {
         let Some(mut b) = self.trade.bulk.take() else {
             let title = self.trade.bulk_last;
             dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                ui.set_width(330.0);
+                kit::width(ui, 340.0);
                 ui.label(" ");
             });
             return;
@@ -833,7 +833,7 @@ impl App {
         let digits = b.symbol.as_ref().and_then(|s| self.trade.specs.get(s)).map_or(0, |s| s.digits);
         let mut stops: Vec<(u64, f64, f64)> = Vec::new();
         dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(330.0);
+            kit::width(ui, 340.0);
             let kind = if account.demo { "Demo account" } else { "REAL ACCOUNT: real money" };
             ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if account.demo { pal.mute } else { pal.down }).font(bold(12.0)));
             let mut symbols: Vec<String> = positions.iter().map(|p| p.symbol.clone()).collect();
@@ -1010,7 +1010,7 @@ impl App {
         let typed = &mut self.trade.typed;
         let (mut open, mut set, mut off) = (true, false, false);
         dialog(ctx, "Auto close", "guards", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(340.0);
+            kit::width(ui, 340.0);
             ui.label(RichText::new(format!("{}  These work only while OpenView is open and connected.", icon::WARNING)).color(pal.down).size(12.0));
             let [first, second] = typed;
             for (name, explain, text) in [
@@ -1044,7 +1044,8 @@ impl App {
             self.trade.prefs.loss_limit = 0.0;
             self.trade.prefs.profit_target = 0.0;
         }
-        self.trade.guards = open && !set;
+        // Esc and a press outside close it too.
+        self.trade.guards &= open && !set;
     }
 
     /// Three take-profit levels for one position, each closing a third.
@@ -1125,7 +1126,7 @@ impl App {
                     self.trade.shown = Some(t0);
                     let s = self.trade.shown.as_ref().map(|s| s.title.clone()).unwrap_or_default();
                     dialog(ctx, &s, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                        ui.set_width(300.0);
+                        kit::width(ui, 340.0);
                         ui.label(" ");
                     });
                     return;
@@ -1161,7 +1162,7 @@ impl App {
         let risk = &mut self.trade.prefs.risk;
         let marks = &mut self.marks;
         dialog(ctx, &ticket.title, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(300.0);
+            kit::width(ui, 340.0);
             ui.horizontal(|ui| {
                 marks.inline(ui, &Symbol::new(Source::Mt5, &symbol), &spec.path);
                 ui.label(RichText::new(&symbol).font(bold(14.0)));

@@ -454,6 +454,9 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
     fn step(&self) -> Step {
         self.step.lock().map(|s| s.clone()).unwrap_or_default()
     }

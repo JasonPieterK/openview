@@ -25,9 +25,12 @@
 - MSB-OB: switches for the zigzag and for deleting broken boxes; breaker and mitigation block names in black.
 - Fibonacci: Retracement and Extension each have their own look; labels Right by default (Left in settings); the extension keeps TradingView's level colours and fill.
 - Stochastic defaults to 5, 3, 3 with TradingView's blue and orange lines, bands at 80, 50, 20 and a light blue fill.
-- Every part of the window is a card: each chart, the watchlist, News, Indicators, Positions and history, and the drawing tools. Drag its dots: near a card's edge it snaps beside it, near the window's edge it takes that side, in the middle it becomes a tab (charts trade places). The other cards slide out of the way and no card can lie over another. Drag the line between two cards to resize; it clicks into line with other lines.
-- New Indicators card: the indicators by group under the group's colour; press one to add it or take it off.
-- Saved layouts keep the arrangement. Settings > Layout > "Put everything back" resets it. A phone looks as before.
+- The watchlist, positions and drawing tools have fixed places. Each folds to a strip, closes, and opens again from its button in the top bar; drag the line between two parts to size them. A saved arrangement from before loads and keeps its sizes; parts that had been moved go back to their places.
+- News and Indicators open from the top bar only; their tabs beside the watchlist are gone.
+- Pop-ups are as large as what they show. On a wide screen the ones about the chart sit at its right, with long lists in two or three columns. Menus have the same frosted glass as pop-ups. Fixed: Auto close did not close with Esc, and a drawing's settings opened again by themselves.
+- News for any symbol: search it, or use the quick picks. A pair gets its own arrow (a stronger dollar is EURUSD down). The loading sign always ends in a list or a message.
+- The status bar shows the version.
+- Saved layouts keep the sizes. Settings > Layout > "Usual sizes" resets them. A phone looks as before.
 - The indicator names on a chart move below the buy and sell buttons instead of lying under them.
 - Removed: OpenView Signals (buy and sell marks, stop and target lines, past-signal score and signal alerts). Indicator lines named Signal (MACD and others) and price alerts stay.
 - A chart takes any number of indicators (was 12, and a 13th was dropped without a word).

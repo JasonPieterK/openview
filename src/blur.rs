@@ -38,9 +38,11 @@ pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
 
 /// Menus and lists get the same glass as dialogs. The picture is taken in the frame that
 /// measures a menu, before it shows. Over a dialog they stay solid, for the dialog itself
-/// is not in the picture. True while the picture is in use.
-pub fn menus(ctx: &egui::Context, on: bool) -> bool {
-    let open = on && egui::Popup::is_any_open(ctx);
+/// is not in the picture. `also`: something else on screen wants the picture. True while
+/// it is in use.
+pub fn menus(ctx: &egui::Context, on: bool, also: bool) -> bool {
+    let menu = on && egui::Popup::is_any_open(ctx);
+    let open = menu || on && also;
     if open && !ready(ctx) {
         let asked = Id::unique("blur-asked");
         let frame = ctx.cumulative_pass_nr();
@@ -50,7 +52,7 @@ pub fn menus(ctx: &egui::Context, on: bool) -> bool {
         }
         ctx.data_mut(|d| d.insert_temp(asked, frame));
     }
-    let glass = open && ready(ctx);
+    let glass = menu && ready(ctx);
     if glass {
         let radius = ctx.global_style().visuals.menu_corner_radius.nw;
         let boxes: Vec<Rect> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == Order::Foreground && m.areas().is_visible(l)).filter_map(|l| m.area_rect(l.id)).collect());

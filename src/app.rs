@@ -576,11 +576,20 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             if phone {
                 ui.set_width(screen.x - 32.0);
             }
+            // As wide as the body: a box that held something wider before shrinks back.
+            let wide_id = size_id.with("wide");
+            if let Some(wide) = ui.ctx().data(|d| d.get_temp::<f32>(wide_id)).filter(|_| !phone) {
+                ui.set_max_width(wide);
+            }
             if kit::header(ui, glyph, title, sub, None) {
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
-            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, body);
+            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, |ui| {
+                body(ui);
+                let wide = ui.min_rect().width();
+                ui.ctx().data_mut(|d| d.insert_temp(wide_id, wide));
+            });
             if !closing {
                 let size = ui.min_size();
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
@@ -1441,7 +1450,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // A narrow phone needs the room for Alerts more than for the clock.
                 let wide = ui.ctx().content_rect().width();
-                if !kit::phone(ui.ctx()) || wide >= 380.0 && kit::finger() {
+                if wide >= 400.0 {
                     ui.add_space(4.0);
                     ui.label(RichText::new(concat!("OpenView ", env!("CARGO_PKG_VERSION"))).size(11.0).color(pal.mute.gamma_multiply(0.8)));
                 }
@@ -2024,6 +2033,7 @@ impl App {
         let state = &mut self.state;
         let name = &mut self.look_name;
         dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            kit::width(ui, if kit::beside(ui.ctx(), "colours") { 520.0 } else { 340.0 });
             ui.horizontal_wrapped(|ui| {
                 for (label, look) in openview::look::builtin() {
                     if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
@@ -2055,8 +2065,12 @@ impl App {
                 }
             });
             ui.separator();
-            egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (id, label) in openview::look::SLOTS {
+            // Beside the chart they stand in two columns, all in view.
+            let slots = openview::look::SLOTS;
+            let columns = if kit::beside(ui.ctx(), "colours") { 2 } else { 1 };
+            kit::wall(ui, columns, slots.chunks(slots.len().div_ceil(columns)).enumerate(), |ui, (k, part)| {
+            egui::Grid::new(("slots", k)).num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                for &(id, label) in part {
                     ui.label(label);
                     // Every slot but the accent belongs to the chart.
                     let now = if id == "accent" { pal } else { theme::chart(light).with(&state.look) }.slot(id);
@@ -2069,6 +2083,7 @@ impl App {
                     }
                     ui.end_row();
                 }
+            });
             });
             ui.label(RichText::new("Zone and structure colours are in each indicator's settings.").size(12.0));
         });
@@ -2090,7 +2105,7 @@ impl App {
                 self.marks.inline(ui, &symbol, "");
                 ui.label(RichText::new(&symbol.name).font(bold(14.0)));
             });
-            kit::width(ui, 360.0);
+            kit::width(ui, 420.0);
             kit::card(ui, |ui| {
                 for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
                     let glyph = if name.starts_with('R') { icon::ARROW_LINE_UP } else if name.starts_with('S') { icon::ARROW_LINE_DOWN } else { icon::DOT_OUTLINE };
@@ -2196,8 +2211,7 @@ impl App {
         if self.home && hit(Modifiers::NONE, Key::Escape) {
             self.home = false;
         }
-        let dialog_open = self.picking.is_some() || self.indicators_open || self.editing.is_some() || self.alert_open || self.settings.is_some();
-        if dialog_open {
+        if self.open_dialogs() != 0 {
             return;
         }
         let text: String = ctx.input(|x| {
@@ -2413,6 +2427,9 @@ impl App {
             self.trade.guards,
             self.trade.has_split(),
             self.trade.ask_one_click,
+            self.news_open,
+            self.drawing_open,
+            self.pine.is_some(),
         ]
         .iter()
         .enumerate()
@@ -2439,6 +2456,12 @@ impl App {
         self.account_open &= !on(9);
         self.trade.close(on(10), on(11), on(12), on(13));
         self.trade.ask_one_click &= !on(14);
+        self.news_open &= !on(15);
+        self.drawing_open &= !on(16);
+        // Typed code goes only by the close button.
+        if on(17) && self.pine.as_ref().is_some_and(|p| p.code.trim().is_empty()) {
+            self.pine = None;
+        }
     }
 
     /// Only one dialog is up: a new one closes the rest, and so does a click on
@@ -2446,9 +2469,10 @@ impl App {
     fn one_dialog(&mut self, ctx: &egui::Context) {
         let now = self.open_dialogs();
         let new = now & !self.shown;
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open());
         if self.shown == 0 && now != 0 {
             blur::request(ctx);
-        } else if now == 0 && !blur::menus(ctx, self.state.blur) {
+        } else if now == 0 && !more {
             blur::forget(ctx);
         }
         if new != 0 {
