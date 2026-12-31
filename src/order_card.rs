@@ -143,10 +143,7 @@ impl App {
 
     /// The same ticket as a sheet, on a phone.
     pub(in crate::app) fn order_sheet(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("order-t"), self.trade.sheet);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "order", self.trade.sheet) else { return };
         let mut open = true;
         dialog(ctx, "", "order", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 300.0);
@@ -240,6 +237,7 @@ impl App {
             }
         });
         let kind = choices.kind;
+        let turn = motion::Page::start(ui, "order-kind", Kind::ALL.iter().position(|k| k.0 == kind).unwrap_or(0));
 
         // The spread in the currency of the price, when the symbol's name says which that is.
         let spread = format!("{:.*} {}", usize::from(digits.min(if digits == 3 || digits == 5 { digits - 1 } else { digits })), ask - bid, sides::quoted_in(symbol).unwrap_or(""));
@@ -275,7 +273,7 @@ impl App {
             form.price = format!("{:.*}", usize::from(digits), offered(form.side.unwrap_or(true), bid, ask, digits));
         }
         let units = [Unit::Price.name("")];
-        if form.pending {
+        motion::reveal(ui, "order-price", form.pending, |ui| {
             let toward = form.side.unwrap_or(true);
             let now = if toward { ask } else { bid };
             let chip = match (kind, form.side, price) {
@@ -292,7 +290,7 @@ impl App {
             if let Some(at) = price {
                 form::under(ui, &format!("{:+.1} pips", (at - now) / sides::pip(digits)), pal.mute);
             }
-        }
+        });
         let price = openview::core::parse_price(&form.price).filter(|v| *v > 0.0);
 
         let deviation = deviation_of(&choices.deviation, digits);
@@ -399,13 +397,13 @@ impl App {
                 }
             }
         }
-        if !form.pending {
+        motion::reveal(ui, "order-deviation", !form.pending, |ui| {
             let units = [Unit::Pips.name("")];
             let hit = form::field(ui, pal, id.with("deviation"), Field { name: "Deviation", help: "The most the price may move against you between the press and the broker's fill; past it the order is refused. Not set is 20 points, the usual. Brokers with market execution fill at any price and ignore it.", units: &units, wrong: deviation.is_err(), ..Field::default() }, &mut choices.deviation);
             if hit.step != 0.0 {
                 choices.deviation = lots((openview::core::parse_price(&choices.deviation).unwrap_or(0.0) + hit.step).max(0.0));
             }
-        }
+        });
         let deviation = deviation_of(&choices.deviation, digits);
 
         let mut ask_for: Option<(bool, bool)> = None;
@@ -447,7 +445,11 @@ impl App {
                     want_one_click = ui.add(b).clicked();
                 });
             }
-        } else if let Some(buy) = form.side {
+        }
+        let send = form.side.filter(|_| kind != Kind::OneClick);
+        let mut clear = false;
+        motion::reveal(ui, "order-send", send.is_some(), |ui| {
+            let Some(buy) = send else { return };
             let side = if buy { "Buy" } else { "Sell" };
             let now = entry(buy);
             let ready = kind != Kind::Risk || (risked.is_some() && stops[1] > 0.0);
@@ -476,8 +478,11 @@ impl App {
                 ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
             }
             if wide_button(ui, true, "Cancel", pal.line, pal.ink) {
-                form = Form { symbol: symbol.into(), lots: form.lots, volume: std::mem::take(&mut form.volume), pending: form.pending, asked: form.asked.take(), ..Form::default() };
+                clear = true;
             }
+        });
+        if clear {
+            form = Form { symbol: symbol.into(), lots: form.lots, volume: std::mem::take(&mut form.volume), pending: form.pending, asked: form.asked.take(), ..Form::default() };
         }
 
         // What it costs, once there is an order to speak of.
@@ -510,19 +515,20 @@ impl App {
                 if ui.add(more).clicked() {
                     choices.more = !choices.more;
                 }
-                if choices.more {
+                motion::reveal(ui, "order-more", choices.more, |ui| {
                     fact(ui, pal, "Pip value:", &said(valued.map(|v| sides::pip(digits) * per_unit * v), ""), "What one pip is worth at this volume");
                     fact(ui, pal, "Spread:", &format!("{} pips", format!("{:.1}", (ask - bid) / sides::pip(digits)).trim_end_matches(".0")), "");
                     fact(ui, pal, "Free margin:", &said(Some(account.free), ""), "");
                     let range = if spec.name.is_empty() { "—".into() } else { format!("{} to {} lots", lots(spec.min), lots(spec.max)) };
                     fact(ui, pal, "Volume:", &range, "What the broker takes in one order");
-                }
+                });
             });
         }
         if let (Some(why), None) = (&blocked, form.side.filter(|_| kind != Kind::OneClick)) {
             form::under(ui, why, AMBER);
         }
 
+        turn.end(ui);
         // Its lines on the chart, while it is being filled in.
         if let Some(buy) = form.side.filter(|_| kind != Kind::OneClick) {
             let mut draft = Vec::new();

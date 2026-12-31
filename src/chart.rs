@@ -793,7 +793,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .map(|(i, _)| i)
         .collect();
     let avail = rect.height() - time_h;
-    let sub_h = pane_heights(&subs.iter().map(|&i| pane.studies[i].height).collect::<Vec<_>>(), avail);
+    let set_h = pane_heights(&subs.iter().map(|&i| pane.studies[i].height).collect::<Vec<_>>(), avail);
+    // A pane that is folded, moved or new glides to its height; one that is dragged, or in a
+    // chart that is resized itself, has it at once.
+    let tall_id = id.with("pane-room");
+    let before = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or(tall_id, avail), avail));
+    let at_once = before != avail || ui.input(|i| i.pointer.any_down()) || shown < 1.0;
+    let sub_h: Vec<f32> = subs.iter().zip(&set_h).map(|(&i, &h)| motion::measure(&ctx, id.with(("pane-high", &pane.studies[i].id, i)), h, if at_once { h } else { PANE_LEAST.min(h) }, at_once)).collect();
     let price_bottom = (rect.bottom() - time_h - sub_h.iter().sum::<f32>()).max(rect.top() + 80.0);
     // Where each pane starts, and where the last one ends.
     let mut sub_y = vec![price_bottom];
@@ -1817,10 +1823,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             now == Some(me)
         };
         let over = if finger { picked } else { ui.rect_contains_pointer(row) };
-        if over {
-            painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
-        } else {
-            painter.rect_filled(Rect::from_min_size(pos - vec2(3.0, 1.0), vec2(g.size().x + 10.0, 18.0)), 6.0, back);
+        let lift = motion::over(ui.ctx(), ui.scope_id().with(("legend-over", cx.index, pos.y as i32)), over, motion::CLOSE, motion::CLOSE);
+        painter.rect_filled(Rect::from_min_size(pos - vec2(3.0, 1.0), vec2(g.size().x + 10.0, 18.0)), 6.0, back);
+        if lift > 0.0 {
+            painter.rect_filled(row.expand(2.0), 3.0, pal.panel2.gamma_multiply(lift));
         }
         if let Some(group) = cover {
             let fade = if on == Some(false) { 0.08 } else { 0.2 };
@@ -1841,7 +1847,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 if finger {
                     painter.rect_filled(at.shrink(2.0), 6.0, pal.panel2);
                 }
-                painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(if finger { 16.0 } else { 12.0 }), if res.hovered() { pal.ink } else { pal.mute });
+                painter.text(at.center(), Align2::CENTER_CENTER, glyph, ui_font(if finger { 16.0 } else { 12.0 }), pal.mute.lerp_to_gamma(pal.ink, motion::hover(&res)).gamma_multiply(if over { lift } else { 1.0 }));
                 res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verb} {}", g.text())));
                 *out = res.clicked();
                 bx += button.x;

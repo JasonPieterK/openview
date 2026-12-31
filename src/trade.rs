@@ -344,9 +344,7 @@ pub(super) struct Trading {
     saved: Prefs,
     path: PathBuf,
     ticket: Option<Ticket>,
-    shown: Option<Ticket>,
     bulk: Option<BulkBox>,
-    bulk_last: String,
     /// The box that sets stop and target.
     edit: Option<stops_box::StopsBox>,
     batches: Vec<Batch>,
@@ -391,8 +389,10 @@ fn level(text: &str) -> Option<f64> {
 /// Price or money for stops. True when the person just changed it.
 fn mode_row(ui: &mut egui::Ui, in_money: &mut bool) -> bool {
     ui.horizontal(|ui| {
-        let a = ui.selectable_value(in_money, true, format!("{}  Profit / loss", icon::CURRENCY_DOLLAR)).changed();
-        let b = ui.selectable_value(in_money, false, format!("{}  Price", icon::TAG)).changed();
+        let mut mark = motion::Choice::new(ui);
+        let a = mark.value(ui, in_money, true, format!("{}  Profit / loss", icon::CURRENCY_DOLLAR)).changed();
+        let b = mark.value(ui, in_money, false, format!("{}  Price", icon::TAG)).changed();
+        mark.end(ui, "stop-mode");
         a || b
     })
     .inner
@@ -543,7 +543,7 @@ impl Trading {
             self.edit = None;
         }
         if ticket {
-            self.shown = self.ticket.take().or(self.shown.take());
+            self.ticket = None;
         }
         if bulk {
             self.bulk = None;
@@ -867,10 +867,7 @@ impl App {
 
     /// What one-click means, accepted each time it is switched on.
     pub(super) fn one_click_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("one-click-t"), self.trade.ask_one_click);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "one-click", self.trade.ask_one_click) else { return };
         let demo = self.trade.account.as_ref().is_some_and(|a| a.demo);
         let (mut open, mut yes, mut no) = (true, false, false);
         dialog(ctx, "Turn on one-click trading?", "one-click", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
@@ -898,20 +895,9 @@ impl App {
 
     /// One confirmation for many positions.
     pub(super) fn bulk_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("bulk-t"), self.trade.bulk.is_some());
-        if t <= 0.0 {
-            return;
-        }
-        let Some(mut b) = self.trade.bulk.take() else {
-            let title = self.trade.bulk_last.clone();
-            dialog(ctx, &title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                kit::width(ui, 340.0);
-                ui.label(" ");
-            });
-            return;
-        };
+        let Some(t) = dialog_open(ctx, "bulk", self.trade.bulk.is_some()) else { return };
+        let Some(mut b) = self.trade.bulk.take() else { return };
         let title = b.title();
-        self.trade.bulk_last.clone_from(&title);
         let account = self.trade.account.clone().unwrap_or_default();
         let positions = self.trade.positions.clone();
         let (mut open, mut confirm, mut cancel) = (true, false, false);
@@ -938,9 +924,11 @@ impl App {
                             ui.selectable_value(&mut b.symbol, Some(s.clone()), s);
                         }
                     });
+                    let mut mark = motion::Choice::new(ui);
                     for (side, label) in [(None, format!("{}  Both", icon::ARROWS_DOWN_UP)), (Some(true), format!("{}  Buys", icon::ARROW_UP)), (Some(false), format!("{}  Sells", icon::ARROW_DOWN))] {
-                        ui.selectable_value(&mut b.side, side, label);
+                        mark.value(ui, &mut b.side, side, label);
                     }
+                    mark.end(ui, "bulk-side");
                 });
             }
             if b.kind == Bulk::Stops {
@@ -949,12 +937,14 @@ impl App {
                     b.tp.clear();
                     switched = true;
                 }
-                if in_money {
+                motion::reveal(ui, "bulk-each", in_money, |ui| {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut each, false, format!("{}  All together", icon::STACK));
-                        ui.selectable_value(&mut each, true, format!("{}  Each position", icon::LIST_BULLETS));
+                        let mut mark = motion::Choice::new(ui);
+                        mark.value(ui, &mut each, false, format!("{}  All together", icon::STACK));
+                        mark.value(ui, &mut each, true, format!("{}  Each position", icon::LIST_BULLETS));
+                        mark.end(ui, "bulk-each");
                     });
-                }
+                });
                 let names = if in_money { ["Lose at most", "Take profit of"] } else { ["Stop loss", "Take profit"] };
                 for (name, text) in names.into_iter().zip([&mut b.sl, &mut b.tp]) {
                     ui.horizontal(|ui| {
@@ -1095,10 +1085,7 @@ impl App {
 
     /// Daily loss limit and profit target.
     pub(super) fn guard_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("guards-t"), self.trade.guards);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "guards", self.trade.guards) else { return };
         let account = self.trade.account.clone().unwrap_or_default();
         let on = self.trade.rules_on();
         let (loss, target, locked) = (self.trade.prefs.loss_limit, self.trade.prefs.profit_target, self.trade.locked());
@@ -1145,10 +1132,7 @@ impl App {
 
     /// Three take-profit levels for one position, each closing a third.
     pub(super) fn split_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("split-t"), self.trade.split.is_some());
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "split", self.trade.split.is_some()) else { return };
         let Some((ticket, mut text)) = self.trade.split.take() else { return };
         let Some(p) = self.trade.positions.iter().find(|p| p.ticket == ticket).cloned() else { return };
         let armed = self.trade.prefs.splits.get(&ticket).map_or(0, |s| s.levels.len());
@@ -1212,23 +1196,8 @@ impl App {
     }
 
     pub(super) fn ticket_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("ticket-t"), self.trade.ticket.is_some());
-        // Keep the last box so it can fade out.
-        let mut ticket = match self.trade.ticket.take() {
-            Some(t) => t,
-            None => match self.trade.shown.take() {
-                Some(t0) if t > 0.0 => {
-                    self.trade.shown = Some(t0);
-                    let s = self.trade.shown.as_ref().map(|s| s.title.clone()).unwrap_or_default();
-                    dialog(ctx, &s, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                        kit::width(ui, 340.0);
-                        ui.label(" ");
-                    });
-                    return;
-                }
-                _ => return,
-            },
-        };
+        let Some(t) = dialog_open(ctx, "ticket", self.trade.ticket.is_some()) else { return };
+        let Some(mut ticket) = self.trade.ticket.take() else { return };
         let account = self.trade.account.clone().unwrap_or_default();
         let symbol = match &ticket.order {
             Order::Market { symbol, .. } | Order::Pending { symbol, .. } => symbol.clone(),
@@ -1395,9 +1364,7 @@ impl App {
             };
             self.send_order(order);
         }
-        if confirm || cancel || !open {
-            self.trade.shown = Some(ticket);
-        } else {
+        if !confirm && !cancel && open {
             self.trade.ticket = Some(ticket);
         }
     }

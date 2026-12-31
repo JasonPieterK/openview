@@ -62,10 +62,11 @@ impl App {
     }
 
     pub(super) fn pine_window(&mut self, ctx: &egui::Context) {
+        let Some(t) = dialog_open(ctx, "pine", self.pine.is_some()) else { return };
         let Some(mut editor) = self.pine.take() else { return };
         let mut open = true;
         let mut save = false;
-        dialog(ctx, "Pine Script", "pine", 1.0, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Pine Script", "pine", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 720.0);
             ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));

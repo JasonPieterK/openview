@@ -204,19 +204,23 @@ impl App {
             self.guard.ask(None);
         }
         let t = motion::presence(ctx, egui::Id::unique("pin-t"), self.guard.asking.is_some());
-        if !self.guard.covers() && t <= 0.0 {
+        // The pill rises when it locks and sinks when it opens.
+        let locked = motion::presence(ctx, egui::Id::unique("lock-t"), self.guard.on());
+        if !self.guard.covers() && t <= 0.0 && locked <= 0.0 {
             return;
         }
         let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("child-lock")).order(egui::Order::Debug).fixed_pos(screen.min).movable(false).constrain(false).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("child-lock")).order(egui::Order::Debug).fixed_pos(screen.min).movable(false).constrain(false).fade_in(false).show(ctx, |ui| {
             // Over all of the window, so that nothing below is hovered or pressed.
-            let (all, back) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-            if self.guard.on() && t < 1.0 {
-                self.lock_pill(ui, pal, all, 1.0 - t);
+            let (all, back) = ui.allocate_exact_size(screen.size(), if self.guard.covers() || t > 0.0 { Sense::click_and_drag() } else { Sense::hover() });
+            if locked > 0.0 && t < 1.0 {
+                self.lock_pill(ui, pal, all, locked * (1.0 - t));
             }
             if let Some(step) = self.guard.shown.filter(|_| t > 0.0) {
                 ui.painter().rect_filled(all, 0.0, Color32::from_black_alpha((90.0 * t) as u8));
+                let from = motion::next_shape(ui);
                 let card = self.pin_card(ui, pal, all, step, t);
+                motion::grow(ui, from, all.center(), t);
                 if back.clicked() && back.interact_pointer_pos().is_some_and(|p| !card.contains(p)) {
                     self.guard.ask(None);
                 }
@@ -226,7 +230,7 @@ impl App {
 
     fn lock_pill(&mut self, ui: &mut egui::Ui, pal: Palette, all: Rect, t: f32) {
         let size = vec2(170.0, 44.0);
-        let at = Rect::from_center_size(pos2(all.center().x, all.bottom() - 40.0 - size.y / 2.0), size);
+        let at = Rect::from_center_size(pos2(all.center().x, all.bottom() - 40.0 - size.y / 2.0 + 24.0 * (1.0 - t)), size);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)));
         ui.set_opacity(t);
         let text = RichText::new(format!("{}  Locked  ·  Unlock", icon::LOCK_SIMPLE)).font(bold(14.0)).color(pal.ink);
@@ -276,11 +280,10 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(slots as f32 * 20.0, 22.0), Sense::hover());
             for k in 0..slots {
                 let c = pos2(r.left() + 10.0 + 20.0 * k as f32, r.center().y);
-                if k < guard.typed.len() {
-                    ui.painter().circle_filled(c, 5.5, pal.ink);
-                } else {
-                    ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, pal.mute));
-                }
+                // Each digit fills its place; the last one empties it again.
+                let full = motion::over(ui.ctx(), egui::Id::unique(("pin-dot", k)), k < guard.typed.len(), 0.08, motion::CLOSE);
+                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, pal.mute.lerp_to_gamma(pal.ink, full)));
+                ui.painter().circle_filled(c, 5.5 * full, pal.ink);
             }
             let file = guard.lock.path();
             let forgot = if cfg!(target_os = "android") {
@@ -328,7 +331,7 @@ impl App {
             keys(&mut right, &mut self.guard);
         } else {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(pad.x, 226.0))).layout(Layout::top_down(Align::Center)));
-            words(&mut top, &self.guard, &mut cancel);
+            motion::page(&mut top, "pin-step", step as usize, |ui| words(ui, &self.guard, &mut cancel));
             let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(place.left(), place.bottom() - pad.y), place.max)));
             keys(&mut foot, &mut self.guard);
         }

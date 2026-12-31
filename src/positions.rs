@@ -75,10 +75,11 @@ fn link(ui: &mut egui::Ui, text: &str, color: Color32, name: &str) -> bool {
 fn sheets(ui: &mut egui::Ui, pal: Palette, count: usize, on: bool, name: &str) -> bool {
     let finger = kit::finger();
     let (r, res) = ui.allocate_exact_size(if finger { vec2(44.0, 44.0) } else { vec2(28.0, 24.0) }, Sense::click());
-    if on {
-        ui.painter().rect(r, 4.0, pal.line, Stroke::new(1.0, pal.mute.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+    let lit = motion::presence(ui.ctx(), res.id, on);
+    if lit > 0.0 {
+        ui.painter().rect(r, 4.0, pal.line.gamma_multiply(lit), Stroke::new(1.0, pal.mute.gamma_multiply(0.7 * lit)), egui::StrokeKind::Inside);
     }
-    let ink = if on || res.hovered() { pal.ink } else { pal.mute };
+    let ink = pal.mute.lerp_to_gamma(pal.ink, lit.max(motion::hover(&res)));
     let line = Stroke::new(1.1, ink);
     let (wide, high) = (6.5, 3.2);
     let top = r.center().y - if count > 2 { 3.6 } else { 1.6 };
@@ -93,6 +94,13 @@ fn sheets(ui: &mut egui::Ui, pal: Palette, count: usize, on: bool, name: &str) -
     res.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name).clicked()
 }
 
+fn print(what: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    what.hash(&mut h);
+    h.finish()
+}
+
 /// What a press in a row asks for.
 enum Do {
     Ask(Ask),
@@ -105,6 +113,7 @@ enum Do {
 impl App {
     /// Open, Pending, Closed, each with its count and the chosen one underlined.
     fn trade_tabs(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let start = ui.cursor().min;
         for (tab, name, count) in [(Tab::Open, "Open", self.trade.positions.len()), (Tab::Pending, "Pending", self.trade.resting.len()), (Tab::Closed, "Closed", 0)] {
             let on = self.trade.tab == tab;
             let font = if on { bold(13.5) } else { theme::ui_font(13.5) };
@@ -121,7 +130,8 @@ impl App {
                 ui.painter().galley(at.center() - b.size() / 2.0, b, pal.ink);
             }
             if on {
-                ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(2.0, pal.ink));
+                let line = motion::mark(ui, "trade-tab", tab as usize, r, start);
+                ui.painter().hline(line.x_range(), r.bottom() - 1.0, Stroke::new(2.0, pal.ink));
             }
             kit::ring(ui, &res, r, 3);
             res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} {count}")));
@@ -200,7 +210,8 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.account_line(ui, pal, account.as_ref()));
             });
         });
-        if self.state.folded.trade {
+        // While it folds, the table is covered and not gone at once.
+        if self.state.folded.trade && motion::presence(ui.ctx(), egui::Id::unique(("fold", "Trade")), true) >= 1.0 {
             return;
         }
         if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
@@ -209,6 +220,11 @@ impl App {
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
             });
         }
+        let turn = motion::Page::start(ui, "trade-tab", match self.trade.tab {
+            Tab::Open => usize::from(self.trade.prefs.every),
+            Tab::Pending => 2,
+            Tab::Closed => 3,
+        });
         let act = match self.trade.tab {
             Tab::Open => self.open_table(ui, pal, account.as_ref()),
             Tab::Pending => self.pending_table(ui, pal),
@@ -217,6 +233,7 @@ impl App {
                 None
             }
         };
+        turn.end(ui);
         match act {
             Some(Do::Ask(a)) => _ = self.request(a),
             Some(Do::Edit(tickets)) => self.edit_stops(tickets, None, None),
@@ -301,6 +318,8 @@ impl App {
         // Room before the time, which starts at its left while the ticket ends at its right.
         heads(ui, pal, &w, &right, &names.map(|n: String| if n == "Open time" { format!("   {n}") } else { n }));
         let mut act = None;
+        let key = |g: &Group| if every { g.tickets[0] } else { print(&(&g.symbol, g.buy)) };
+        let moves = motion::Rows::new(ui, ("open", every), &rows.iter().map(key).collect::<Vec<_>>(), HIGH);
         egui::ScrollArea::vertical().id_salt(("open-rows", every)).auto_shrink([false, false]).show_rows(ui, HIGH, rows.len(), |ui, seen| {
             for i in seen {
                 let g = &rows[i];
@@ -309,9 +328,11 @@ impl App {
                 let digits = usize::from(self.digits(&g.symbol, g.now));
                 let waiting = self.trade.sent.values().any(|s| g.tickets.contains(&s.ticket));
                 let what = format!("{} {} {}", if g.buy { "buy" } else { "sell" }, lots(g.lots), g.symbol);
+                moves.show(ui, key(g), |ui| {
                 let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HIGH));
-                if ui.rect_contains_pointer(line) {
-                    ui.painter().rect_filled(line, 0.0, pal.panel2);
+                let over = motion::over(ui.ctx(), egui::Id::unique(("open-row", key(g))), ui.rect_contains_pointer(line), motion::CLOSE, motion::CLOSE);
+                if over > 0.0 {
+                    ui.painter().rect_filled(line, 0.0, pal.panel2.gamma_multiply(over));
                 }
                 ui.push_id(g.tickets[0], |ui| cells(ui, HIGH, &w, &right, |ui, k| {
                     if waiting {
@@ -321,7 +342,7 @@ impl App {
                         0 => {
                             let ticket = g.tickets[0];
                             let mut on = self.trade.ticked.contains(&ticket);
-                            let res = ui.checkbox(&mut on, "");
+                            let res = motion::check(ui, &mut on, "");
                             res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !waiting, on, format!("Select {} {ticket}", g.symbol)));
                             if res.changed() {
                                 if on {
@@ -411,7 +432,9 @@ impl App {
                         }
                     }
                 }));
+                });
             }
+            moves.end(ui);
         });
         act
     }
@@ -428,13 +451,14 @@ impl App {
         let right = [false, false, true, true, true, true, true, true, false, true];
         heads(ui, pal, &w, &right, &["Symbol", "Type", "Volume, lot", "Open price", "Current price", "T/P", "S/L", "Order", "   Placed", ""].map(String::from));
         let mut act = None;
+        let moves = motion::Rows::new(ui, "pending", &self.trade.resting.iter().map(|o| o.ticket).collect::<Vec<_>>(), HIGH);
         egui::ScrollArea::vertical().id_salt("pending-rows").auto_shrink([false, false]).show_rows(ui, HIGH, self.trade.resting.len(), |ui, seen| {
             for i in seen {
                 let o = &self.trade.resting[i];
                 let digits = usize::from(self.digits(&o.symbol, o.price));
                 let now = self.books.get(&Symbol::new(Source::Mt5, &o.symbol)).map(|&(bid, ask)| if o.buy { ask } else { bid });
                 let waiting = self.trade.sent.values().any(|s| s.ticket == o.ticket);
-                ui.push_id(o.ticket, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
+                moves.show(ui, o.ticket, |ui| ui.push_id(o.ticket, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
                     if waiting {
                         ui.disable();
                     }
@@ -465,8 +489,9 @@ impl App {
                             }
                         }
                     }
-                }));
+                })));
             }
+            moves.end(ui);
         });
         act
     }
@@ -486,9 +511,11 @@ impl App {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let mut mark = motion::Choice::new(ui);
             for (days, label) in [(1, "Today"), (7, "Week"), (30, "Month"), (365, "Year")] {
-                ui.selectable_value(&mut self.trade.days, days, label);
+                mark.value(ui, &mut self.trade.days, days, label);
             }
+            mark.end(ui, "closed-days");
             ui.add_space(10.0);
             ui.label(figure(pal, "Total for this period", &money(sum), result(pal, sum), 13.5));
             ui.add_space(10.0);

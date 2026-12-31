@@ -44,9 +44,10 @@ fn high() -> f32 {
 /// A button inside a box, pressed again and again while it is held down.
 fn key(ui: &Ui, pal: Palette, at: Rect, id: egui::Id, sign: &str, name: &str) -> f64 {
     let res = ui.interact(at, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    let ink = if res.hovered() { pal.ink } else { pal.mute };
-    if res.hovered() {
-        ui.painter().rect_filled(at.shrink(1.0), 0.0, pal.line.gamma_multiply(0.6));
+    let lift = crate::motion::hover(&res);
+    let ink = pal.mute.lerp_to_gamma(pal.ink, lift);
+    if lift > 0.0 {
+        ui.painter().rect_filled(at.shrink(1.0), 0.0, pal.line.gamma_multiply(if res.is_pointer_button_down_on() { 1.0 } else { 0.6 } * lift));
     }
     ui.painter().text(at.center() - vec2(0.0, 1.5), Align2::CENTER_CENTER, sign, ui_font(16.0), ink);
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
@@ -82,7 +83,9 @@ pub fn field(ui: &mut Ui, pal: Palette, id: egui::Id, f: Field, text: &mut Strin
     let (r, _) = ui.allocate_exact_size(vec2(wide, high()), Sense::hover());
     let side = if crate::kit::finger() { 44.0 } else { 32.0 };
     let focused = ui.memory(|m| m.has_focus(id.with("text")));
-    let edge = if f.wrong { pal.down } else if focused { pal.mute } else { pal.line };
+    let lit = crate::motion::presence(ui.ctx(), id.with("focused"), focused);
+    let bad = crate::motion::presence(ui.ctx(), id.with("wrong"), f.wrong);
+    let edge = pal.line.lerp_to_gamma(pal.mute, lit).lerp_to_gamma(pal.down, bad);
     let more = Rect::from_min_max(pos2(r.right() - side, r.top()), r.max);
     let less = more.translate(vec2(-side, 0.0));
     // − and + first: what was typed is in force before they change it.
@@ -99,7 +102,7 @@ pub fn field(ui: &mut Ui, pal: Palette, id: egui::Id, f: Field, text: &mut Strin
         let c = Rect::from_min_max(pos2(x - g.size().x - if many { 18.0 } else { 4.0 }, r.top()), pos2(x, r.bottom()));
         if many {
             let res = ui.interact(c, id.with("unit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let ink = if res.hovered() { pal.ink } else { pal.mute };
+            let ink = pal.mute.lerp_to_gamma(pal.ink, crate::motion::hover(&res));
             ui.painter().galley(pos2(c.left(), c.center().y - g.size().y / 2.0), g, ink);
             ui.painter().text(pos2(c.right(), c.center().y), Align2::RIGHT_CENTER, icon::CARET_DOWN, ui_font(11.0), ink);
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} in {now}", f.name)));
@@ -120,7 +123,7 @@ pub fn field(ui: &mut Ui, pal: Palette, id: egui::Id, f: Field, text: &mut Strin
     if f.clears && !text.is_empty() {
         let c = Rect::from_min_max(pos2(x - 20.0, r.top()), pos2(x, r.bottom()));
         let res = ui.interact(c, id.with("clear"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        ui.painter().text(c.center(), Align2::CENTER_CENTER, icon::X, ui_font(12.0), if res.hovered() { pal.ink } else { pal.mute });
+        ui.painter().text(c.center(), Align2::CENTER_CENTER, icon::X, ui_font(12.0), pal.mute.lerp_to_gamma(pal.ink, crate::motion::hover(&res)));
         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Clear {}", f.name)));
         if res.clicked() {
             text.clear();
@@ -160,14 +163,17 @@ pub fn halves(ui: &mut Ui, pal: Palette, id: egui::Id, now: usize, names: [&str;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), high()), Sense::hover());
     ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, pal.line), StrokeKind::Inside);
     let mut hit = None;
+    let slot = ui.painter().add(egui::Shape::Noop);
     for (k, name) in names.into_iter().enumerate() {
         let (a, b) = if k == 0 { (r.left(), r.center().x) } else { (r.center().x, r.right()) };
         let at = Rect::from_min_max(pos2(a, r.top()), pos2(b, r.bottom())).shrink(3.0);
         let res = ui.interact(at, id.with(k), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if k == now {
-            ui.painter().rect_filled(at, 3.0, pal.line);
+            let at = crate::motion::mark(ui, id, k, at, r.min);
+            ui.painter().set(slot, crate::motion::ground(at, 3.0, pal.line));
         }
-        let ink = if k == now || res.hovered() { pal.ink } else { pal.mute };
+        let lit = if k == now { 1.0 } else { crate::motion::hover(&res) };
+        let ink = pal.mute.lerp_to_gamma(pal.ink, lit);
         ui.painter().text(at.center(), Align2::CENTER_CENTER, name, if k == now { bold(13.5) } else { ui_font(13.5) }, ink);
         res.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, k == now, name));
         crate::kit::ring(ui, &res, at, 3);
@@ -204,22 +210,23 @@ pub fn pair(ui: &mut Ui, pal: Palette, id: egui::Id, sides: [Side; 2], spread: &
         let name = format!("{} {}{}{}", s.name, s.price[0], s.price[1], s.price[2]);
         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, s.enabled, &name));
         let res = if s.tip.is_empty() { res } else { res.on_hover_text(s.tip) };
-        let faint = if s.enabled { 1.0 } else { 0.35 };
-        let over = s.enabled && res.hovered();
-        if over {
+        let over = crate::motion::over(ui.ctx(), res.id.with("over"), s.enabled && res.hovered(), 0.1, crate::motion::CLOSE);
+        let full = crate::motion::presence(ui.ctx(), res.id.with("full"), s.full);
+        let on = crate::motion::presence(ui.ctx(), res.id.with("on"), s.enabled);
+        // The words are readable from the first frame on.
+        let faint = 0.35 + 0.65 * on;
+        if s.enabled && res.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let ground = pal.panel;
-        let fill = match (s.full, over) {
-            (true, true) => s.color.lerp_to_gamma(Color32::WHITE, 0.12),
-            (true, false) => ground.lerp_to_gamma(s.color, faint),
-            (false, over) => ground.lerp_to_gamma(s.color, if over { 0.14 } else { 0.0 }),
-        };
+        let empty = ground.lerp_to_gamma(s.color, 0.14 * over);
+        let filled = ground.lerp_to_gamma(s.color, faint).lerp_to_gamma(Color32::WHITE, 0.12 * over);
+        let fill = empty.lerp_to_gamma(filled, full);
         ui.painter().rect_filled(at, 4.0, fill);
         ui.painter().rect_stroke(at, 4.0, Stroke::new(1.0, ground.lerp_to_gamma(s.color, faint)), StrokeKind::Inside);
         crate::kit::ring(ui, &res, at, 4);
         let dark = ui.visuals().dark_mode;
-        let ink = if s.full { crate::canvas::ink_on(s.color) } else { crate::theme::readable(s.color, dark) }.gamma_multiply(if s.enabled { 1.0 } else { 0.55 });
+        let ink = crate::theme::readable(s.color, dark).lerp_to_gamma(crate::canvas::ink_on(s.color), full).gamma_multiply(0.55 + 0.45 * on);
         let p = ui.painter();
         let (edge, way) = if k == 0 { (at.left() + 10.0, Align2::LEFT_CENTER) } else { (at.right() - 10.0, Align2::RIGHT_CENTER) };
         p.text(pos2(edge, at.top() + 15.0), way, s.name, ui_font(12.5), ink.gamma_multiply(if s.full { 0.8 } else { 0.65 }));

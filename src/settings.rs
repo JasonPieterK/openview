@@ -71,11 +71,8 @@ impl App {
             (None, Some(_)) => self.before = None,
             _ => {}
         }
-        let t = motion::presence(ctx, egui::Id::unique("app-settings-t"), self.settings.is_some());
         self.settings_page = self.settings.unwrap_or(self.settings_page);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "app-settings", self.settings.is_some()) else { return };
         let mut page = self.settings_page;
         let mut open = true;
         let mut left = Left::Stay;
@@ -85,16 +82,21 @@ impl App {
                 // The whole screen, with the buttons at its foot.
                 let tall = (screen.y - if kit::short(ui.ctx()) { 150.0 } else { 200.0 }).max(120.0);
                 egui::ScrollArea::vertical().id_salt(("phone-page", page)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+                    // The list lies left of every page.
+                    let turn = motion::Page::start(ui, "settings-phone", if page == HOME { 0 } else { page + 1 });
                     if page == HOME {
                         self.settings_list(ui, &mut page);
+                        turn.end(ui);
                         return;
                     }
                     if ui.add(egui::Button::new(format!("{}  All settings", icon::CARET_LEFT)).min_size(vec2(0.0, 44.0))).clicked() {
                         page = HOME;
+                        turn.end(ui);
                         return;
                     }
                     ui.label(RichText::new(page_of(page).1).font(bold(18.0)));
                     self.settings_body(ui, pal, page);
+                    turn.end(ui);
                 });
                 left = self.settings_foot(ui);
                 return;
@@ -110,10 +112,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     // All of them stay in view in a short window.
                     let high = ((tall - 44.0) / 8.0).min(38.0);
-                    let slot = ui.painter().add(egui::Shape::Noop);
-                    let color = ui.visuals().selection.bg_fill;
-                    let mut chosen = None;
-                    ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
+                    let mut mark = motion::Choice::new(ui);
                     for (k, (glyph, name)) in TABS.iter().copied().chain([(icon::GEAR_SIX, "OpenView")]).enumerate() {
                         if k == OWN {
                             ui.separator();
@@ -121,14 +120,12 @@ impl App {
                         let on = k == shown.min(OWN);
                         let res = ui.add(egui::Button::selectable(on, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
                         res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-                        if on {
-                            chosen = Some(res.rect);
-                        }
+                        mark.saw(&res, on);
                         if res.clicked() && !on {
                             page = k;
                         }
                     }
-                    motion::pill(ui, "settings-page", slot, chosen, color);
+                    mark.end(ui, "settings-tab");
                 });
                 ui.add_space(10.0);
                 let wide = ui.available_width();
@@ -137,15 +134,19 @@ impl App {
                     ui.set_min_size(vec2(wide, tall));
                     if shown >= OWN {
                         ui.horizontal_wrapped(|ui| {
+                            let mut mark = motion::Choice::new(ui);
                             // A touch screen has no keys to list.
                             for (k, (_, name)) in PAGES.iter().enumerate().filter(|p| p.0 + OWN != KEYS_PAGE || !kit::finger()) {
-                                if ui.selectable_label(shown == OWN + k, *name).clicked() {
+                                let res = ui.selectable_label(shown == OWN + k, *name);
+                                mark.saw(&res, shown == OWN + k);
+                                if res.clicked() {
                                     page = OWN + k;
                                 }
                             }
+                            mark.end(ui, "settings-own");
                         });
                     }
-                    egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui, pal, shown));
+                    egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| motion::page(ui, "settings-page", shown, |ui| self.settings_body(ui, pal, shown)));
                 });
             });
             left = self.settings_foot(ui);
@@ -325,7 +326,7 @@ impl App {
                 });
             });
             kit::group(ui, "Motion", |ui| {
-                kit::toggle(ui, icon::SPARKLE, "Animations", "Popups slide and fade", &mut self.state.motion);
+                kit::toggle(ui, icon::SPARKLE, "Animations", "Buttons, menus, tabs and boxes", &mut self.state.motion);
                 kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
             });
             kit::group(ui, "Feedback", |ui| {
@@ -432,7 +433,7 @@ fn preview(ui: &mut egui::Ui, pal: Palette) {
 fn dot(ui: &mut egui::Ui, color: egui::Color32, on: bool, name: &str) -> bool {
     let side = if kit::finger() { 44.0 } else { 30.0 };
     let (r, res) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    let ring = ui.ctx().animate_bool(res.id, on);
+    let ring = motion::presence(ui.ctx(), res.id, on);
     ui.painter().circle_filled(r.center(), 10.0, color);
     ui.painter().circle_stroke(r.center(), 12.0 + ring, egui::Stroke::new(1.5 * ring, ui.visuals().text_color()));
     kit::ring(ui, &res, r, 15);
@@ -579,14 +580,11 @@ impl App {
                 self.updates.open = true;
             }
         }
-        let t = motion::presence(ctx, egui::Id::unique("update-t"), self.updates.open);
+        let Some(t) = dialog_open(ctx, "update", self.updates.open) else { return };
         let release = match &step {
             Step::Found(r) | Step::Loading(r, _) | Step::Ready(r, _) | Step::Failed(Some(r), _) => r.clone(),
             _ => return,
         };
-        if t <= 0.0 {
-            return;
-        }
         let (mut open, mut get, mut put, mut later) = (true, false, None, false);
         dialog(ctx, "Update ready", "update", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 360.0);

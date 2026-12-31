@@ -414,9 +414,7 @@ pub fn apply(ctx: &egui::Context, light: f32, motion: bool, look: &openview::loo
         w.bg_stroke = Stroke::NONE;
         w.expansion = 0.0;
     }
-    // Just enough to feel a press; more makes neighbours look as if they jump.
-    v.widgets.hovered.expansion = 0.5;
-    v.widgets.active.expansion = 0.0;
+    // `motion::Stage` makes a button give under a press; a size of its own would jump.
     // egui draws the keyboard's focus in the `active` style: this is its ring.
     v.widgets.active.bg_stroke = Stroke::new(1.5, p.accent);
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;

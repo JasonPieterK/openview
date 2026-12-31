@@ -121,7 +121,7 @@ impl App {
                                 let grow = motion::follow(ui.ctx(), res.id, change.abs() / top, 8.0) as f32;
                                 let p = ui.painter();
                                 let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(rect.width() * grow, rect.height() - 4.0));
-                                p.rect_filled(bar, 8.0, color.gamma_multiply(if res.hovered() { 0.28 } else { 0.15 }));
+                                p.rect_filled(bar, 8.0, color.gamma_multiply(0.15 + 0.13 * motion::hover(&res)));
                                 let glyph = if change >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN };
                                 self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
                                 let named = p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
@@ -237,7 +237,7 @@ impl App {
                 for (k, (glyph, name, color)) in chunk.iter().enumerate() {
                     let (rect, res) = c[k].allocate_exact_size(vec2(c[k].available_width(), 66.0), Sense::click());
                     let lift = motion::presence(c[k].ctx(), res.id, res.hovered());
-                    let rect = rect.translate(vec2(0.0, -3.0 * lift)).shrink(if res.is_pointer_button_down_on() { 2.5 } else { 0.0 });
+                    let rect = rect.translate(vec2(0.0, -3.0 * lift)).shrink(2.5 * motion::over(c[k].ctx(), res.id.with("down"), res.is_pointer_button_down_on(), 0.06, motion::CLOSE));
                     let p = c[k].painter();
                     p.rect_filled(rect, 14.0, color.gamma_multiply(0.14 + 0.12 * lift));
                     p.text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, *glyph, theme::ui_font(22.0 + 4.0 * lift), *color);

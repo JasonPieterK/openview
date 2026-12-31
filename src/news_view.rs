@@ -195,11 +195,11 @@ impl App {
         }
         let market = |app: &App, s: &Symbol| news::market_of(&s.name, symbols::kind(s, app.path_of(s)) == symbols::Kind::Crypto);
         // An icon and a name, lit when it is the one shown.
-        let pick = |ui: &mut egui::Ui, on: bool, name: &str| -> (bool, Rect) {
+        let pick = |ui: &mut egui::Ui, on: bool, name: &str| {
             let b = egui::Button::selectable(on, format!("       {name}")).frame_when_inactive(true).min_size(vec2(0.0, if phone || kit::finger() { 44.0 } else { 30.0 }));
             let res = ui.add(b);
             res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-            (res.clicked(), res.rect)
+            res
         };
         ui.horizontal_wrapped(|ui| {
             let wide = if phone { ui.available_width() } else { 180.0 };
@@ -208,7 +208,8 @@ impl App {
             let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if !q.is_empty() {
                 for s in &found {
-                    let (hit, rect) = pick(ui, false, &s.name);
+                    let res = pick(ui, false, &s.name);
+                    let (hit, rect) = (res.clicked(), res.rect);
                     let path = self.path_of(s).to_string();
                     self.marks.paint(ui.painter(), rect.left_center() + vec2(17.0, 0.0), s, &path);
                     if hit || enter && picked.is_none() {
@@ -220,16 +221,21 @@ impl App {
                 }
                 return;
             }
+            let mut mark = motion::Choice::new(ui);
             if let Some(s) = self.news.symbol.clone() {
                 let own = market(self, &s);
-                let (_, rect) = pick(ui, true, &s.name);
+                let res = pick(ui, true, &s.name);
+                mark.saw(&res, true);
+                let rect = res.rect;
                 let path = self.path_of(&s).to_string();
                 self.marks.paint(ui.painter(), rect.left_center() + vec2(17.0, 0.0), &s, &path);
                 self.news.market = own;
             }
             for (m, name) in news::quick() {
                 let on = self.news.symbol.is_none() && self.news.market == m;
-                let (hit, rect) = pick(ui, on, name);
+                let res = pick(ui, on, name);
+                mark.saw(&res, on);
+                let (hit, rect) = (res.clicked(), res.rect);
                 let at = Rect::from_center_size(rect.left_center() + vec2(17.0, 0.0), vec2(20.0, 20.0));
                 let mark = match &m {
                     Market::Gold => Some(Symbol::new(Source::Mt5, "XAUUSD")),
@@ -246,6 +252,7 @@ impl App {
                     picked = Some((m, None));
                 }
             }
+            mark.end(ui, "news-market");
         });
         if let Some((market, symbol)) = picked {
             self.news.market = market;
@@ -260,7 +267,7 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             kit::seg(ui, &mut self.news.past, &[(false, "Upcoming"), (true, "Past")]);
-            ui.checkbox(&mut self.news.small, "Show small releases");
+            motion::check(ui, &mut self.news.small, "Show small releases");
         });
         how_to_read(ui, pal);
         let got = self.news.got.lock().map(|g| g.clone()).unwrap_or_default();
@@ -304,16 +311,14 @@ impl App {
         // The line at the end keeps its place under the list.
         let high = kit::rest(ui) - if ui.available_width() < 600.0 { 44.0 } else { 26.0 };
         egui::ScrollArea::vertical().id_salt(("news", &name, past)).max_height(high).min_scrolled_height(high).auto_shrink([false, true]).show(ui, |ui| {
-            kit::wall(ui, most.min(shown.len()), shown, |ui, e| card(ui, pal, e, &market, now));
+            let nth = news::quick().into_iter().position(|q| q.0 == market).unwrap_or(99);
+            motion::page(ui, "news-list", 2 * nth + usize::from(!past), |ui| kit::wall(ui, most.min(shown.len()), shown, |ui, e| card(ui, pal, e, &market, now)));
         });
         ui.add(egui::Label::new(RichText::new("Arrows show what usually happens, not what will. Not financial advice. Data: biquote.io").size(12.0).color(pal.mute)).wrap());
     }
 
     pub(super) fn news_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("news-t"), self.news_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "news", self.news_open) else { return };
         let mut open = true;
         dialog(ctx, "News", "news", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             // Two columns beside the chart, three on a large screen; fewer releases take fewer.

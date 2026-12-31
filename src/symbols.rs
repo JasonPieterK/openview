@@ -295,7 +295,6 @@ impl App {
     }
 
     pub(super) fn symbol_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("symbols-t"), self.picking.is_some());
         if let Some(mode) = &self.picking {
             self.picking_last = match mode {
                 Picking::Main => "Choose symbol",
@@ -303,10 +302,10 @@ impl App {
                 Picking::Compare => "Compare with",
             };
         }
-        if t <= 0.0 {
+        let Some(t) = dialog_open(ctx, "symbols", self.picking.is_some()) else {
             self.found = Default::default();
             return;
-        }
+        };
         let mut open = true;
         let mut chosen = None;
         let q = self.query.to_uppercase();
@@ -331,14 +330,16 @@ impl App {
                 }
                 ui.visuals_mut().selection.bg_fill = pal.ink;
                 ui.visuals_mut().selection.stroke.color = pal.panel;
+                let mut mark = motion::Choice::new(ui);
                 ui.spacing_mut().button_padding = vec2(10.0, 5.0);
                 if crate::kit::phone(ui.ctx()) {
                     ui.spacing_mut().interact_size.y = 44.0;
                 }
-                ui.selectable_value(&mut tab, None, format!("{}  All", icon::LIST));
+                mark.value(ui, &mut tab, None, format!("{}  All", icon::LIST));
                 for k in Kind::ALL {
-                    ui.selectable_value(&mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
+                    mark.value(ui, &mut tab, Some(k), format!("{}  {}", k.glyph(), k.name()));
                 }
+                mark.end(ui, "symbol-kind");
             };
             if short {
                 egui::ScrollArea::horizontal().id_salt("kinds").show(ui, |ui| ui.horizontal(|ui| chips(ui)));
@@ -347,10 +348,13 @@ impl App {
             }
             ui.separator();
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                motion::jump(ui.ctx());
                 chosen = found.rows.iter().find(|x| x.2.name.eq_ignore_ascii_case(&q)).or(found.rows.first()).map(|x| x.2.clone());
             }
             let high = if short { (ui.ctx().content_rect().height() - 220.0).max(100.0) } else { 430.0 };
+            let nth = self.kind_tab.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |k| k + 1);
             egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high.min(360.0)).auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+                let turn = motion::Page::start(ui, "symbol-list", nth);
                 // Brokers list thousands: only the rows in sight are drawn.
                 const ROW: f32 = 46.0;
                 const HEAD: f32 = 26.0;
@@ -384,9 +388,10 @@ impl App {
                         Some(x) if x.quote_only => "View only",
                         _ => k.name(),
                     };
+                    let lift = motion::hover(&res);
                     let p = ui.painter();
-                    if res.hovered() {
-                        p.rect_filled(rect, 4.0, pal.panel2);
+                    if lift > 0.0 {
+                        p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(lift));
                     }
                     self.marks.paint(p, rect.left_center() + vec2(18.0, 0.0), s, &path);
                     p.text(rect.left_center() + vec2(40.0, -8.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
@@ -404,6 +409,7 @@ impl App {
                     let waiting = self.symbols.is_empty();
                     ui.label(if waiting { "Waiting for the symbol lists. Check the status at the bottom." } else { "No match. MetaTrader symbols appear once MetaTrader 5 is open and logged in." });
                 }
+                turn.end(ui);
             });
         });
         self.found = found;

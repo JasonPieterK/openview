@@ -316,8 +316,9 @@ pub fn modes(ui: &egui::Ui, pal: Palette, corner: Rect, id: egui::Id, auto: bool
     for (k, (word, name, on)) in [("A", "Automatic price scale", auto), ("L", "Logarithmic price scale", log)].into_iter().enumerate() {
         let r = Rect::from_center_size(pos2(corner.center().x + (k as f32 - 0.5) * w, corner.center().y), vec2(w - 3.0, corner.height() - 3.0));
         let res = ui.interact(r, id.with(("mode", k)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        if on || res.hovered() {
-            ui.painter().rect_filled(r, 4.0, if on { pal.accent.gamma_multiply(0.22) } else { pal.panel2 });
+        let (lit, over) = (crate::motion::presence(ui.ctx(), res.id, on), crate::motion::hover(&res));
+        if lit.max(over) > 0.0 {
+            ui.painter().rect_filled(r, 4.0, pal.panel2.gamma_multiply(over).lerp_to_gamma(pal.accent.gamma_multiply(0.22), lit));
         }
         ui.painter().text(r.center(), Align2::CENTER_CENTER, word, bold(12.0), if on { pal.accent } else { pal.mute });
         res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
@@ -368,7 +369,7 @@ pub fn events(ui: &egui::Ui, paint: &Paint, main: Rect, id: egui::Id, marks: &[M
             paint.event.draw(ui.painter(), pos2(*px, plot.top()), pos2(*px, plot.bottom()));
         }
         let res = ui.interact(Rect::from_center_size(c, Vec2::splat(if crate::kit::finger() { 36.0 } else { 20.0 })), id.with(("event", k, *news)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        ui.painter().circle(c, if res.hovered() { 10.0 } else { 9.0 }, fill, Stroke::new(1.5, paint.back[1]));
+        ui.painter().circle(c, 9.0 + crate::motion::hover(&res), fill, Stroke::new(1.5, paint.back[1]));
         let sign = if *news {
             icon::LIGHTNING.to_string()
         } else if all.len() > 1 {
@@ -415,8 +416,9 @@ pub fn plus(ui: &egui::Ui, pal: Palette, at: Pos2, left: bool, id: egui::Id) -> 
     let side = if crate::kit::finger() { 32.0 } else { 20.0 };
     let r = Rect::from_center_size(at + vec2(if left { side / 2.0 + 1.0 } else { -side / 2.0 - 1.0 }, 0.0), Vec2::splat(side));
     let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(r, 4.0, if res.hovered() { pal.accent } else { pal.ink });
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::PLUS, ui_font(13.0), if res.hovered() { pal.on } else { pal.panel });
+    let over = crate::motion::hover(&res);
+    ui.painter().rect_filled(r, 4.0, pal.ink.lerp_to_gamma(pal.accent, over));
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::PLUS, ui_font(13.0), pal.panel.lerp_to_gamma(pal.on, over));
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Actions at this price"));
     res
 }
