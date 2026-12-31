@@ -1774,7 +1774,6 @@ impl App {
                 // No separator here: a standing one stretches the window to the whole screen.
                 ui.add_space(8.0);
                 }
-                let dark = self.state.dark;
                 let mut list: Vec<_> = ALL.iter().filter(|i| {
                     let here = match self.category {
                         "All" => !self.state.archived(i.id),
@@ -1792,36 +1791,25 @@ impl App {
                 ui.set_width(right);
                 egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
                     let turn = motion::Page::start(ui, "indicator-list", nth);
-                    for ind in &list {
-                        let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
-                        ui.horizontal(|ui| {
-                            let favorites = &mut self.state.favorites;
-                            let starred = favorites.iter().position(|f| f == ind.id);
-                            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
-                            if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
-                                match starred {
-                                    Some(at) => _ = favorites.remove(at),
-                                    None => favorites.push(ind.id.to_string()),
-                                }
-                            }
-                            kind_icon(ui, ind);
-                            // From the right edge: the Archive button, the group, then the name in what is left.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let away = self.state.archived(ind.id);
-                                let (glyph, tip) = if away { (icon::TRAY_ARROW_UP, "Take out of the Archive") } else { (icon::ARCHIVE, "Move to the Archive") };
-                                let button = egui::Button::new(RichText::new(glyph).color(pal.mute.gamma_multiply(0.7))).frame(false).min_size(star_size);
-                                if named(ui.add(button).on_hover_text(tip), &format!("{tip}: {}", ind.name)).clicked() {
-                                    self.state.set_archived(ind.id, !away);
-                                }
-                                group_tag(ui, ind.category, dark, used, width > 460.0, pal);
-                                let room = vec2(ui.available_width().max(80.0), high);
-                                let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
-                                // A chart takes any number of indicators.
-                                if ui.add_sized(room, row).clicked() {
-                                    self.add_study(Study::standard(ind.id), !ind.params.is_empty() || openview::indicators::specs(ind.id).is_some());
+                    let wide = width > 460.0;
+                    if self.category == "Archive" && q.is_empty() {
+                        // Folders by group, so that a long Archive can be looked through.
+                        let mut folders: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+                        for ind in &list {
+                            folders.entry(ind.category).or_default().push(*ind);
+                        }
+                        for (group, inside) in folders {
+                            let head = RichText::new(format!("{}  {group}  {}", icon::FOLDER, inside.len())).font(bold(13.0));
+                            egui::CollapsingHeader::new(head).id_salt(("archive", group)).show(ui, |ui| {
+                                for ind in inside {
+                                    self.indicator_row(ui, ind, pal, star_size, high, wide);
                                 }
                             });
-                        });
+                        }
+                    } else {
+                        for ind in &list {
+                            self.indicator_row(ui, ind, pal, star_size, high, wide);
+                        }
                     }
                     if list.is_empty() {
                         ui.label(RichText::new(if q.is_empty() { "Press a star to keep an indicator here." } else { "No indicator matches." }).color(pal.mute));
@@ -1836,6 +1824,42 @@ impl App {
             self.editing = edit;
             self.indicators_open = false;
         }
+    }
+
+    /// One indicator in the list: star, name, group and the Archive button.
+    fn indicator_row(&mut self, ui: &mut egui::Ui, ind: &openview::indicators::Indicator, pal: Palette, star_size: egui::Vec2, high: f32, wide: bool) {
+        let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
+        let dark = self.state.dark;
+        ui.horizontal(|ui| {
+            let favorites = &mut self.state.favorites;
+            let starred = favorites.iter().position(|f| f == ind.id);
+            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
+            if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
+                match starred {
+                    Some(at) => _ = favorites.remove(at),
+                    None => favorites.push(ind.id.to_string()),
+                }
+            }
+            kind_icon(ui, ind);
+            // From the right edge: the Archive button, the group, then the name in what is left.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let away = self.state.archived(ind.id);
+                let (glyph, tip) = if away { (icon::TRAY_ARROW_UP, "Take out of the Archive") } else { (icon::ARCHIVE, "Move to the Archive") };
+                let button = egui::Button::new(RichText::new(glyph).color(pal.mute.gamma_multiply(0.7))).frame(false).min_size(star_size);
+                if named(ui.add(button).on_hover_text(tip), &format!("{tip}: {}", ind.name)).clicked() {
+                    self.state.set_archived(ind.id, !away);
+                }
+                group_tag(ui, ind.category, dark, used, wide, pal);
+                let room = vec2(ui.available_width().max(80.0), high);
+                let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
+                // A chart takes any number of indicators.
+                if ui.add_sized(room, row).clicked() {
+                    // The ready-made averages are chosen by their length: nothing to ask.
+                    let ready = matches!(ind.id, "ema9" | "ema21" | "ema34" | "ema90");
+                    self.add_study(Study::standard(ind.id), !ready && (!ind.params.is_empty() || openview::indicators::specs(ind.id).is_some()));
+                }
+            });
+        });
     }
 
     /// Puts an indicator on the active chart. One with inputs shows them first, and is on

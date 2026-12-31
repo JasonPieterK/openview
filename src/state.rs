@@ -367,12 +367,18 @@ impl State {
 
     /// Whether an indicator sits in the Archive group: where it starts, unless it was moved.
     pub fn archived(&self, id: &str) -> bool {
-        self.archive.get(id).copied().unwrap_or_else(|| crate::indicators::archived(id))
+        self.archive.get(id).copied().unwrap_or_else(|| self.put_away(id))
+    }
+
+    /// Whether it lies in the Archive with no word from the person: not one that is a
+    /// favorite or on the chart.
+    fn put_away(&self, id: &str) -> bool {
+        crate::indicators::archived(id) && !self.favorites.iter().any(|f| f == id) && !self.layout.panes.iter().any(|p| p.studies.iter().any(|s| s.id == id))
     }
 
     /// Move an indicator into the Archive group or out of it.
     pub fn set_archived(&mut self, id: &str, away: bool) {
-        if crate::indicators::archived(id) == away {
+        if self.put_away(id) == away {
             self.archive.remove(id);
         } else {
             self.archive.insert(id.to_string(), away);
@@ -486,6 +492,11 @@ mod tests {
         assert!(!back.archived("volume") && back.archived("rsi"));
         back.set_archived("rsi", false);
         assert_eq!(back.archive.len(), 1, "back at its start needs no note");
+        assert!(back.archived("sma") && back.archived("autofib_ext") && !back.archived("autofib"));
+        back.favorites.push("sma".into());
+        assert!(!back.archived("sma"), "a favorite stays in reach");
+        back.set_archived("sma", true);
+        assert!(back.archived("sma"));
     }
 
     #[test]

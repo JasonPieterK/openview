@@ -119,7 +119,7 @@ impl Indicator {
 /// The ones the list shows first: each gives TradingView's output (tests/tradingview.rs).
 /// Every other indicator starts in the Archive group, still found by id and by search; the
 /// person moves indicators in and out of it (`State::archived`).
-pub const KEPT: [&str; 14] = ["sma", "ema", "ema9", "ema21", "ema34", "ema90", "rsi", "stoch", "sr", "autofib", "autofib_ext", "sma_cross", "msb_ob", "smc"];
+pub const KEPT: [&str; 12] = ["ema", "ema9", "ema21", "ema34", "ema90", "rsi", "stoch", "sr", "autofib", "sma_cross", "msb_ob", "smc"];
 
 /// How a kept indicator's plot is drawn when the person has not styled it: colour,
 /// width and dash (0 solid, 1 dashed, 2 dotted), as on the TradingView setup it copies.
