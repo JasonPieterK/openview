@@ -216,6 +216,8 @@ pub enum Msg {
     Symbols,
     /// Work out what an order would take: symbol, buy, volume, price (0 for the price now).
     Cost(String, bool, f64, f64),
+    /// How many orders the person may soon send at once.
+    Hands(usize),
 }
 
 /// The candle lengths MetaTrader has itself.
@@ -257,6 +259,8 @@ struct Mixer {
     quotes: HashMap<String, (f64, f64)>,
     /// Tickets and volumes of the open trades: when they change, there are new deals.
     held: Vec<(u64, u64)>,
+    /// Whether the terminal is there and logged in; None before the quick helper said so.
+    up: Option<bool>,
     dir: PathBuf,
 }
 
@@ -333,6 +337,7 @@ impl Mixer {
     /// Everything the helpers have to know, for a new wish or a helper just started.
     fn lines(&mut self) -> Vec<(To, Value)> {
         let mut out = vec![(To::Quick, self.quick()), (To::Slow, self.slow())];
+        out.extend(self.up.map(terminal));
         out.extend(self.asks());
         out
     }
@@ -426,6 +431,11 @@ impl Mixer {
                 lines.insert(0, (To::Slow, json!({"cmd": "reset"})));
                 (events, lines)
             }
+            "status" => {
+                let up = v["up"] == true;
+                self.up = Some(up);
+                (parse(&v), vec![terminal(up)])
+            }
             "bars" => {
                 let key = (name, v["tf"].as_i64().unwrap_or(0));
                 let mut bars: Vec<Bar> = v["bars"].as_array().into_iter().flatten().filter_map(bar).collect();
@@ -502,6 +512,11 @@ impl Mixer {
     }
 }
 
+/// For the history helper: with no terminal there it waits to be told, and does not look itself.
+fn terminal(up: bool) -> (To, Value) {
+    (To::Slow, json!({"cmd": "terminal", "up": up}))
+}
+
 /// Percent since the day opened.
 fn change(last: f64, open: Option<f64>) -> f64 {
     open.filter(|o| *o != 0.0).map_or(0.0, |o| (last - o) / o * 100.0)
@@ -564,14 +579,25 @@ pub fn helper() -> Option<(PathBuf, PathBuf)> {
 
 type Waiting = Arc<Mutex<HashSet<u64>>>;
 
-/// Extra helpers that only send orders.
+/// Helpers that only send orders, at the most: a bulk action goes out side by side. One is
+/// always ready; the others are there while the person could start such an action.
 const SENDERS: usize = 4;
+/// How long the others stay after the last sign of that.
+const SPARE: Duration = Duration::from_secs(120);
+
+/// How many of them to keep: more at once, fewer only after a while.
+fn crew(have: usize, asked: usize, quiet: Duration) -> usize {
+    let asked = asked.clamp(1, SENDERS);
+    if asked < have && quiet < SPARE { have } else { asked }
+}
 
 struct Running {
     child: Child,
     stdin: ChildStdin,
     /// Set once it was told to end: from then on only its answers to orders count.
     ended: Arc<AtomicBool>,
+    /// An order helper that has joined the terminal.
+    ready: Arc<AtomicBool>,
 }
 
 impl Running {
@@ -597,10 +623,15 @@ impl Running {
     }
 }
 
-/// What the readers tell the loop: an order was answered, or lines to send on.
+/// What the loop waits for, in one queue, so that it sleeps until there is something to do.
 enum Note {
+    /// From the app; `Over` when the app has gone.
+    App(Msg),
+    Over,
+    /// From the readers: an order was answered, lines to send on, or a helper that ended.
     Answered,
     Send(Vec<(To, Value)>),
+    Gone,
 }
 
 type Shared = Arc<Mutex<Mixer>>;
@@ -614,6 +645,8 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
         c.arg("-I");
     }
     c.arg("-u").arg(script).args(role).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // numpy comes with the MetaTrader package and would keep a thread and a buffer for each core.
+    c.env("OPENBLAS_NUM_THREADS", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -625,10 +658,16 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
     let orders = role == Some("--orders");
     let ended = Arc::new(AtomicBool::new(false));
     let over = ended.clone();
+    let ready = Arc::new(AtomicBool::new(false));
+    let joined = ready.clone();
     let (out, waiting, mixer, notes) = (out.clone(), waiting.clone(), mixer.clone(), notes.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
+            if orders && line.contains("\"ready\"") {
+                joined.store(true, Ordering::Relaxed);
+                continue;
+            }
             // Sent on under the lock, so that two helpers' news keep their order.
             let Ok(mut m) = mixer.lock() else { break };
             let over = over.load(Ordering::Relaxed);
@@ -645,11 +684,14 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
                 out.send(e);
             }
             if !lines.is_empty() {
+                // Something came or went, not just a price: shown at once.
+                (out.wake)(true);
                 let _ = notes.send(Note::Send(lines));
             }
         }
+        let _ = notes.send(Note::Gone);
     });
-    Some(Running { child, stdin, ended })
+    Some(Running { child, stdin, ended, ready })
 }
 
 /// Fails every request that will never be answered.
@@ -664,6 +706,15 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
     let waiting: Waiting = Arc::default();
     let mixer: Shared = Arc::new(Mutex::new(Mixer { dark: !may.charts, ..Mixer::new(ticks::dir()) }));
     let (tell, notes) = std::sync::mpsc::channel();
+    let app = tell.clone();
+    std::thread::spawn(move || {
+        for m in rx {
+            if app.send(Note::App(m)).is_err() {
+                return;
+            }
+        }
+        let _ = app.send(Note::Over);
+    });
     let off = || out.send(Event::Status(Source::Mt5, false, "Off".into()));
     if !may.any() {
         off();
@@ -676,9 +727,12 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
     let mut senders: Vec<Running> = Vec::new();
     let mut senders_at = Instant::now();
     let mut turn = 0usize;
+    // How many senders the app wants, and when it last wanted as many as there are.
+    let (mut hands, mut busy_at) = (1usize, Instant::now());
+    let mut ended_at: Option<Instant> = None;
     let mut asked: HashMap<u64, Instant> = HashMap::new();
     let gone = |r: &mut Option<Running>| r.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None)));
-    loop {
+    'run: loop {
         if gone(&mut quick) {
             quick = None;
             give_up(&out, &waiting, "The MetaTrader link stopped. Check MetaTrader 5 before trying again.");
@@ -699,9 +753,19 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                 retry_at = Instant::now() + Duration::from_secs(30);
             }
         }
-        if may.trading && quick.is_some() && senders.is_empty() && Instant::now() >= senders_at {
-            senders = (0..SENDERS).filter_map(|_| start(&out, &waiting, Some("--orders"), &mixer, &tell)).collect();
-            senders_at = Instant::now() + Duration::from_secs(5);
+        // Without a terminal there is nothing to send an order to.
+        let up = quick.is_some() && mixer.lock().is_ok_and(|m| m.up == Some(true));
+        if hands >= senders.len() {
+            busy_at = Instant::now();
+        }
+        if may.trading && up && Instant::now() >= senders_at {
+            senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
+            let keep = crew(senders.len(), hands, busy_at.elapsed());
+            senders.drain(keep.min(senders.len())..).for_each(Running::end);
+            if senders.len() < keep {
+                senders.extend((senders.len()..keep).filter_map(|_| start(&out, &waiting, Some("--orders"), &mixer, &tell)));
+                senders_at = Instant::now() + if senders.len() < keep { Duration::from_secs(5) } else { Duration::ZERO };
+            }
         }
         if quick.is_some() && slow.is_none() && Instant::now() >= slow_at {
             slow = start(&out, &waiting, Some("--history"), &mixer, &tell);
@@ -720,88 +784,120 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                 out.send(Event::Traded(id, false, "No answer from MetaTrader. Check MetaTrader 5 before trying again.".into()));
             }
         }
-        let mut answered = false;
-        for note in notes.try_iter() {
-            match note {
-                Note::Answered => answered = true,
+        // Until something comes, or one of the things above is due.
+        let now = Instant::now();
+        let mut wait = Duration::from_secs(1);
+        for at in [(may.any() && quick.is_none()).then_some(retry_at), (quick.is_some() && slow.is_none()).then_some(slow_at)].into_iter().flatten() {
+            wait = wait.min(at.saturating_duration_since(now));
+        }
+        // One that closed its output is gone a moment later.
+        if ended_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            wait = wait.min(Duration::from_millis(20));
+        }
+        let first = match notes.recv_timeout(wait) {
+            Ok(note) => Some(note),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let (mut answered, mut due) = (false, false);
+        for note in first.into_iter().chain(notes.try_iter()) {
+            let msg = match note {
+                Note::App(m) => m,
+                Note::Over => break 'run,
+                Note::Gone => {
+                    ended_at = Some(Instant::now());
+                    continue;
+                }
+                Note::Answered => {
+                    answered = true;
+                    continue;
+                }
                 Note::Send(lines) => {
                     for (to, line) in lines {
                         if let Some(r) = if to == To::Quick { &mut quick } else { &mut slow } {
                             r.send(&line);
                         }
                     }
+                    continue;
                 }
+            };
+            match msg {
+                Msg::Want(w) => {
+                    let Ok(mut m) = mixer.lock() else { break 'run };
+                    let (events, lines) = m.wanted(w);
+                    for e in events {
+                        out.send(e);
+                    }
+                    let _ = tell.send(Note::Send(lines));
+                }
+                Msg::Switches(now) if now != may => {
+                    if !now.trading {
+                        senders.drain(..).for_each(Running::end);
+                    }
+                    let Ok(mut m) = mixer.lock() else { break 'run };
+                    if now.any() {
+                        let (events, lines) = m.show(now.charts);
+                        for e in events {
+                            out.send(e);
+                        }
+                        let _ = tell.send(Note::Send(lines));
+                    } else {
+                        quick.take().into_iter().chain(slow.take()).for_each(Running::end);
+                        m.clear();
+                        (m.dark, m.up) = (true, None);
+                        off();
+                    }
+                    may = now;
+                    // Whoever has to start for this does so before the next message is read.
+                    due = true;
+                    (retry_at, slow_at, senders_at) = (Instant::now(), Instant::now(), Instant::now());
+                }
+                Msg::Switches(_) => {}
+                Msg::History(d) => {
+                    days = d;
+                    let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "history", "days": days}))]));
+                }
+                Msg::Select(name, on) => {
+                    let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "select", "symbol": name, "on": on}))]));
+                }
+                Msg::Symbols => {
+                    let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "symbols"}))]));
+                }
+                // The app's gate has already refused it; this holds for one sent just before.
+                Msg::Order(id, _) if !may.trading => {
+                    out.send(Event::Traded(id, false, TRADING_OFF.into()));
+                }
+                Msg::Cost(symbol, buy, volume, price) => {
+                    let _ = tell.send(Note::Send(vec![(To::Quick, json!({"cmd": "cost", "symbol": symbol, "side": if buy { "buy" } else { "sell" }, "volume": volume, "price": price}))]));
+                }
+                Msg::Order(id, o) => {
+                    if let Ok(mut w) = waiting.lock() {
+                        w.insert(id);
+                    }
+                    asked.insert(id, Instant::now());
+                    // Each sender takes the next order; the reading helper is the fallback.
+                    senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
+                    let line = order_line(id, &o);
+                    turn = turn.wrapping_add(1);
+                    // One still starting would keep it waiting.
+                    let mut free: Vec<&mut Running> = senders.iter_mut().filter(|r| r.ready.load(Ordering::Relaxed)).collect();
+                    let n = free.len();
+                    let sent = quick.is_some() && (n > 0 && free[turn % n].send(&line) || quick.as_mut().is_some_and(|r| r.send(&line)));
+                    busy_at = Instant::now();
+                    if !sent {
+                        give_up(&out, &waiting, "MetaTrader 5 is not connected.");
+                    }
+                }
+                Msg::Hands(n) => hands = n,
+            }
+            if due {
+                break;
             }
         }
         if answered {
             for r in [&mut quick, &mut slow].into_iter().flatten() {
                 r.send(&json!({"cmd": "refresh"}));
             }
-        }
-        match rx.recv_timeout(Duration::from_millis(5)) {
-            Ok(Msg::Want(w)) => {
-                let Ok(mut m) = mixer.lock() else { break };
-                let (events, lines) = m.wanted(w);
-                for e in events {
-                    out.send(e);
-                }
-                let _ = tell.send(Note::Send(lines));
-            }
-            Ok(Msg::Switches(now)) if now != may => {
-                if !now.trading {
-                    senders.drain(..).for_each(Running::end);
-                }
-                let Ok(mut m) = mixer.lock() else { break };
-                if now.any() {
-                    let (events, lines) = m.show(now.charts);
-                    for e in events {
-                        out.send(e);
-                    }
-                    let _ = tell.send(Note::Send(lines));
-                } else {
-                    quick.take().into_iter().chain(slow.take()).for_each(Running::end);
-                    m.clear();
-                    m.dark = true;
-                    off();
-                }
-                may = now;
-                (retry_at, slow_at, senders_at) = (Instant::now(), Instant::now(), Instant::now());
-            }
-            Ok(Msg::Switches(_)) => {}
-            Ok(Msg::History(d)) => {
-                days = d;
-                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "history", "days": days}))]));
-            }
-            Ok(Msg::Select(name, on)) => {
-                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "select", "symbol": name, "on": on}))]));
-            }
-            Ok(Msg::Symbols) => {
-                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "symbols"}))]));
-            }
-            // The app's gate has already refused it; this holds for one sent just before.
-            Ok(Msg::Order(id, _)) if !may.trading => {
-                out.send(Event::Traded(id, false, TRADING_OFF.into()));
-            }
-            Ok(Msg::Cost(symbol, buy, volume, price)) => {
-                let _ = tell.send(Note::Send(vec![(To::Quick, json!({"cmd": "cost", "symbol": symbol, "side": if buy { "buy" } else { "sell" }, "volume": volume, "price": price}))]));
-            }
-            Ok(Msg::Order(id, o)) => {
-                if let Ok(mut w) = waiting.lock() {
-                    w.insert(id);
-                }
-                asked.insert(id, Instant::now());
-                // Each sender takes the next order; the reading helper is the fallback.
-                senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
-                let line = order_line(id, &o);
-                turn = turn.wrapping_add(1);
-                let n = senders.len();
-                let sent = quick.is_some() && (n > 0 && senders[turn % n].send(&line) || quick.as_mut().is_some_and(|r| r.send(&line)));
-                if !sent {
-                    give_up(&out, &waiting, "MetaTrader 5 is not connected.");
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     // Closing stdin ends the helpers.
@@ -818,6 +914,27 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_helpers_come_at_once_and_go_after_a_while() {
+        let soon = Duration::from_secs(5);
+        assert_eq!(crew(0, 0, soon), 1, "one is always ready");
+        assert_eq!(crew(1, 3, soon), 3);
+        assert_eq!(crew(1, 40, soon), SENDERS);
+        assert_eq!(crew(4, 1, soon), 4);
+        assert_eq!(crew(4, 2, SPARE + soon), 2);
+    }
+
+    #[test]
+    fn the_history_helper_is_told_whether_the_terminal_is_there() {
+        let mut m = Mixer::new(PathBuf::new());
+        let told = |lines: Vec<(To, Value)>| lines.into_iter().filter(|l| l.1["cmd"] == "terminal").map(|l| (l.0, l.1["up"] == true)).collect::<Vec<_>>();
+        assert_eq!(told(m.lines()), [], "nobody knows yet");
+        assert_eq!(told(m.line(r#"{"ev":"status","up":false,"text":""}"#).1), [(To::Slow, false)]);
+        // One started afresh hears it too.
+        assert_eq!(told(m.restarted()), [(To::Slow, false)]);
+        assert_eq!(told(m.line(r#"{"ev":"status","up":true,"text":""}"#).1), [(To::Slow, true)]);
+    }
 
     #[test]
     fn volume_follows_the_broker() {
@@ -904,7 +1021,7 @@ mod tests {
                 let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
                 let (stdin, stdout, tx) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), tx.clone());
                 std::thread::spawn(move || BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
-                Running { child, stdin, ended: Default::default() }
+                Running { child, stdin, ended: Default::default(), ready: Default::default() }
             };
             Rig { quick: run(None), slow: run(Some("--history")), lines, mixer: Mixer::new(dir.join("ticks")), control: file, dir }
         }
@@ -1097,7 +1214,7 @@ mod tests {
         std::env::set_var("PYTHONPATH", format!("{root}/tests/fake_mt5"));
         let (tx, rx) = std::sync::mpsc::channel();
         let (etx, events) = std::sync::mpsc::channel();
-        let out = Out { tx: etx, wake: Arc::new(|| {}) };
+        let out = Out { tx: etx, wake: Arc::new(|_| {}) };
         let off = Switches { charts: false, trading: false };
         let (id, tid) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
@@ -1130,6 +1247,9 @@ mod tests {
             candles += usize::from(matches!(e, Event::History(..) | Event::Bar(..)));
             matches!(e, Event::Account(a) if a.day > 0)
         });
+        settle(3);
+        // Several trades to act on at once: more helpers, ready before they are needed.
+        tx.send(Msg::Hands(9)).unwrap();
         settle(2 + SENDERS);
         tx.send(Msg::Order(1, Order::Close { ticket: 1, volume: 0.0 })).unwrap();
         wait("an answer", &mut |e| {
@@ -1180,7 +1300,7 @@ mod tests {
         std::env::set_var("PYTHONPATH", format!("{root}/tests/fake_mt5"));
         let (tx, rx) = std::sync::mpsc::channel();
         let (etx, events) = std::sync::mpsc::channel();
-        let out = Out { tx: etx, wake: Arc::new(|| {}) };
+        let out = Out { tx: etx, wake: Arc::new(|_| {}) };
         let thread = std::thread::spawn(move || run(rx, out, Switches::default()));
         let gold = Symbol::new(Source::Mt5, "XAUUSD");
         tx.send(Msg::Want(Want { charts: vec![(gold.clone(), 0)], watch: vec![gold], ..Want::default() })).unwrap();

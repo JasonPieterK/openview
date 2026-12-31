@@ -6,7 +6,6 @@ and its saved login. OpenView starts this program; it ends when OpenView closes.
 
 import json
 import queue
-import subprocess
 import sys
 import threading
 import time
@@ -65,16 +64,42 @@ ALREADY = {10025: UNCHANGED, 10036: GONE}
 ORDERS = ("order", "close", "modify", "pending", "cancel", "move")
 
 
+# Lines of one look at the terminal, sent as one; None while each goes out by itself.
+_held = None
+
+
 def emit(ev, **fields):
+    global _held
     fields["ev"] = ev
-    sys.stdout.write(json.dumps(fields, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(fields, separators=(",", ":")) + "\n"
+    if _held is None:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    else:
+        _held.append(line)
+
+
+class together:
+    """What is emitted inside goes out in one piece at the end, so OpenView wakes once."""
+
+    def __enter__(self):
+        global _held
+        _held = []
+
+    def __exit__(self, *_):
+        global _held
+        lines, _held = _held, None
+        if lines:
+            sys.stdout.write("".join(lines))
+            sys.stdout.flush()
 
 
 def terminal_running():
     """True when a terminal process exists, so a retry never reopens one the person closed."""
     if sys.platform != "win32":
         return True
+    import subprocess  # Only here: the other helpers never need it.
+
     out = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq terminal64.exe", "/NH"],
         capture_output=True, text=True, creationflags=0x08000000,
@@ -157,8 +182,8 @@ def months(days):
     return out
 
 
-def account():
-    a, t = mt5.account_info(), mt5.terminal_info()
+def account(a, t):
+    """From what `account_info` and `terminal_info` gave."""
     if a is None or t is None:
         return None
     return {
@@ -370,6 +395,14 @@ def who():
     return (a.login, a.server) if a is not None and a.login else None
 
 
+# Seconds between two looks at the prices of the charts and open trades, while they move and
+# when they have stood still for a while; between two at a symbol that is only in the watch
+# list; and between two at the account and its trades, while a price of theirs moves and else.
+LOOK, CALM, ASLEEP = 0.02, 0.05, 0.1
+WATCH = 0.04
+TRADES, TRADES_CALM = 0.04, 0.1
+
+
 class Bridge:
     """The quick helper: prices, the account and its trades. It never reads a long history."""
 
@@ -392,6 +425,10 @@ class Bridge:
         self.clock = 0
         self.turn = 0
         self.held = None
+        self.open = []
+        self.terminal = None
+        self.next_watch = 0.0
+        self.trades_at = 0.0
         self.settle = 0.0
         self.moved = time.monotonic()
         self.valued = {}
@@ -427,7 +464,12 @@ class Bridge:
             emit(kind, data=value)
 
     def poll(self):
-        now = who()
+        with together():
+            self.look()
+
+    def look(self):
+        info = mt5.account_info()
+        now = (info.login, info.server) if info is not None and info.login else None
         if now is None:
             # Between two logins the terminal has no account for a moment.
             self.lost = self.lost or time.monotonic()
@@ -439,14 +481,18 @@ class Bridge:
         if now != self.who:
             self.reset()
             self.hello(now)
-        slow = time.monotonic() >= self.next_slow
-        open_now = positions()
-        front = list(dict.fromkeys(self.want["front"] + self.want["ticks"] + [p["symbol"] for p in open_now]))
-        rest = [n for n in self.want["watch"] if n not in front]
+        at = time.monotonic()
+        slow = at >= self.next_slow
+        front = list(dict.fromkeys(self.want["front"] + self.want["ticks"] + [p["symbol"] for p in self.open]))
+        rest = []
+        if slow or at >= self.next_watch:
+            self.next_watch = at + WATCH
+            rest = [n for n in self.want["watch"] if n not in front]
         # A long Market Watch takes turns, so that it never holds up the charts.
         if len(rest) > 12 and not slow:
-            part = [rest[(self.turn + i) % len(rest)] for i in range(12)]
-            self.turn = (self.turn + 12) % len(rest)
+            some = min(max(12, (len(rest) + 1) // 2), 24)
+            part = [rest[(self.turn + i) % len(rest)] for i in range(some)]
+            self.turn = (self.turn + some) % len(rest)
             rest = part
         moved = set()
         for name in front + rest:
@@ -482,7 +528,24 @@ class Bridge:
                 self.last[key] = got
                 for b in got:
                     emit("bar", symbol=symbol, tf=seconds, bar=b)
-        state = account()
+        held = {p["symbol"] for p in self.open}
+        if slow:
+            self.next_slow = time.monotonic() + 3
+        if slow or at >= self.trades_at + (TRADES if moved & held else TRADES_CALM):
+            self.trades(info, at, slow)
+
+    def trades(self, info, at, slow):
+        """The account, its open trades and its waiting orders."""
+        self.trades_at = at
+        # Whether trading is allowed changes by hand only.
+        if slow or self.terminal is None or self.terminal[1] is None or at >= self.terminal[0]:
+            self.terminal = (at + 0.5, mt5.terminal_info())
+        open_now = positions()
+        if {p["symbol"] for p in open_now} - {p["symbol"] for p in self.open}:
+            # Its price and what a move is worth are wanted at once.
+            self.next_slow = 0.0
+        self.open = open_now
+        state = account(info, self.terminal[1])
         if state is not None and self.clock:
             state["day"] = self.clock // 86400
             # Reading the day's deals is the slow call: every second, and at once after a trade.
@@ -498,8 +561,6 @@ class Bridge:
         self.changed("account", state)
         self.changed("positions", open_now)
         self.changed("orders", resting())
-        if slow:
-            self.next_slow = time.monotonic() + 3
 
     def stream(self, name, tick):
         """The price changes since the last ones sent, for tick charts."""
@@ -522,7 +583,8 @@ class Bridge:
         """How long to wait for the next look: long once every market stands still."""
         if not self.up:
             return 0.1 if self.lost else 1.0
-        return 0.015 if time.monotonic() - self.moved < 10 else 0.1
+        still = time.monotonic() - self.moved
+        return LOOK if still < 10 else CALM if still < 60 else ASLEEP
 
     def handle(self, q):
         cmd = q.get("cmd")
@@ -561,6 +623,7 @@ class History:
         self.selected = set()
         self.asks = []
         self.days = 30
+        self.told = None  # whether the quick helper found the terminal
         self.reset()
 
     def reset(self):
@@ -596,6 +659,8 @@ class History:
                 if name not in self.selected:
                     self.selected.add(name)
                     mt5.symbol_select(name, True)
+        elif cmd == "terminal":
+            self.told = bool(q.get("up"))
         elif cmd == "ticks":
             self.asks.append(q)
         elif cmd == "history":
@@ -719,7 +784,13 @@ class History:
         if now != self.who:
             self.who = now
             self.reset()
-        return 0.0 if self.look() else 0.1
+        return 0.0 if self.look() else self.rest()
+
+    def rest(self):
+        """Until the next piece of work is due; a request ends the wait. Long enough to be
+        no work, short enough to notice another login."""
+        due = [c["at"] for c in self.charts.values()] + [self.opened.get(n, (0, 0.0))[1] for n in self.opens]
+        return min(max(min(due + [self.next_symbols, self.next_deals]) - time.monotonic(), 0.02), 0.5)
 
 
 def history():
@@ -744,7 +815,11 @@ def history():
             pass
         try:
             if not h.up:
-                # The quick helper starts the terminal; this one only joins it.
+                # The quick helper starts the terminal; this one only joins it, and does not
+                # look for it while that one says it is not there.
+                if h.told is False:
+                    wait = 30.0
+                    continue
                 h.up = terminal_running() and bool(mt5.initialize())
                 wait = 0.0 if h.up else 1.0
                 if not h.up:
@@ -760,6 +835,7 @@ def work():
     ready = False
     if terminal_running():
         ready = bool(mt5.initialize())
+    emit("ready")
     for line in sys.stdin:
         try:
             q = json.loads(line)

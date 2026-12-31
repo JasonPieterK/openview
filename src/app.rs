@@ -33,6 +33,7 @@ pub struct App {
     saved: String,
     saved_at: Instant,
     feeds: Feeds,
+    pace: std::sync::Arc<crate::pace::Pace>,
     bars: HashMap<Key, Vec<Bar>>,
     quotes: HashMap<Symbol, (f64, f64)>,
     books: HashMap<Symbol, (f64, f64)>,
@@ -656,7 +657,13 @@ impl App {
         theme::apply(&cc.egui_ctx, light, state.motion, &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let trade = trade::Trading::load(&path);
-        let feeds = Feeds::start(demo, trade.prefs.mt5, move || ctx.request_repaint_after(Duration::from_millis(8)));
+        let pace = std::sync::Arc::new(crate::pace::Pace::new());
+        let beat = pace.clone();
+        let feeds = Feeds::start(demo, trade.prefs.mt5, move |now| {
+            if let Some(after) = beat.wake(Instant::now(), now) {
+                ctx.request_repaint_after(after);
+            }
+        });
         let saved = serde_json::to_string(&state).unwrap_or_default();
         App {
             views: (0..4).map(|_| View::default()).collect(),
@@ -668,6 +675,7 @@ impl App {
             saved,
             saved_at: Instant::now(),
             feeds,
+            pace,
             bars: HashMap::new(),
             quotes: HashMap::new(),
             books: HashMap::new(),
@@ -766,6 +774,8 @@ impl App {
     }
 
     fn pump(&mut self, ctx: &egui::Context) {
+        // Before the news is taken: what comes from here on asks for a frame of its own.
+        self.pace.drawn(Instant::now());
         while let Ok(e) = self.feeds.events.try_recv() {
             if self.unwanted(&e) {
                 continue;
@@ -1402,7 +1412,7 @@ impl App {
                     p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(0.6 * over));
                 }
                 if let Some(&(at, up)) = self.ticks.get(s) {
-                    let fade = 1.0 - motion::entered(ui.ctx(), at.elapsed().as_secs_f32(), 0.9);
+                    let fade = 1.0 - motion::faded(ui.ctx(), at.elapsed().as_secs_f32(), 0.9);
                     let color = if up { pal.up } else { pal.down };
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
@@ -2415,8 +2425,8 @@ impl App {
             if let Some(at) = self.views[i].logo {
                 self.marks.paint(&ui.painter_at(rect), at, &pane.symbol, &path);
             }
-            let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
-            self.stage.cell(i, print, shapes);
+            let shapes = || ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
+            self.stage.cell(ui.ctx(), i, print, shapes);
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
@@ -2724,6 +2734,7 @@ impl eframe::App for App {
         self.pump(ctx);
         self.guard();
         self.wishes();
+        self.feeds.hands(self.trade.hands(ctx.input(|i| i.pointer.has_pointer()), self.state.agent_control));
         self.serve_agent(ctx);
         self.sync(ctx);
     }

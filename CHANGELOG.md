@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Lighter: prices that come together share a frame, about 15 a second at the most, and what you do still moves at the screen's full rate. The colour a price leaves in the watchlist no longer keeps the window drawing. No price waits longer than about a tenth of a second, answers to orders are shown at once.
+- Lighter MetaTrader link: far fewer questions to the terminal, one helper that sends orders in place of four, and the others only while you have several trades and use the window, or Auto close or an agent may act. With no terminal open the history helper sleeps.
+- Windows: OpenView loads DirectX alone, on the graphics chip of your screen, and in small blocks of memory. `WGPU_BACKEND` and `WGPU_POWER_PREF` still choose another.
 - Everything moves now, short and without bounce: menus, lists, tooltips and boxes grow from where you pressed and fade as they close, side windows slide in from the right and phone sheets from the bottom, the mark of a tab or segmented control slides to the new choice, pages and forms change with a small slide, folding panels and panes glide, table rows clear, close up and fade, ticks are drawn, and buttons answer the pointer and give under a press. What a key does stays instant, and so do prices. Settings > OpenView > Appearance > Animations switches it all off.
 - Settings > OpenView > General has two switches for MetaTrader 5. Trading off: no order leaves OpenView by any way, also not from an agent or Auto close. Charts off: no MT5 candles or prices for charts. Both off: OpenView does not run its MetaTrader helpers at all.
 - Child lock: the padlock at the bottom (in the menu on a phone) locks OpenView with a PIN. Charts stay live and nothing else works until the PIN is typed, also after a restart. An agent may then only read. Auto close goes on. Only a salted hash of the PIN is kept, in `lock.json`; wrong tries have to wait longer and longer.

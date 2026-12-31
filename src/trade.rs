@@ -529,6 +529,13 @@ impl Trading {
     pub fn has_ticket(&self) -> bool {
         self.ticket.is_some()
     }
+    /// How many orders one press, a rule or the agent could send at once now. `near`: the
+    /// pointer is in the window.
+    pub fn hands(&self, near: bool, agent: bool) -> usize {
+        let one_after_the_other = !near && self.bulk.is_none() && self.edit.is_none() && !self.rules_on() && !(agent && self.prefs.agent_trade);
+        if one_after_the_other { 1 } else { self.positions.len() }
+    }
+
     pub fn has_bulk(&self) -> bool {
         self.bulk.is_some()
     }
@@ -1625,6 +1632,21 @@ mod tests {
         let (text, next) = t.answered(2, true, openview::mt5::GONE);
         assert!(text.is_none() && next.is_none());
         assert_eq!(t.answered(3, true, "").0.unwrap(), "Done: 1 reversed, 1 already closed");
+    }
+
+    #[test]
+    fn helpers_are_ready_wherever_many_orders_can_start() {
+        let mut t = waiting("closed", 0);
+        t.positions = vec![p(1, 5.0, 0.0), p(2, 1.0, -3.0), p(3, 0.0, 0.0)];
+        assert_eq!(t.hands(false, false), 1);
+        assert_eq!(t.hands(true, false), 3);
+        t.prefs.agent_trade = true;
+        assert_eq!((t.hands(false, false), t.hands(false, true)), (1, 3));
+        t.prefs.agent_trade = false;
+        t.account = Some(Account { login: 7, ..Account::default() });
+        t.prefs.rules_login = 7;
+        t.prefs.loss_limit = 100.0;
+        assert_eq!(t.hands(false, false), 3, "auto close does not wait for the pointer");
     }
 
     #[test]

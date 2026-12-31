@@ -57,15 +57,24 @@ pub enum Event {
     Cost(crate::mt5::Cost),
 }
 
+impl Event {
+    /// News that comes many times a second and may share a frame; the rest is shown at once.
+    fn is_price(&self) -> bool {
+        matches!(self, Event::Bar(..) | Event::Extend(..) | Event::Quote(..) | Event::BidAsk(..) | Event::Value(..) | Event::Account(_) | Event::Positions(_) | Event::Status(_, true, _))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Out {
     pub(crate) tx: Sender<Event>,
-    pub(crate) wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    /// Asks for a frame: at once, or when the next price is due.
+    pub(crate) wake: std::sync::Arc<dyn Fn(bool) + Send + Sync>,
 }
 impl Out {
     pub(crate) fn send(&self, e: Event) -> bool {
+        let now = !e.is_price();
         let ok = self.tx.send(e).is_ok();
-        (self.wake)();
+        (self.wake)(now);
         ok
     }
 }
@@ -76,12 +85,13 @@ pub struct Feeds {
     last: Want,
     /// Absent where there is no MetaTrader: the demo and the phone.
     mt5: Option<Sender<Msg>>,
+    hands: usize,
     next_id: u64,
     gate: Gate,
 }
 
 impl Feeds {
-    pub fn start(demo: bool, may: Switches, wake: impl Fn() + Send + Sync + 'static) -> Feeds {
+    pub fn start(demo: bool, may: Switches, wake: impl Fn(bool) + Send + Sync + 'static) -> Feeds {
         let (tx, events) = channel();
         let out = Out { tx, wake: std::sync::Arc::new(wake) };
         let mut wants = Vec::new();
@@ -108,7 +118,7 @@ impl Feeds {
             #[cfg(target_os = "android")]
             spawn(|rx, out: Out| crate::cloud::phone(rx, move |e| out.send(e)));
         }
-        Feeds { wants, events, last: Want::default(), mt5, next_id: 0, gate: Gate { mt5: may, locked: false } }
+        Feeds { wants, events, last: Want::default(), mt5, hands: 1, next_id: 0, gate: Gate { mt5: may, locked: false } }
     }
 
     /// No sources, and what would go to MetaTrader: for tests.
@@ -116,7 +126,7 @@ impl Feeds {
     pub fn probe() -> (Feeds, Receiver<Msg>) {
         let (tx, rx) = channel();
         let mt5 = Some(tx);
-        (Feeds { wants: Vec::new(), events: channel().1, last: Want::default(), mt5, next_id: 0, gate: Gate::default() }, rx)
+        (Feeds { wants: Vec::new(), events: channel().1, last: Want::default(), mt5, hands: 1, next_id: 0, gate: Gate::default() }, rx)
     }
 
     /// What may pass from now on. True when the charts' switch changed.
@@ -162,6 +172,15 @@ impl Feeds {
     pub fn cost(&self, symbol: &str, buy: bool, volume: f64, price: f64) {
         if let Some(tx) = &self.mt5 {
             let _ = tx.send(Msg::Cost(symbol.into(), buy, volume, price));
+        }
+    }
+
+    /// How many orders may soon go out at once, so that as many helpers are ready.
+    pub fn hands(&mut self, n: usize) {
+        if n != std::mem::replace(&mut self.hands, n) {
+            if let Some(tx) = &self.mt5 {
+                let _ = tx.send(Msg::Hands(n));
+            }
         }
     }
 
@@ -1065,7 +1084,7 @@ mod loader_tests {
     fn loads_pages_until_a_chart_is_full_and_further_when_scrolled() {
         std::env::set_var("OPENVIEW_TEST_REST", exchange());
         let (tx, rx) = channel();
-        let mut load = Loader::new(agent(), Out { tx, wake: std::sync::Arc::new(|| ()) });
+        let mut load = Loader::new(agent(), Out { tx, wake: std::sync::Arc::new(|_| ()) });
         let key = |t: &str| (Symbol::new(Source::Binance, "BTCUSDT"), read_timeframe(t).unwrap());
         let mut want = Want { charts: ["1m", "7m", "10s", "10T"].map(key).to_vec(), ..Want::default() };
         let mut bars: HashMap<usize, Vec<Bar>> = HashMap::new();
@@ -1108,7 +1127,7 @@ mod load_time {
     fn first_candles() {
         let (wtx, wrx) = channel();
         let (tx, rx) = channel();
-        let out = Out { tx, wake: std::sync::Arc::new(|| ()) };
+        let out = Out { tx, wake: std::sync::Arc::new(|_| ()) };
         let start = Instant::now();
         std::thread::spawn(move || binance_loop(wrx, out));
         wtx.send(Want { charts: vec![(Symbol::new(Source::Binance, "ETHUSDT"), 0)], ..Want::default() }).unwrap();
