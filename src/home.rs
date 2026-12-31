@@ -1,19 +1,10 @@
-//! The dashboard: your account and markets at a glance, one press from the chart.
+//! The dashboard: your accounts, what is at stake now, and what is about to happen.
 
 use super::*;
+use openview::mt5::{Deal, Position};
 
-/// Timeframe of the little price lines (1 hour).
-pub(super) const SPARK_TF: usize = 5;
-
-/// Decorative tiles: neutral, readable on light and dark.
-const GRAY: Color32 = Color32::from_rgb(115, 115, 115);
 const AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-
-/// A round tinted spot with an icon in it.
-pub(super) fn icon_spot(p: &egui::Painter, center: egui::Pos2, radius: f32, glyph: &str, color: Color32) {
-    p.circle_filled(center, radius, color.gamma_multiply(0.18));
-    p.text(center, Align2::CENTER_CENTER, glyph, theme::ui_font(radius * 1.1), color);
-}
+const DAY: i64 = 86_400;
 
 /// A real badge: a filled or tinted capsule with an icon.
 pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, solid: bool) -> egui::Response {
@@ -32,42 +23,6 @@ pub(super) fn pill(ui: &mut egui::Ui, glyph: &str, text: &str, color: Color32, s
         .response
 }
 
-/// A card with a coloured title.
-fn card(ui: &mut egui::Ui, pal: Palette, glyph: &str, title: &str, color: Color32, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new().fill(pal.panel2).corner_radius(14).inner_margin(16).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (spot, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-            icon_spot(ui.painter(), spot.center(), 14.0, glyph, color);
-            ui.label(RichText::new(title).font(bold(14.5)));
-        });
-        ui.add_space(8.0);
-        body(ui);
-    });
-}
-
-/// How far block number `k` has faded in since the dashboard was opened.
-fn arrived(ctx: &egui::Context, k: usize) -> f32 {
-    let id = egui::Id::unique("home-since");
-    let (now, frame) = (ctx.input(|i| i.time), ctx.cumulative_frame_nr());
-    let (since, seen) = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or((now, frame));
-    let since = if frame > seen + 1 { now } else { since };
-    ctx.data_mut(|d| d.insert_temp(id, (since, frame)));
-    motion::entered(ctx, ((now - since) as f32 - 0.03 * k as f32).max(0.0), motion::TIME)
-}
-
-fn block(ui: &mut egui::Ui, k: usize, body: impl FnOnce(&mut egui::Ui)) {
-    let t = arrived(ui.ctx(), k);
-    // Each block rises into place as it fades in.
-    ui.add_space(14.0 * (1.0 - t));
-    ui.scope(|ui| {
-        // Visible from the first frame.
-        ui.set_opacity(0.4 + 0.6 * t);
-        body(ui);
-    });
-    ui.add_space((12.0 - 14.0 * (1.0 - t)).max(0.0));
-}
-
 /// `size`, made smaller when the text would be wider than `room`: an amount is never cut.
 pub(super) fn fit(p: &egui::Painter, text: &str, font: egui::FontId, room: f32) -> egui::FontId {
     let wide = p.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x;
@@ -79,326 +34,432 @@ fn signed(v: f64) -> String {
     if v >= 0.005 { format!("+{text}") } else { text }
 }
 
-impl App {
-    /// Symbols the dashboard draws, so that their history is asked for.
-    pub(super) fn home_symbols(&self) -> Vec<Symbol> {
-        self.watch_rows().into_iter().filter(|s| self.available(s)).take(16).collect()
-    }
+/// The open trades of one symbol and side, taken together.
+#[derive(Debug, PartialEq)]
+struct Held {
+    symbol: String,
+    buy: bool,
+    count: usize,
+    lots: f64,
+    average: f64,
+    now: f64,
+    /// The closest stop loss, as a distance in price.
+    to_stop: Option<f64>,
+    /// Some of these trades have no stop loss.
+    open_ended: bool,
+    profit: f64,
+}
 
+fn held(all: &[Position]) -> Vec<Held> {
+    let mut out: Vec<Held> = Vec::new();
+    for p in all {
+        let k = out.iter().position(|h| h.symbol == p.symbol && h.buy == p.buy).unwrap_or_else(|| {
+            out.push(Held { symbol: p.symbol.clone(), buy: p.buy, count: 0, lots: 0.0, average: 0.0, now: p.now, to_stop: None, open_ended: false, profit: 0.0 });
+            out.len() - 1
+        });
+        let h = &mut out[k];
+        h.average = (h.average * h.lots + p.open * p.volume) / (h.lots + p.volume).max(1e-9);
+        h.lots += p.volume;
+        h.count += 1;
+        h.profit += p.profit + p.swap;
+        if p.sl > 0.0 {
+            let away = (p.now - p.sl).abs();
+            h.to_stop = Some(h.to_stop.map_or(away, |a| a.min(away)));
+        } else {
+            h.open_ended = true;
+        }
+    }
+    out
+}
+
+/// What the stop losses would leave as a result, counted from the entry prices, and how many
+/// trades it leaves out: those with no stop or no known value of a price step.
+fn at_stops(all: &[Position], per_unit: impl Fn(&str) -> Option<f64>) -> (f64, usize) {
+    let (mut sum, mut left_out) = (0.0, 0);
+    for p in all {
+        match per_unit(&p.symbol).filter(|_| p.sl > 0.0) {
+            Some(u) => sum += (p.sl - p.open) * if p.buy { 1.0 } else { -1.0 } * p.volume * u,
+            None => left_out += 1,
+        }
+    }
+    (sum, left_out)
+}
+
+/// The balance after each deal since `from`, ending at `balance`, and what they made.
+fn run_up(deals: &[Deal], from: i64, balance: f64) -> (Vec<f64>, f64) {
+    let results: Vec<f64> = deals.iter().filter(|d| d.time >= from).map(|d| d.profit + d.commission + d.swap).collect();
+    let made: f64 = results.iter().sum();
+    let mut at = balance - made;
+    let mut line = vec![at];
+    for r in results {
+        at += r;
+        line.push(at);
+    }
+    (line, made)
+}
+
+fn caption(ui: &mut egui::Ui, pal: Palette, glyph: &str, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        ui.label(RichText::new(glyph).size(15.0).color(pal.mute));
+        ui.label(RichText::new(text).size(13.0).color(pal.mute));
+    });
+}
+
+fn quiet(ui: &mut egui::Ui, pal: Palette, text: &str) {
+    ui.label(RichText::new(text).size(12.5).color(pal.mute));
+}
+
+fn hairline(ui: &mut egui::Ui, pal: Palette) {
+    ui.add_space(14.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, pal.mute.gamma_multiply(0.22));
+    ui.add_space(14.0);
+}
+
+/// A row of the open trades table: name on the left, then cells set right at shares of the width.
+fn table_row(ui: &mut egui::Ui, height: f32, name: &str, font: egui::FontId, ink: Color32, cells: &[(f32, String, Color32)]) -> egui::Response {
+    let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let p = ui.painter();
+    p.text(rect.left_center(), Align2::LEFT_CENTER, name, fit(p, name, font, rect.width() * cells.first().map_or(1.0, |c| c.0) - 56.0), ink);
+    for (share, text, color) in cells {
+        p.text(pos2(rect.left() + rect.width() * share, rect.center().y), Align2::RIGHT_CENTER, text, mono(12.5), *color);
+    }
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}, {}", cells.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join(", "))));
+    res
+}
+
+impl App {
     pub(super) fn home_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let mut open = None;
-        let mut layout = None;
+        self.refresh_news(ui.ctx());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8)).show(ui, |ui| {
-                let narrow = ui.available_width() < 640.0;
-                block(ui, 0, |ui| self.account_hero(ui, pal));
-                block(ui, 1, |ui| self.quick_actions(ui, pal));
-                block(ui, 2, |ui| {
-                    card(ui, pal, icon::STAR, "Watchlist", AMBER, |ui| open = self.market_cards(ui, pal));
-                });
-                block(ui, 3, |ui| {
-                    ui.columns(if narrow { 1 } else { 2 }, |cols| {
-                        let n = cols.len();
-                        self.positions_card(&mut cols[0], pal);
-                        if n == 1 {
-                            cols[0].add_space(12.0);
-                        }
-                        self.closed_card(&mut cols[n - 1], pal);
-                    });
-                });
-                block(ui, 4, |ui| {
-                    ui.columns(if narrow { 1 } else { 2 }, |cols| {
-                        let n = cols.len();
-                        let symbols = self.home_symbols();
-                        card(&mut cols[0], pal, icon::FIRE, "Biggest moves today", GRAY, |ui| {
-                            let mut movers: Vec<(&Symbol, f64)> = symbols.iter().filter_map(|s| Some((s, self.quotes.get(s)?.1))).collect();
-                            movers.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
-                            let top = movers.first().map_or(1.0, |m| m.1.abs().max(0.01));
-                            for (s, change) in movers.into_iter().take(6) {
-                                let path = self.path_of(s).to_string();
-                                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), if crate::kit::finger() { 44.0 } else { 30.0 }), Sense::click());
-                                let color = if change >= 0.0 { pal.up } else { pal.down };
-                                let grow = motion::follow(ui.ctx(), res.id, change.abs() / top, 8.0) as f32;
-                                let p = ui.painter();
-                                let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(rect.width() * grow, rect.height() - 4.0));
-                                p.rect_filled(bar, 8.0, color.gamma_multiply(0.15 + 0.13 * motion::hover(&res)));
-                                let glyph = if change >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN };
-                                self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
-                                let named = p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);
-                                p.text(pos2(named.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.mute);
-                                p.text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.5), color);
-                                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {}, {change:+.2}%", s.name, src_name(s.src))));
-                                if res.clicked() {
-                                    open = Some(s.clone());
-                                }
-                            }
+                if ui.available_width() < 760.0 {
+                    self.today(ui, pal);
+                    hairline(ui, pal);
+                    self.account_rail(ui, pal);
+                } else {
+                    let tall = ui.available_height();
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(vec2(232.0, tall), Layout::top_down(Align::Min), |ui| {
+                            ui.set_width(232.0);
+                            self.account_rail(ui, pal);
                         });
-                        if n == 1 {
-                            cols[0].add_space(12.0);
-                        }
-                        card(&mut cols[n - 1], pal, icon::SQUARES_FOUR, "Saved layouts", GRAY, |ui| {
-                            if self.state.saved.is_empty() {
-                                ui.label(RichText::new("Save one from the layout button above the chart.").color(pal.mute));
-                            }
-                            for name in self.state.saved.keys() {
-                                if ui.button(format!("{}  {name}", icon::LAYOUT)).clicked() {
-                                    layout = Some(name.clone());
-                                }
-                            }
+                        ui.add_space(20.0);
+                        let (line, _) = ui.allocate_exact_size(vec2(1.0, tall), Sense::hover());
+                        ui.painter().rect_filled(line, 0.0, pal.mute.gamma_multiply(0.22));
+                        ui.add_space(20.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width().min(980.0));
+                            self.today(ui, pal);
                         });
                     });
-                });
+                }
             });
         });
-        if let Some(s) = open {
+    }
+
+    /// Every account OpenView can switch to, with what it last showed.
+    fn account_rail(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        caption(ui, pal, icon::USERS, "Accounts");
+        ui.add_space(6.0);
+        let (now, all) = self.listed_accounts();
+        if all.is_empty() {
+            quiet(ui, pal, "Accounts show here once MetaTrader 5 has logged in to them.");
+        }
+        let today = chrono::Utc::now().timestamp() / DAY;
+        let waiting = self.switching.waiting || self.switching.pending.is_some();
+        let mut go = None;
+        for (login, server, name) in &all {
+            let mine = *login == now;
+            let live = self.trade.account.as_ref().filter(|a| mine && a.login == *login);
+            let known = self.trade.prefs.accounts.iter().find(|k| k.login == *login && k.server == *server).filter(|k| k.seen > 0);
+            let fill = if mine { pal.panel2 } else { Color32::TRANSPARENT };
+            egui::Frame::new().fill(fill).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(if mine { icon::USER_CIRCLE_CHECK } else { icon::USER_CIRCLE }).size(17.0).color(if mine { pal.up } else { pal.mute }));
+                    ui.label(RichText::new(login.to_string()).font(bold(14.0)));
+                    if !mine {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let swap = ui.add_enabled(!waiting, egui::Button::new(RichText::new(icon::ARROWS_LEFT_RIGHT).size(15.0)).frame_when_inactive(false));
+                            if swap.on_hover_text(format!("Switch to {login}")).clicked() {
+                                go = Some((*login, server.clone()));
+                            }
+                        });
+                    }
+                });
+                let who = if name.is_empty() { server.clone() } else { format!("{name} · {server}") };
+                ui.add(egui::Label::new(RichText::new(who).size(11.5).color(pal.mute)).truncate());
+                let shown = live.map(|a| (a.balance, a.currency.as_str(), a.day_closed, today)).or_else(|| known.map(|k| (k.balance, k.currency.as_str(), k.today, k.seen)));
+                let Some((balance, currency, made, day)) = shown else { return };
+                ui.label(RichText::new(format!("{} {currency}", openview::core::money(balance))).font(mono(14.0)));
+                if day == today {
+                    let color = if made > 0.005 { pal.up } else if made < -0.005 { pal.down } else { pal.mute };
+                    ui.label(RichText::new(format!("today {}", signed(made))).size(11.5).color(color));
+                } else if let Some(date) = chrono::DateTime::from_timestamp(day * DAY, 0) {
+                    quiet(ui, pal, &format!("as of {}", date.format("%-d %b")));
+                }
+            });
+            ui.add_space(2.0);
+        }
+        if let Some((login, server)) = go {
+            self.pick_account(login, &server);
+        }
+        if let Some(rate) = self.trade.account.as_ref().and_then(|a| openview::convert::also(1.0, &a.currency).map(|r| (a.currency.clone(), r))) {
+            ui.add_space(10.0);
+            caption(ui, pal, icon::COINS, &format!("1 {} {}", rate.0, rate.1));
+        }
+    }
+
+    /// The account in use: equity, what is at stake, the open trades and the alerts.
+    fn today(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let Some(a) = self.trade.account.clone() else {
+            caption(ui, pal, icon::PLUGS, "No account yet");
+            let why = if cfg!(target_os = "android") { "Your account shows here while OpenView runs on your PC with Send my money and trades on." } else { "Open MetaTrader 5 and log in to see your account here." };
+            quiet(ui, pal, why);
+            hairline(ui, pal);
+            self.news_stat(ui, pal);
+            hairline(ui, pal);
+            self.alerts_near(ui, pal);
+            return;
+        };
+        let wide = ui.available_width() >= 600.0;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    caption(ui, pal, icon::WALLET, "Equity");
+                    let (color, glyph, kind) = if a.demo { (pal.mute, icon::GRADUATION_CAP, "DEMO") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
+                    pill(ui, glyph, kind, color, false);
+                });
+                let text = format!("{} {}", openview::core::money(a.equity), a.currency);
+                let room = if wide { ui.available_width() * 0.55 } else { ui.available_width() };
+                let font = fit(ui.painter(), &text, bold(42.0), room);
+                ui.label(RichText::new(text).font(font));
+                if let Some(more) = openview::convert::also(a.equity, &a.currency) {
+                    ui.label(RichText::new(more).font(mono(14.0)).color(pal.mute));
+                }
+                quiet(ui, pal, &format!("Balance {}  ·  free margin {}", openview::core::money(a.balance), openview::core::money(a.free)));
+            });
+            if wide {
+                ui.add_space(24.0);
+                ui.vertical(|ui| self.week(ui, pal, a.balance));
+            }
+        });
+        if !wide {
+            ui.add_space(8.0);
+            self.week(ui, pal, a.balance);
+        }
+        hairline(ui, pal);
+        if wide {
+            ui.columns(3, |c| {
+                self.risk_stat(&mut c[0], pal, &a.currency);
+                self.limit_stat(&mut c[1], pal, &a);
+                self.news_stat(&mut c[2], pal);
+            });
+        } else {
+            self.risk_stat(ui, pal, &a.currency);
+            ui.add_space(12.0);
+            self.limit_stat(ui, pal, &a);
+            ui.add_space(12.0);
+            self.news_stat(ui, pal);
+        }
+        hairline(ui, pal);
+        self.held_table(ui, pal);
+        hairline(ui, pal);
+        self.alerts_near(ui, pal);
+    }
+
+    /// The last seven days of closed results, as a balance line.
+    fn week(&mut self, ui: &mut egui::Ui, pal: Palette, balance: f64) {
+        let (line, made) = run_up(&self.trade.deals, chrono::Utc::now().timestamp() - 7 * DAY, balance);
+        if line.len() < 2 {
+            caption(ui, pal, icon::CHART_LINE_UP, "This week");
+            quiet(ui, pal, "No closed trades in the last 7 days.");
+            return;
+        }
+        let color = if made >= 0.0 { pal.up } else { pal.down };
+        ui.horizontal(|ui| {
+            caption(ui, pal, icon::CHART_LINE_UP, "Closed, last 7 days");
+            ui.label(RichText::new(signed(made)).font(mono(13.0)).color(color));
+        });
+        let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
+        let (lo, hi) = line.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(*b), a.1.max(*b)));
+        let span = (hi - lo).max(1e-9);
+        let points = line.iter().enumerate().map(|(i, v)| pos2(rect.left() + rect.width() * i as f32 / (line.len() - 1) as f32, rect.bottom() - 4.0 - (rect.height() - 8.0) * ((v - lo) / span) as f32)).collect();
+        ui.painter().add(egui::Shape::line(points, Stroke::new(1.8, color)));
+        res.on_hover_text(format!("Balance from {} to {}", openview::core::money(line[0]), openview::core::money(balance)));
+    }
+
+    fn risk_stat(&mut self, ui: &mut egui::Ui, pal: Palette, currency: &str) {
+        caption(ui, pal, icon::SHIELD_WARNING, "At the stops");
+        let open = &self.trade.positions;
+        let (sum, left_out) = at_stops(open, |s| self.trade.values.get(s).copied().filter(|v| *v > 0.0));
+        if open.is_empty() {
+            ui.label(RichText::new("No trades").font(bold(24.0)).color(pal.mute));
+            quiet(ui, pal, "Nothing is at risk.");
+        } else if left_out == open.len() {
+            let none = open.iter().all(|p| p.sl <= 0.0);
+            ui.label(RichText::new(if none { "No stops" } else { "Unknown" }).font(bold(24.0)).color(AMBER));
+            let why = if none { "No trade has a stop loss." } else if cfg!(target_os = "android") { "Worked out on your PC." } else { "Waiting for the symbol values." };
+            quiet(ui, pal, why);
+        } else {
+            let color = if sum < -0.005 { AMBER } else { pal.up };
+            ui.label(RichText::new(format!("{} {currency}", signed(sum))).font(bold(24.0)).color(color));
+            if left_out == 0 {
+                quiet(ui, pal, "Result if every stop is hit.");
+            } else {
+                ui.label(RichText::new(format!("{}  {left_out} more without a stop", icon::WARNING)).size(12.5).color(pal.down));
+            }
+        }
+    }
+
+    fn limit_stat(&mut self, ui: &mut egui::Ui, pal: Palette, a: &openview::mt5::Account) {
+        caption(ui, pal, icon::GAUGE, "Room to loss limit");
+        if cfg!(target_os = "android") {
+            ui.label(RichText::new("On your PC").font(bold(24.0)).color(pal.mute));
+            quiet(ui, pal, "The limit is kept and watched there.");
+            return;
+        }
+        let loss = self.loss_limit();
+        if loss <= 0.0 {
+            ui.label(RichText::new("No limit").font(bold(24.0)).color(pal.mute));
+            if ui.link("Set a daily limit").clicked() {
+                self.edit_guards();
+            }
+            return;
+        }
+        let lost = -(a.day_closed + a.profit);
+        let room = (loss - lost).max(0.0);
+        ui.label(RichText::new(format!("{} {}", openview::core::money(room), a.currency)).font(bold(24.0)));
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(220.0), 6.0), Sense::hover());
+        ui.painter().rect_filled(bar, 3.0, pal.mute.gamma_multiply(0.22));
+        let used = (lost / loss).clamp(0.0, 1.0) as f32;
+        if used > 0.0 {
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * used, bar.height())), 3.0, pal.down);
+        }
+        quiet(ui, pal, &format!("Daily limit {}", openview::core::money(loss)));
+    }
+
+    fn news_stat(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        caption(ui, pal, icon::NEWSPAPER, "Next big release");
+        let now = chrono::Utc::now().timestamp();
+        let next = self.news.with(|list| list.iter().filter(|e| e.weight() == 3 && !e.all_day() && e.at() > now).min_by_key(|e| e.at()).map(|e| (e.at() - now, format!("{} {}", e.country_code, e.name))));
+        match next {
+            Some(Some((away, what))) => {
+                let text = match away / 60 {
+                    m if m < 60 => format!("in {} min", m.max(1)),
+                    m if m < 48 * 60 => format!("in {} h {} min", m / 60, m % 60),
+                    m => format!("in {} days", m / (24 * 60)),
+                };
+                ui.label(RichText::new(text).font(bold(24.0)));
+                if ui.add(egui::Label::new(RichText::new(what).size(12.5).color(AMBER)).truncate().sense(Sense::click())).clicked() {
+                    self.news_open = true;
+                }
+            }
+            Some(None) => quiet(ui, pal, "No high impact release on the calendar."),
+            None => quiet(ui, pal, "The news calendar has not answered yet."),
+        }
+    }
+
+    fn held_table(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        caption(ui, pal, icon::BRIEFCASE, "Open trades");
+        let rows = held(&self.trade.positions);
+        if rows.is_empty() {
+            quiet(ui, pal, "Nothing open.");
+            return;
+        }
+        let narrow = ui.available_width() < 560.0;
+        let shares: &[f32] = if narrow { &[0.74, 1.0] } else { &[0.38, 0.52, 0.66, 0.79, 1.0] };
+        let pick = |all: [String; 5]| -> Vec<String> { if narrow { all.into_iter().skip(3).collect() } else { all.into_iter().collect() } };
+        let heads = pick(["Lot", "Average", "Now", "To stop", "P/L"].map(String::from));
+        let cells: Vec<(f32, String, Color32)> = shares.iter().zip(heads).map(|(s, t)| (*s, t, pal.mute)).collect();
+        table_row(ui, 22.0, "", bold(12.0), pal.mute, &cells);
+        let mut show = None;
+        for h in rows {
+            let away = |d: f64| format!("{d:.*}", crate::chart::decimals(h.now));
+            let (stop, stop_ink) = match h.to_stop {
+                Some(d) if !h.open_ended => (away(d), pal.ink),
+                Some(d) => (format!("{} + none", away(d)), pal.down),
+                None => ("no stop".to_string(), pal.down),
+            };
+            let profit_ink = if h.profit >= 0.0 { pal.up } else { pal.down };
+            let inks = [pal.ink, pal.ink, pal.ink, stop_ink, profit_ink];
+            let inks: Vec<Color32> = if narrow { inks[3..].to_vec() } else { inks.to_vec() };
+            let text = pick([super::trade::lots(h.lots), price(h.average), price(h.now), stop, signed(h.profit)]);
+            let cells: Vec<(f32, String, Color32)> = shares.iter().zip(text).zip(inks).map(|((s, t), c)| (*s, t, c)).collect();
+            let side = if h.buy { "buy" } else { "sell" };
+            let name = format!("{}  {}  {} {side}{}", if h.buy { icon::ARROW_UP } else { icon::ARROW_DOWN }, h.symbol, h.count, if h.count > 1 { "s" } else { "" });
+            let res = table_row(ui, if crate::kit::finger() { 44.0 } else { 32.0 }, &name, bold(13.5), pal.ink, &cells);
+            if res.on_hover_text("Open the chart").clicked() {
+                show = Some(h.symbol.clone());
+            }
+        }
+        if let Some(name) = show {
+            self.set_symbol(Symbol::new(Source::Mt5, &name));
+            self.home = false;
+        }
+    }
+
+    /// The alerts whose price is closest to firing.
+    fn alerts_near(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        caption(ui, pal, icon::BELL_RINGING, "Alerts close to firing");
+        let mut near: Vec<(f64, Symbol, bool, f64, Option<f64>)> = self
+            .state
+            .alerts
+            .iter()
+            .filter(|a| !a.fired)
+            .map(|a| {
+                let away = self.quotes.get(&a.symbol).map(|q| (q.0 - a.price).abs());
+                let rank = away.map_or(f64::MAX, |d| d / a.price.abs().max(1e-9));
+                (rank, a.symbol.clone(), a.above, a.price, away)
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if near.is_empty() {
+            quiet(ui, pal, "No alerts waiting.");
+        }
+        let mut show = None;
+        for (_, symbol, above, level, away) in near.into_iter().take(4) {
+            let name = format!("{} {} {}", symbol.name, if above { "above" } else { "below" }, price(level));
+            let away = away.map_or_else(|| "no price yet".to_string(), |d| format!("{d:.*} away", crate::chart::decimals(level)));
+            let share = if ui.available_width() < 560.0 { 1.0 } else { 0.66 };
+            if table_row(ui, if crate::kit::finger() { 44.0 } else { 28.0 }, &name, theme::ui_font(13.5), pal.ink, &[(share, away, pal.mute)]).clicked() {
+                show = Some(symbol);
+            }
+        }
+        if let Some(s) = show {
             self.set_symbol(s);
             self.home = false;
         }
-        if layout.is_some_and(|n| self.state.open_layout(&n)) {
-            self.active = 0;
-            self.views.iter_mut().for_each(View::reset);
-            self.home = false;
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trade(symbol: &str, buy: bool, volume: f64, open: f64, now: f64, sl: f64) -> Position {
+        Position { symbol: symbol.into(), buy, volume, open, now, sl, profit: 1.0, ..Default::default() }
     }
 
-    /// Balance first and biggest, with a badge saying whose money it is.
-    fn account_hero(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let Some(a) = self.trade.account.clone() else {
-            card(ui, pal, icon::PLUGS, "Your account", GRAY, |ui| {
-                let why = if cfg!(target_os = "android") { "Your account shows here while OpenView runs on your PC with Send my money and trades on. Trading is on the computer." } else { "Open MetaTrader 5 and log in to see your account here." };
-                ui.label(RichText::new(why).color(pal.mute));
-            });
-            return;
-        };
-        let (color, glyph, kind) = if a.demo { (GRAY, icon::GRADUATION_CAP, "DEMO ACCOUNT") } else { (pal.down, icon::SEAL_WARNING, "REAL MONEY") };
-        let (pair, ink) = crate::theme::soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
-        let behind = ui.painter().add(egui::Shape::Noop);
-        let hero = egui::Frame::new().inner_margin(20).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let narrow = ui.available_width() < 460.0;
-            let server = format!("{} · {}", a.login, a.server);
-            ui.horizontal(|ui| {
-                let (spot, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                icon_spot(ui.painter(), spot.center(), 18.0, icon::WALLET, ink);
-                ui.label(RichText::new("Balance").font(bold(13.0)).color(ink));
-                // On the gradient the account kind needs a solid ground.
-                pill(ui, glyph, kind, color, true);
-                if !narrow {
-                    pill(ui, icon::BANK, &server, ink, false);
-                }
-            });
-            // A long server name gets its own line on a phone.
-            if narrow {
-                pill(ui, icon::BANK, &server, ink, false);
-            }
-            let text = format!("{} {}", openview::core::money(a.balance), a.currency);
-            let font = fit(ui.painter(), &text, bold(44.0), ui.available_width());
-            ui.label(RichText::new(text).font(font).color(ink));
-            if let Some(more) = openview::convert::also(a.balance, &a.currency) {
-                let font = fit(ui.painter(), &more, bold(22.0), ui.available_width());
-                ui.label(RichText::new(more).font(font).color(ink));
-            }
-        });
-        ui.painter().set(behind, crate::kit::gradient(hero.response.rect, 18.0, pair));
-        ui.add_space(10.0);
-        let tone = |v: f64| if v.abs() < 0.005 { pal.mute } else if v > 0.0 { pal.up } else { pal.down };
-        let tiles = [
-            (icon::SCALES, "Equity", openview::core::money(a.equity), pal.ink, GRAY),
-            (icon::PULSE, "Open profit", signed(a.profit), tone(a.profit), GRAY),
-            (icon::CALENDAR_CHECK, "Closed today", signed(a.day_closed), tone(a.day_closed), AMBER),
-            (icon::PIGGY_BANK, "Free margin", openview::core::money(a.free), pal.ink, GRAY),
-        ];
-        let per = if ui.available_width() < 640.0 { 2 } else { 4 };
-        for row in tiles.chunks(per) {
-            ui.columns(per, |c| {
-                for (k, (glyph, name, value, ink, color)) in row.iter().enumerate() {
-                    let (rect, res) = c[k].allocate_exact_size(vec2(c[k].available_width(), 78.0), Sense::hover());
-                    let lift = motion::presence(c[k].ctx(), res.id, res.hovered());
-                    let rect = rect.translate(vec2(0.0, -3.0 * lift));
-                    let p = c[k].painter();
-                    p.rect(rect, 14.0, color.gamma_multiply(0.10 + 0.06 * lift), Stroke::NONE, egui::StrokeKind::Inside);
-                    icon_spot(p, rect.right_top() + vec2(-24.0, 24.0), 14.0 + 2.0 * lift, glyph, *color);
-                    p.text(rect.left_top() + vec2(14.0, 16.0), Align2::LEFT_CENTER, *name, bold(12.0), pal.mute);
-                    let amount = [a.equity, a.profit, a.day_closed, a.free][tiles.iter().position(|t| t.1 == *name).unwrap_or(0)];
-                    let more = openview::convert::also(amount, &a.currency);
-                    let y = if more.is_some() { 42.0 } else { 50.0 };
-                    p.text(rect.left_top() + vec2(14.0, y), Align2::LEFT_CENTER, value, fit(p, value, mono(20.0), rect.width() - 24.0), *ink);
-                    if let Some(more) = more {
-                        p.text(rect.left_top() + vec2(14.0, 64.0), Align2::LEFT_CENTER, &more, fit(p, &more, mono(12.0), rect.width() - 24.0), pal.mute);
-                    }
-                }
-            });
-            ui.add_space(6.0);
-        }
+    #[test]
+    fn one_row_per_symbol_and_side() {
+        let rows = held(&[trade("X", true, 1.0, 10.0, 12.0, 9.0), trade("X", true, 3.0, 14.0, 12.0, 0.0), trade("X", false, 1.0, 10.0, 12.0, 0.0)]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].count, rows[0].lots, rows[0].average, rows[0].to_stop, rows[0].open_ended, rows[0].profit), (2, 4.0, 13.0, Some(3.0), true, 2.0));
     }
 
-    fn quick_actions(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let actions = [
-            (icon::CHART_LINE_UP, "Chart", GRAY),
-            (icon::FUNCTION, "Indicators", GRAY),
-            (icon::PLUS_CIRCLE, "Add symbol", GRAY),
-            (icon::BELL_RINGING, "Price alert", AMBER),
-            (icon::GEAR_SIX, "Settings", GRAY),
-        ];
-        let per = if ui.available_width() < 640.0 { 3 } else { 5 };
-        let mut pressed = None;
-        for (row, chunk) in actions.chunks(per).enumerate() {
-            ui.columns(per, |c| {
-                for (k, (glyph, name, color)) in chunk.iter().enumerate() {
-                    let (rect, res) = c[k].allocate_exact_size(vec2(c[k].available_width(), 66.0), Sense::click());
-                    let lift = motion::presence(c[k].ctx(), res.id, res.hovered());
-                    let rect = rect.translate(vec2(0.0, -3.0 * lift)).shrink(2.5 * motion::over(c[k].ctx(), res.id.with("down"), res.is_pointer_button_down_on(), 0.06, motion::CLOSE));
-                    let p = c[k].painter();
-                    p.rect_filled(rect, 14.0, color.gamma_multiply(0.14 + 0.12 * lift));
-                    p.text(rect.center() - vec2(0.0, 11.0), Align2::CENTER_CENTER, *glyph, theme::ui_font(22.0 + 4.0 * lift), *color);
-                    p.text(rect.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, *name, bold(12.0), pal.ink);
-                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
-                    if res.clicked() {
-                        pressed = Some(row * per + k);
-                    }
-                }
-            });
-            ui.add_space(6.0);
-        }
-        match pressed {
-            Some(0) => self.home = false,
-            Some(1) => {
-                self.home = false;
-                self.indicators_open = true;
-                self.query.clear();
-            }
-            Some(2) => {
-                self.picking = Some(Picking::Watch);
-                self.query.clear();
-            }
-            Some(3) => {
-                self.home = false;
-                self.alert_open = true;
-                let key = self.key(self.active);
-                self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
-            }
-            Some(_) => self.settings = Some(self.settings_page),
-            None => {}
-        }
+    #[test]
+    fn risk_counts_only_what_has_a_stop() {
+        let all = [trade("X", true, 2.0, 10.0, 12.0, 9.0), trade("X", false, 1.0, 10.0, 12.0, 13.0), trade("X", true, 1.0, 10.0, 12.0, 0.0)];
+        assert_eq!(at_stops(&all, |_| Some(100.0)), (-500.0, 1));
+        assert_eq!(at_stops(&all, |_| None), (0.0, 3));
     }
 
-    /// A card per watched symbol, with its last two days as a line.
-    fn market_cards(&mut self, ui: &mut egui::Ui, pal: Palette) -> Option<Symbol> {
-        let mut open = None;
-        let symbols = self.home_symbols();
-        let wide = ui.available_width();
-        ui.horizontal_wrapped(|ui| {
-            for s in &symbols {
-                // As many to a row as fit, stretched to the full width.
-                let per = ((wide + 6.0) / 200.0).floor().max(1.0);
-                let (rect, res) = ui.allocate_exact_size(vec2((wide - 6.0 * (per - 1.0)) / per - 0.5, 108.0), Sense::click());
-                let path = self.path_of(s).to_string();
-                let lift = motion::presence(ui.ctx(), res.id, res.hovered());
-                let rect = rect.translate(vec2(0.0, -3.0 * lift));
-                let quote = self.quotes.get(s).copied();
-                let color = quote.map_or(pal.mute, |q| if q.1 >= 0.0 { pal.up } else { pal.down });
-                let p = ui.painter();
-                p.rect(rect, 12.0, color.gamma_multiply(0.07 + 0.07 * lift), Stroke::NONE, egui::StrokeKind::Inside);
-                self.marks.paint(p, rect.left_top() + vec2(20.0, 20.0), s, &path);
-                let mut name = egui::text::LayoutJob::simple_singleline(s.name.clone(), bold(13.5), pal.ink);
-                name.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 46.0);
-                let name = p.layout_job(name);
-                p.galley(rect.left_top() + vec2(38.0, 6.0), name, pal.ink);
-                // The same name can come from both, so every card says where its price is from.
-                p.text(rect.left_top() + vec2(38.0, 30.0), Align2::LEFT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.mute);
-                let mut said = format!("{}, {}", s.name, src_name(s.src));
-                if let Some((last, change)) = quote {
-                    let arrow = if change >= 0.0 { icon::ARROW_UP_RIGHT } else { icon::ARROW_DOWN_RIGHT };
-                    p.text(rect.left_top() + vec2(12.0, 50.0), Align2::LEFT_CENTER, price(last), mono(14.0), pal.ink);
-                    let at = p.text(rect.right_top() + vec2(-12.0, 50.0), Align2::RIGHT_CENTER, format!("{change:+.2}%"), mono(12.0), color);
-                    p.text(pos2(at.left() - 6.0, at.center().y), Align2::RIGHT_CENTER, arrow, theme::ui_font(13.0), color);
-                    said = format!("{said}, price {}, {change:+.2}% today", price(last));
-                } else {
-                    p.text(rect.left_top() + vec2(12.0, 50.0), Align2::LEFT_CENTER, "no data yet", theme::ui_font(12.0), pal.mute);
-                    said += ", no data yet";
-                }
-                if let Some(bars) = self.bars.get(&(s.clone(), SPARK_TF)).filter(|b| b.len() > 1) {
-                    let last = &bars[bars.len().saturating_sub(48)..];
-                    let (lo, hi) = last.iter().fold((f64::MAX, f64::MIN), |a, b| (a.0.min(b.c), a.1.max(b.c)));
-                    let span = (hi - lo).max(1e-12);
-                    let area = Rect::from_min_max(rect.left_top() + vec2(12.0, 66.0), rect.right_bottom() - vec2(12.0, 10.0));
-                    let line: Vec<egui::Pos2> = last
-                        .iter()
-                        .enumerate()
-                        .map(|(i, b)| pos2(area.left() + area.width() * i as f32 / (last.len() - 1) as f32, area.bottom() - area.height() * ((b.c - lo) / span) as f32))
-                        .collect();
-                    let color = if last[last.len() - 1].c >= last[0].c { pal.up } else { pal.down };
-                    p.add(egui::Shape::line(line, Stroke::new(1.6, color)));
-                }
-                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
-                if res.on_hover_text(&said).clicked() {
-                    open = Some(s.clone());
-                }
-            }
-        });
-        open
-    }
-
-    fn positions_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let title = format!("Open positions ({})", self.trade.positions.len());
-        card(ui, pal, icon::BRIEFCASE, &title, GRAY, |ui| {
-            if self.trade.positions.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(icon::COFFEE).size(30.0).color(pal.mute));
-                    ui.label(RichText::new("Nothing open.").color(pal.mute));
-                });
-            }
-            for p in self.trade.positions.iter().take(8) {
-                let total = p.profit + p.swap;
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let color = if total >= 0.0 { pal.up } else { pal.down };
-                        let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
-                        ui.add(egui::Label::new(RichText::new(openview::convert::both(signed(total), total, cur)).font(mono(13.0)).color(color)).extend());
-                        ui.add(egui::Label::new(RichText::new(price(p.open)).font(mono(12.0)).color(pal.mute)).extend());
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let (glyph, side, color) = if p.buy { (icon::ARROW_UP, "BUY", theme::side_text(true, ui.visuals().dark_mode)) } else { (icon::ARROW_DOWN, "SELL", theme::side_text(false, ui.visuals().dark_mode)) };
-                            pill(ui, glyph, side, color, false);
-                            self.marks.mt5(ui, &self.trade.specs, &p.symbol);
-                            ui.add(egui::Label::new(RichText::new(format!("{} {}", super::trade::lots(p.volume), p.symbol)).font(bold(13.0))).truncate());
-                        });
-                    });
-                });
-            }
-        });
-    }
-
-    fn closed_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        card(ui, pal, icon::CLOCK_COUNTER_CLOCKWISE, "Recent closed trades", GRAY, |ui| {
-            let results: Vec<f64> = self.trade.deals.iter().filter(|d| !d.entry).map(|d| d.profit + d.commission + d.swap).collect();
-            if results.is_empty() {
-                ui.label(RichText::new("No closed trades in this period.").color(pal.mute));
-                return;
-            }
-            let won = results.iter().filter(|r| **r > 0.0).count();
-            let net: f64 = results.iter().sum();
-            ui.horizontal_wrapped(|ui| {
-                pill(ui, icon::TROPHY, &format!("{}% won", won * 100 / results.len()), AMBER, false);
-                pill(ui, icon::LIST_CHECKS, &format!("{} trades", results.len()), GRAY, false);
-                let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
-                pill(ui, icon::COINS, &openview::convert::both(signed(net), net, cur), if net >= 0.0 { pal.up } else { pal.down }, false);
-            });
-            ui.add_space(4.0);
-            for d in self.trade.deals.iter().rev().filter(|d| !d.entry).take(8) {
-                let total = d.profit + d.commission + d.swap;
-                let color = if total >= 0.0 { pal.up } else { pal.down };
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        pill(ui, if total >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN }, &signed(total), color, false);
-                        ui.add(egui::Label::new(RichText::new(price(d.price)).font(mono(12.0)).color(pal.mute)).extend());
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            ui.label(RichText::new(if total >= 0.0 { icon::CHECK_CIRCLE } else { icon::X_CIRCLE }).size(16.0).color(color));
-                            self.marks.mt5(ui, &self.trade.specs, &d.symbol);
-                            ui.add(egui::Label::new(RichText::new(format!("{} {}", super::trade::lots(d.volume), d.symbol)).font(bold(13.0))).truncate());
-                        });
-                    });
-                });
-            }
-        });
+    #[test]
+    fn the_week_ends_at_the_balance() {
+        let deal = |time, profit| Deal { time, profit, ..Default::default() };
+        assert_eq!(run_up(&[deal(1, 9.0), deal(10, 5.0), deal(11, -2.0)], 5, 100.0), (vec![97.0, 102.0, 100.0], 3.0));
     }
 }

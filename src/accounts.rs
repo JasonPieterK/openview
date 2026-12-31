@@ -13,6 +13,16 @@ pub(crate) struct Known {
     pub server: String,
     #[serde(default)]
     pub name: String,
+    /// What it showed when OpenView was last on it, for the dashboard.
+    #[serde(default)]
+    pub balance: f64,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub today: f64,
+    /// The day that was, in days since 1970; 0 means never seen.
+    #[serde(default)]
+    pub seen: i64,
 }
 
 #[derive(Default)]
@@ -21,7 +31,7 @@ pub(crate) struct Switching {
     /// Why the last change was not made.
     error: String,
     /// The terminal has been asked and has not answered.
-    waiting: bool,
+    pub waiting: bool,
     /// PC: the phone's request being done, the last one seen, and the answer for it.
     pub phone: Option<u64>,
     pub asked: u64,
@@ -41,7 +51,15 @@ pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str, name: &st
             known.name = name.to_string();
         }
     } else if all.len() < KEPT {
-        all.push(Known { login, server: server.to_string(), name: name.to_string() });
+        all.push(Known { login, server: server.to_string(), name: name.to_string(), balance: 0.0, currency: String::new(), today: 0.0, seen: 0 });
+    }
+}
+
+/// Keep what the account shows now. It changes only when a trade closes or the day turns.
+pub(crate) fn note(all: &mut [Known], a: &openview::mt5::Account, day: i64) {
+    if let Some(k) = all.iter_mut().find(|k| k.login == a.login && k.server == a.server) {
+        (k.balance, k.today, k.seen) = (a.balance, a.day_closed, day);
+        k.currency.clone_from(&a.currency);
     }
 }
 
@@ -107,17 +125,35 @@ impl App {
         self.switching.pc = pc;
     }
 
-    pub(super) fn accounts_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(t) = dialog_open(ctx, "accounts", self.switching.open) else { return };
-        let phone = cfg!(target_os = "android");
-        let (now, accounts) = if phone {
+    /// The account in use, and all that can be switched to: (number, server, name).
+    pub(super) fn listed_accounts(&self) -> (u64, Vec<(u64, String, String)>) {
+        if cfg!(target_os = "android") {
             self.switching.pc.as_ref().map_or((0, Vec::new()), |p| {
                 let name = |k: usize| p.names.get(k).cloned().unwrap_or_default();
                 (p.login, p.accounts.iter().enumerate().map(|(k, a)| (a.0, a.1.clone(), name(k))).collect())
             })
         } else {
             (self.trade.account.as_ref().map_or(0, |a| a.login), self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone(), k.name.clone())).collect())
-        };
+        }
+    }
+
+    /// Somebody pressed another account.
+    pub(super) fn pick_account(&mut self, login: u64, server: &str) {
+        if self.guard.on() {
+            self.ask_unlock();
+        } else if cfg!(target_os = "android") {
+            let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+            self.switching.pending = Some((id, login, Instant::now()));
+        } else if let Err(why) = self.switch_account(login, server) {
+            self.switching.error = why.into();
+            self.toast = Some((why.into(), Instant::now()));
+        }
+    }
+
+    pub(super) fn accounts_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        let Some(t) = dialog_open(ctx, "accounts", self.switching.open) else { return };
+        let phone = cfg!(target_os = "android");
+        let (now, accounts) = self.listed_accounts();
         let waiting = self.switching.waiting || self.switching.pending.is_some();
         let (mut open, mut go) = (true, None);
         dialog(ctx, "MetaTrader account", "accounts", t, &mut open, |ui| {
@@ -155,14 +191,7 @@ impl App {
             }
         });
         if let Some((login, server)) = go {
-            if self.guard.on() {
-                self.ask_unlock();
-            } else if phone {
-                let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
-                self.switching.pending = Some((id, login, Instant::now()));
-            } else if let Err(why) = self.switch_account(login, &server) {
-                self.switching.error = why.into();
-            }
+            self.pick_account(login, &server);
         }
         self.switching.open &= open;
     }

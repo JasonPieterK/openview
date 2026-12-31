@@ -246,7 +246,7 @@ The indicator list shows the ones that match TradingView first: `sma`, `ema`, `e
 
 ## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Home and settings
 
-A dashboard with your watchlist, little price lines, biggest moves, saved layouts and account summary; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
+A dashboard of your accounts, what is at risk at your stops, room to your daily loss limit, the next big news, open trades and near alerts; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
 
 <p align="center"><img src="assets/screenshots/home.jpg" width="820" alt="Home dashboard"></p>
 

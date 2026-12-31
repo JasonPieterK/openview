@@ -1112,6 +1112,18 @@ impl App {
         }
     }
 
+    /// The daily loss limit for the account in use; 0 is none.
+    pub(super) fn loss_limit(&self) -> f64 {
+        if self.trade.rules_on() { self.trade.prefs.loss_limit } else { 0.0 }
+    }
+
+    /// Open the window for the daily loss limit and profit target.
+    pub(super) fn edit_guards(&mut self) {
+        let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
+        self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
+        self.trade.guards = true;
+    }
+
     /// Daily loss limit and profit target.
     pub(super) fn guard_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(t) = dialog_open(ctx, "guards", self.trade.guards) else { return };

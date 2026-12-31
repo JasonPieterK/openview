@@ -197,9 +197,7 @@ impl App {
         let tip = if locked { "More. The daily loss limit was reached: no new trades today" } else if armed { "More. Auto close is on" } else { "More: actions on many positions" };
         named(res.on_hover_text(tip), "Actions on many positions");
         if guards {
-            self.trade.guards = true;
-            let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
-            self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
+            self.edit_guards();
         }
         if let Some(kind) = bulk {
             self.open_bulk(kind);

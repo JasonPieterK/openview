@@ -50,6 +50,11 @@ def _load():
                 _positions.append(NS(**dict(dict(ticket=5000 + k, symbol="XAUUSD", type=0, volume=0.1, price_open=2000.0, price_current=2000.0, sl=0.0, tp=0.0,
                                                  profit=0.0, swap=0.0, time=int(time.time()) - 3600 + k), **s)))
             _next[0] = 5000 + len(seed)
+        # And past deals: how long ago in seconds, and what each made.
+        if not _deals:
+            for k, (ago, profit) in enumerate(_ctl().get("past", [])):
+                _deals.append(NS(ticket=100 + k, position_id=100 + k, symbol="XAUUSD", type=1, entry=1, volume=0.1, price=2000.0,
+                                 profit=profit, commission=0.0, swap=0.0, time=int(time.time()) - ago))
         return
     _positions[:] = [NS(**p) for p in got["positions"]]
     _deals[:] = [NS(**d) for d in got["deals"]]

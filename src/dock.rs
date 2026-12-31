@@ -33,8 +33,9 @@ impl App {
             Card::Chart(i) if self.home => i == 0,
             Card::Chart(i) => usize::from(i) < self.state.layout.count,
             Card::Tools => self.state.show_tools && !self.home,
-            Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
-            Card::Watch => self.state.show_watch,
+            // The dashboard has its own open trades, so these two stay with the chart.
+            Card::Trade => self.trade.prefs.panel && !self.home && !cfg!(target_os = "android"),
+            Card::Watch => self.state.show_watch && !self.home,
             Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !self.home && !cfg!(target_os = "android"),
             Card::News | Card::Indicators => false,
         }

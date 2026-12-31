@@ -889,6 +889,7 @@ impl App {
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
                     accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
+                    accounts::note(&mut self.trade.prefs.accounts, &a, chrono::Utc::now().timestamp() / 86_400);
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -1001,14 +1002,6 @@ impl App {
                 charts.push(k.clone());
             }
         }
-        if self.home {
-            for s in self.home_symbols() {
-                let key = (s, home::SPARK_TF);
-                if !charts.contains(&key) {
-                    charts.push(key);
-                }
-            }
-        }
         // Recent series stay cached: a fast switch away and back may not reload them.
         if self.bars.len() > 40 {
             self.bars.retain(|k, _| charts.contains(k));
@@ -1060,8 +1053,6 @@ impl App {
                     if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                         self.settings = self.settings.is_none().then_some(self.settings_page);
                     }
-                    self.panel_button(ui, pal, Card::Watch, false);
-                    self.panel_button(ui, pal, Card::Trade, false);
                     let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                     if tool_button(ui, pal, glyph, tip, false) {
                         self.state.dark = !self.state.dark;
@@ -1664,7 +1655,7 @@ impl App {
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
                 }
-                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
+                if !cfg!(target_os = "android") && !self.home && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
                     self.flip(Card::Trade);
                 }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;

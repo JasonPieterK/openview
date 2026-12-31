@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Home is new: your accounts with their last balance, equity, the last 7 days, what your stops would leave, room to the daily loss limit, the next big release, open trades by symbol and the alerts closest to firing. The watchlist and positions panels stay with the chart.
 - The order ticket now stands beside the chart and the watchlist at the right edge.
 - The All / Average switch moved from the positions panel to the top bar. It now rules both the chart lines and the positions table.
 - The Log and % buttons left the top bar. Both scales are in Settings, Scales, and on Alt+L and Alt+P.
