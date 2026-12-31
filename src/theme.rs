@@ -105,7 +105,7 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 
 /// `c` moved towards white or black just enough to be read as text.
 pub fn readable(c: Color32, dark: bool) -> Color32 {
-    let (ground, end) = if dark { (rgb(0x24372F), Color32::WHITE) } else { (rgb(0xECF5F0), Color32::BLACK) };
+    let (ground, end) = if dark { (rgb(0x24372F), Color32::WHITE) } else { (rgb(0xD5DAE2), Color32::BLACK) };
     (0..=20).map(|k| c.lerp_to_gamma(end, k as f32 / 20.0)).find(|c| contrast(*c, ground) >= 4.5).unwrap_or(end)
 }
 

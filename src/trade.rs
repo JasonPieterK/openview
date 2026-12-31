@@ -1214,18 +1214,12 @@ impl App {
         let quote = self.books.get(&Symbol::new(Source::Mt5, &symbol)).copied();
         let (mut open, mut confirm, mut cancel) = (true, false, false);
         let per_unit = self.trade.values.get(&symbol).copied().unwrap_or(0.0);
-        let position = match &ticket.order {
-            Order::Close { ticket: id, .. } | Order::Modify { ticket: id, .. } => self.trade.positions.iter().find(|p| p.ticket == *id).cloned(),
-            Order::Market { .. } | Order::Pending { .. } | Order::Cancel { .. } | Order::Move { .. } => None,
-        };
-        // What the stops are measured from: the open price, or the price an order would get now.
-        let (entry, buy) = match (&ticket.order, &position) {
-            (Order::Market { buy, .. }, _) => (quote.map_or(0.0, |(bid, ask)| if *buy { ask } else { bid }), *buy),
-            (Order::Pending { buy, price, .. }, _) => (*price, *buy),
-            (_, Some(p)) => (p.open, p.buy),
+        // What the stops are measured from: the price an order would get now.
+        let (entry, buy) = match &ticket.order {
+            Order::Market { buy, .. } => (quote.map_or(0.0, |(bid, ask)| if *buy { ask } else { bid }), *buy),
+            Order::Pending { buy, price, .. } => (*price, *buy),
             _ => (0.0, true),
         };
-        let held = position.as_ref().map(|p| p.volume);
         let mut in_money = ticket.in_money;
         let mut stops = None;
         let mut switched = false;
@@ -1261,7 +1255,7 @@ impl App {
                 }
                 _ => {}
             }
-            if !matches!(ticket.order, Order::Modify { .. } | Order::Cancel { .. } | Order::Move { .. }) {
+            if !matches!(ticket.order, Order::Cancel { .. } | Order::Move { .. }) {
                 ui.horizontal(|ui| {
                     ui.add_sized([100.0, 22.0], egui::Label::new("Volume (lots)"));
                     let step = if spec.step > 0.0 { spec.step } else { 0.01 };
@@ -1272,7 +1266,7 @@ impl App {
             let mut ok = true;
             if editing {
                 let was = in_money;
-                let volume = held.unwrap_or(ticket.volume);
+                let volume = ticket.volume;
                 let read = |text: &str, stop: bool| stop_price(text, was, stop, entry, buy, volume, per_unit, spec.digits);
                 if mode_row(ui, &mut in_money) && was != in_money && (read(&ticket.sl, true).is_none() || read(&ticket.tp, false).is_none()) {
                     // A box that cannot be read stays, with its message: emptying it would drop the stop.

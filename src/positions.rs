@@ -60,8 +60,9 @@ fn result(pal: Palette, v: f64) -> Color32 {
     if v.abs() < 0.005 { pal.mute } else if v > 0.0 { pal.up } else { pal.down }
 }
 
-fn long_time(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0).map(|t| t.format("%b %-d, %-I:%M:%S %p").to_string()).unwrap_or_default()
+/// With the seconds where there is room for them.
+fn long_time(t: i64, room: f32) -> String {
+    chrono::DateTime::from_timestamp(t, 0).map(|t| t.format(if room > 148.0 { "%b %-d, %-I:%M:%S %p" } else { "%b %-d, %-I:%M %p" }).to_string()).unwrap_or_default()
 }
 
 /// A word that is pressed: underlined, as a link.
@@ -371,7 +372,7 @@ impl App {
                             }
                         }
                         9 => {
-                            ui.label(format!("   {}", long_time(g.time)));
+                            ui.label(format!("   {}", long_time(g.time, ui.available_width())));
                         }
                         10 => _ = ui.label(if g.swap.abs() < 0.005 { "0".into() } else { money(g.swap) }),
                         11 if waiting => badge(ui, "SENDING", pal.accent),
@@ -452,7 +453,7 @@ impl App {
                         7 => _ = ui.label(RichText::new(o.ticket.to_string()).color(pal.mute)),
                         8 => {
                             if o.time > 0 {
-                                ui.label(format!("   {}", long_time(o.time)));
+                                ui.label(format!("   {}", long_time(o.time, ui.available_width())));
                             }
                         }
                         _ => {
@@ -522,7 +523,7 @@ impl App {
                             ui.label(RichText::new(format!("   {word}")).color(pal.mute));
                         }
                         5 => _ = ui.label(RichText::new(d.ticket.to_string()).color(pal.mute)),
-                        6 => _ = ui.label(format!("   {}", long_time(d.time))),
+                        6 => _ = ui.label(format!("   {}", long_time(d.time, ui.available_width()))),
                         7 => _ = ui.label(small(d.swap)),
                         8 => _ = ui.label(small(d.commission)),
                         _ => {

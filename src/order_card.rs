@@ -130,8 +130,11 @@ impl App {
         for (buy, name, tip) in [(false, "S", "New Sell order"), (true, "B", "New Buy order")] {
             let fill = theme::side(buy);
             let side = if kit::finger() { 44.0 } else { 28.0 };
-            let b = egui::Button::new(RichText::new(name).font(bold(13.0)).color(crate::canvas::ink_on(fill))).fill(fill).corner_radius(4).min_size(vec2(side, side));
-            if named(ui.add(b).on_hover_text(tip), tip).clicked() {
+            let (r, res) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+            ui.painter().rect_filled(r, 4.0, if res.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill });
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, name, bold(13.0), crate::canvas::ink_on(fill));
+            kit::ring(ui, &res, r, 4);
+            if named(res.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip), tip).clicked() {
                 self.state.folded.order = false;
                 self.trade.form.side = Some(buy);
             }
