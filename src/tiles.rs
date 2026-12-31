@@ -114,8 +114,7 @@ impl Node {
     /// moved; one with cards elsewhere, from when they could be, starts afresh.
     pub fn settled(mut self) -> Node {
         let standard = Node::standard();
-        self.remove(Card::News);
-        self.remove(Card::Indicators);
+        self.drop_old();
         if self.like(&standard) && self.valid() { self } else { standard }
     }
 
@@ -141,42 +140,14 @@ impl Node {
         sound(self, 0) && cards.len() == CARDS.len() && CARDS.iter().all(|c| cards.contains(c))
     }
 
-    /// Take a card out; a place left empty closes up. False when nothing is left.
-    fn remove(&mut self, card: Card) -> bool {
+    /// Leave only the cards there are now.
+    fn drop_old(&mut self) {
         match self {
             Node::Cards { cards, on } => {
-                if let Some(at) = cards.iter().position(|&c| c == card) {
-                    cards.remove(at);
-                    *on = 0;
-                }
-                !cards.is_empty()
+                cards.retain(|c| CARDS.contains(c));
+                *on = 0;
             }
-            Node::Split { kids, .. } => {
-                kids.retain_mut(|k| k.node.remove(card));
-                self.tidy();
-                !matches!(self, Node::Split { kids, .. } if kids.is_empty())
-            }
-        }
-    }
-
-    /// A split with one child is that child; a split inside one going the same way joins it.
-    fn tidy(&mut self) {
-        let Node::Split { down, kids } = self else { return };
-        let down = *down;
-        let mut flat = Vec::with_capacity(kids.len());
-        for kid in kids.drain(..) {
-            match kid.node {
-                Node::Split { down: d, kids: inner } if d == down => {
-                    let all: f32 = inner.iter().map(|k| k.share).sum();
-                    flat.extend(inner.into_iter().map(|k| Kid { share: kid.share * k.share / all, node: k.node }));
-                }
-                node => flat.push(Kid { share: kid.share, node }),
-            }
-        }
-        *kids = flat;
-        if kids.len() == 1 {
-            let only = kids.remove(0).node;
-            *self = only;
+            Node::Split { kids, .. } => kids.iter_mut().for_each(|k| k.node.drop_old()),
         }
     }
 
