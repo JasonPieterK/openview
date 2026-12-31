@@ -14,6 +14,7 @@ use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::inputs::{Kind as Kinds, Spec};
 use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
+use openview::tiles::Card;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -88,10 +89,6 @@ pub struct App {
     settings: Option<usize>,
     settings_page: usize,
     drawing_open: bool,
-    /// The part of the window being dragged to a new place.
-    dragging: Option<dock::Part>,
-    /// The card just let go, which grows into its place.
-    dropped: Option<(openview::tiles::Card, Instant)>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -141,7 +138,7 @@ mod app_tools;
 #[path = "account.rs"]
 mod account;
 #[path = "dock.rs"]
-pub(super) mod dock;
+mod dock;
 #[path = "home.rs"]
 mod home;
 #[path = "settings.rs"]
@@ -256,6 +253,8 @@ fn short(name: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Extra {
     Watchlist,
+    Positions,
+    Tools,
     Theme,
     Tags,
     Ticket,
@@ -662,8 +661,6 @@ impl App {
             settings: None,
             settings_page: 0,
             drawing_open: false,
-            dragging: None,
-            dropped: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
@@ -922,9 +919,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 3.0;
             }
             let i = self.active;
-            if !tight {
-                self.grip(ui, pal, dock::Part::Top);
-            }
             if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
                 self.home = !self.home;
             }
@@ -935,9 +929,8 @@ impl App {
                     if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                         self.settings = self.settings.is_none().then_some(self.settings_page);
                     }
-                    if tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) {
-                        self.state.show_watch = !self.state.show_watch;
-                    }
+                    self.panel_button(ui, pal, Card::Watch, false);
+                    self.panel_button(ui, pal, Card::Trade, false);
                     let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                     if tool_button(ui, pal, glyph, tip, false) {
                         self.state.dark = !self.state.dark;
@@ -1034,7 +1027,7 @@ impl App {
             }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 8] = [Watchlist, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            const WANTED: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
@@ -1046,7 +1039,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 8] = [Watchlist, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                const ORDER: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1074,10 +1067,9 @@ impl App {
         let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
         let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
         match extra {
-            Extra::Watchlist => {
-                let hit = if menu { item(ui, icon::SIDEBAR_SIMPLE, "Show or hide watchlist") } else { tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) };
-                self.state.show_watch ^= hit;
-            }
+            Extra::Watchlist => self.panel_button(ui, pal, Card::Watch, menu),
+            Extra::Positions => self.panel_button(ui, pal, Card::Trade, menu),
+            Extra::Tools => self.panel_button(ui, pal, Card::Tools, menu),
             Extra::Theme => {
                 let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                 let hit = if menu { item(ui, glyph, tip) } else { tool_button(ui, pal, glyph, tip, false) };
@@ -1180,7 +1172,7 @@ impl App {
         scroll.show(ui, |ui| {
             let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
             ui.with_layout(line, |ui| {
-                self.grip(ui, pal, dock::Part::Card(openview::tiles::Card::Tools));
+                self.tools_head(ui, pal, flat);
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -1273,54 +1265,6 @@ impl App {
         let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
         rows.extend(rest);
         rows
-    }
-
-    fn watch_buttons(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
-            self.picking = Some(Picking::Watch);
-            self.query.clear();
-        }
-    }
-
-    /// The indicators by group, each under its group's colour. A press adds or takes off.
-    fn indicator_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let mut groups: Vec<&str> = vec!["Momentum", "Moving averages", "Structure", "Volume"];
-        let kept: Vec<_> = ALL.iter().filter(|i| !self.state.archived(i.id)).collect();
-        for ind in &kept {
-            if !groups.contains(&ind.category) {
-                groups.push(ind.category);
-            }
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for group in groups {
-                let fill = group_colour(group);
-                let ink = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };
-                egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(group).font(bold(12.0)).color(ink));
-                });
-                for ind in kept.iter().filter(|i| i.category == group) {
-                    let studies = &mut self.state.layout.panes[self.active].studies;
-                    let on = studies.iter().any(|s| s.id == ind.id);
-                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 24.0 }));
-                    if ui.add(row).clicked() {
-                        if on {
-                            studies.retain(|s| s.id != ind.id);
-                            self.editing = None;
-                        } else {
-                            studies.push(Study::standard(ind.id));
-                        }
-                        self.views[self.active].dirty = true;
-                    }
-                }
-                ui.add_space(6.0);
-            }
-            if ui.button(format!("{}  All indicators", icon::FUNCTION)).clicked() {
-                self.indicators_open = true;
-            }
-            ui.add_space(2.0);
-            ui.label(RichText::new("For the chart you last clicked.").size(11.0).color(pal.mute));
-        });
     }
 
     /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
@@ -1485,7 +1429,12 @@ impl App {
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // A narrow phone needs the room for Alerts more than for the clock.
-                if ui.ctx().content_rect().width() >= 520.0 {
+                let wide = ui.ctx().content_rect().width();
+                if !kit::phone(ui.ctx()) || wide >= 380.0 && kit::finger() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(concat!("OpenView ", env!("CARGO_PKG_VERSION"))).size(11.0).color(pal.mute.gamma_multiply(0.8)));
+                }
+                if wide >= 520.0 {
                     ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(12.0)).color(pal.mute));
                 }
                 if kit::phone(ui.ctx()) {
@@ -1496,7 +1445,7 @@ impl App {
                     self.account_open = !self.account_open;
                 }
                 if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
-                    self.trade.prefs.panel = !self.trade.prefs.panel;
+                    self.flip(Card::Trade);
                 }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;
                 let label = if trading { "Agent can trade" } else if self.state.agent_control { "Agent on" } else { "Agent" };
@@ -2300,7 +2249,6 @@ impl App {
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,
                 ticket_at: self.state.docks.ticket,
-                tags_at: self.state.docks.tags,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -2383,7 +2331,6 @@ impl App {
                         }
                     }
                     Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
-                    Action::MoveTags(at) => self.state.docks.tags = Some(at),
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2684,7 +2631,7 @@ impl eframe::App for App {
                 egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
             }
         } else {
-            dock::panel("top", self.state.docks.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            egui::Panel::top("top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
@@ -2706,7 +2653,6 @@ impl eframe::App for App {
                 self.charts(ui, pal, &cells);
             }
         });
-        self.dock_drag(&ctx, pal);
         self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
