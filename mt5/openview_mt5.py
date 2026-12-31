@@ -416,7 +416,11 @@ def trade(q):
         "action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
         "sl": round(float(q.get("sl", 0)), info.digits), "tp": round(float(q.get("tp", 0)), info.digits),
     })
-    return answer(result)
+    ok, why = answer(result)
+    least = getattr(info, "trade_stops_level", 0) * getattr(info, "point", 0.0)
+    if not ok and result is not None and result.retcode == 10016 and least > 0:
+        why += " This broker wants it at least %.*f from the price." % (info.digits, least)
+    return ok, why
 
 
 def log_in(q):

@@ -134,26 +134,30 @@ fn joined(ys: &[f32], near: f32) -> Vec<(Vec<usize>, f32)> {
     }
 }
 
-/// The rects of tags `sizes` wide at heights `ys`, right-aligned at `right`: one that would
-/// cover an earlier one moves left of it.
-fn columns(ys: &[f32], sizes: &[f32], right: f32) -> Vec<Rect> {
-    let mut out: Vec<Rect> = Vec::new();
-    for (&y, &w) in ys.iter().zip(sizes) {
-        let mut r = Rect::from_min_size(pos2(right - w, y - high() / 2.0), vec2(w, high()));
-        while let Some(o) = out.iter().find(|o| o.expand2(vec2(3.0, 0.0)).intersects(r)) {
-            r = r.translate(vec2(o.left() - 4.0 - r.right(), 0.0));
-        }
-        out.push(r);
+/// The rects of the tags at heights `ys`: one column, all `wide` and ending at `right`. One
+/// that would cover another goes below it; none moves sideways.
+fn column(ys: &[f32], wide: f32, right: f32) -> Vec<Rect> {
+    let mut order: Vec<usize> = (0..ys.len()).collect();
+    order.sort_by(|&a, &b| ys[a].total_cmp(&ys[b]));
+    let mut out = vec![Rect::ZERO; ys.len()];
+    let mut free = f32::MIN;
+    for k in order {
+        let top = (ys[k] - high() / 2.0).max(free);
+        out[k] = Rect::from_min_size(pos2(right - wide, top), vec2(wide, high()));
+        free = top + high() + 2.0;
     }
     out
 }
 
-
-/// Lots with the sign of the order they are: a sell is below 0, and so is what closes a buy.
-fn signed(all: &[&Position], kind: Kind) -> String {
+/// A tag's lots, always above 0, after the word for what the line is: "Sell 0.1", "SL 0.1".
+fn said(all: &[&Position], kind: Kind) -> String {
     let volume: f64 = all.iter().map(|p| p.volume).sum();
-    let buy = all.first().is_some_and(|p| p.buy);
-    format!("{}{}", if buy == (kind == Kind::Entry) { "" } else { "−" }, lots(volume))
+    let word = match kind {
+        Kind::Entry if all.first().is_some_and(|p| p.buy) => "Buy",
+        Kind::Entry => "Sell",
+        other => other.name(),
+    };
+    format!("{word} {}", lots(volume))
 }
 
 /// "Buy", or "3 Buy".
@@ -203,17 +207,19 @@ pub fn marks(t: &Trade, every: bool, pal: Palette, y: impl Fn(f64) -> f32) -> Ve
 /// A tag's parts from left to right: lots, result, close.
 struct Tag {
     lots: std::sync::Arc<egui::Galley>,
+    /// The widest of all the lots, so that the parts stand in line too.
+    room: f32,
     result: std::sync::Arc<egui::Galley>,
     close: bool,
 }
 
 impl Tag {
     fn wide(&self) -> f32 {
-        self.lots.size().x + 16.0 + if self.result.size().x > 0.0 { self.result.size().x + 14.0 } else { 0.0 } + if self.close { high() + 2.0 } else { 0.0 }
+        self.room + 16.0 + if self.result.size().x > 0.0 { self.result.size().x + 14.0 } else { 0.0 } + if self.close { high() + 2.0 } else { 0.0 }
     }
     /// Where each part is in `r`.
     fn parts(&self, r: Rect) -> [Rect; 3] {
-        let a = r.left() + self.lots.size().x + 16.0;
+        let a = r.left() + self.room + 16.0;
         let b = if self.close { r.right() - high() - 2.0 } else { r.right() };
         let part = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, r.y_range());
         [part(r.left(), a), part(a, b), part(b, r.right())]
@@ -322,7 +328,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         across(g.y, Stroke::new(thin + (1.8 - thin) * lit, ink));
     }
 
-    let tags: Vec<Tag> = groups
+    let mut tags: Vec<Tag> = groups
         .iter()
         .enumerate()
         .map(|(k, g)| {
@@ -343,15 +349,18 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             };
             let near = pointer.is_some_and(|p| (p.y - g.y).abs() < 14.0);
             Tag {
-                lots: at.painter.layout_no_wrap(signed(&g.all, g.kind), if entry { bold(11.5) } else { ui_font(11.5) }, if entry { crate::canvas::ink_on(ink) } else { ink }),
+                room: 0.0,
+                lots: at.painter.layout_no_wrap(said(&g.all, g.kind), if entry { bold(11.5) } else { ui_font(11.5) }, if entry { crate::canvas::ink_on(ink) } else { ink }),
                 result: at.painter.layout_no_wrap(text, ui_font(11.5), color),
                 close: dragged != Some(k) && waiting != Some(k) && at.set.controls.now(near, crate::kit::finger()),
             }
         })
         .collect();
     let ys: Vec<f32> = groups.iter().map(|g| g.y).collect();
-    let sizes: Vec<f32> = tags.iter().map(Tag::wide).collect();
-    let spots = columns(&ys, &sizes, at.right - if at.narrow { 6.0 } else { 24.0 });
+    let room = tags.iter().map(|t| t.lots.size().x).fold(0.0, f32::max);
+    tags.iter_mut().for_each(|t| t.room = room);
+    let wide = tags.iter().map(Tag::wide).fold(0.0, f32::max);
+    let spots = column(&ys, wide, at.right - if at.narrow { 6.0 } else { 24.0 });
     ctx.data_mut(|d| d.insert_temp(id.with("spots"), spots.clone()));
     let mut list: Option<(usize, Rect)> = None;
     for (k, ((g, tag), spot)) in groups.iter().zip(&tags).zip(spots).enumerate() {
@@ -614,19 +623,18 @@ mod tests {
 
     #[test]
     fn tags_never_cover_each_other() {
-        let ys = [100.0, 105.0, 96.0, 118.0, 100.0];
-        let got = columns(&ys, &[120.0, 90.0, 140.0, 100.0, 80.0], 800.0);
-        for (i, a) in got.iter().enumerate() {
-            assert!(got[..i].iter().all(|b| !a.intersects(*b)));
-            assert_eq!(a.center().y, ys[i]);
+        let spots = column(&[100.0, 40.0, 104.0, 101.0], 120.0, 500.0);
+        assert!(spots.iter().all(|r| (r.left() - 380.0).abs() < 0.1 && (r.right() - 500.0).abs() < 0.1));
+        for (i, a) in spots.iter().enumerate() {
+            assert!(spots.iter().skip(i + 1).all(|b| !a.intersects(*b)));
         }
     }
 
     #[test]
-    fn tags_say_lots_with_their_sign_and_money() {
+    fn tags_say_side_lots_and_money() {
         let (a, b, c) = (p(1, true, 2000.0, 1990.0), p(2, true, 2001.0, 1990.0), p(3, false, 2000.5, 2010.0));
-        assert_eq!((signed(&[&a, &b], Kind::Entry), signed(&[&a, &b], Kind::Target)), ("0.2".into(), "−0.2".into()));
-        assert_eq!((signed(&[&c], Kind::Entry), signed(&[&c], Kind::Stop)), ("−0.1".into(), "0.1".into()));
+        assert_eq!((said(&[&a, &b], Kind::Entry), said(&[&a, &b], Kind::Target)), ("Buy 0.2".into(), "TP 0.2".into()));
+        assert_eq!((said(&[&c], Kind::Entry), said(&[&c], Kind::Stop)), ("Sell 0.1".into(), "SL 0.1".into()));
         assert_eq!((won(7364.58, "USD"), won(-25.0, "USD"), won(0.0, "")), ("+7,364.58 USD".into(), "-25.00 USD".into(), "0.00".into()));
         assert_eq!((count(&[&a, &b]), count(&[&c])), ("2 Buy".into(), "Sell".into()));
         let far = Position { now: 2010.0, ..a.clone() };

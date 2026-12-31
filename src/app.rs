@@ -2717,7 +2717,10 @@ impl App {
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
         self.switching.open &= !on(20);
-        self.trade.close(on(10), on(11), on(12), on(13), on(18));
+        if on(18) {
+            self.drop_edit();
+        }
+        self.trade.close(on(10), on(11), on(12), on(13), false);
         self.trade.sheet &= !on(19);
         self.trade.ask_one_click &= !on(14);
         self.news_open &= !on(15);

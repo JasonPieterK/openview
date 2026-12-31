@@ -67,6 +67,17 @@ impl App {
         self.trade.edit = Some(StopsBox { tickets, stops });
     }
 
+    /// Close the box without sending. What was dragged or typed is not at the broker, and
+    /// the person is told, or the line going back looks like a fault.
+    pub(in crate::app) fn drop_edit(&mut self) {
+        let Some(b) = self.trade.edit.take() else { return };
+        if b.stops.iter().any(|s| s.touched) {
+            let at = std::time::Instant::now();
+            self.toast = Some(("Stop loss / take profit not changed: the box was closed before Modify. With One-click on, a dragged line is sent at once.".into(), at));
+            self.sticky = Some(at);
+        }
+    }
+
     pub(in crate::app) fn stops_window(&mut self, ctx: &egui::Context, pal: Palette) {
         // Its positions closed meanwhile: there is nothing left to change.
         let held = |b: &StopsBox| self.trade.positions.iter().any(|p| b.tickets.contains(&p.ticket));
@@ -183,8 +194,11 @@ impl App {
             if !stops.is_empty() {
                 self.send_stops(&stops);
             }
-        } else if open && !shut {
+        } else {
             self.trade.edit = Some(b);
+            if !open || shut {
+                self.drop_edit();
+            }
         }
     }
 }

@@ -685,10 +685,12 @@ impl App {
             }
         }
         if let Some(text) = text {
-            let refused = text.contains("[OV-");
+            let refused = text.contains("[OV-") || text.contains(" failed");
             self.cue(if refused { Cue::Rejected } else { Cue::Filled });
             if refused || !self.state.chart.trading.only_rejections {
                 self.say(text);
+                // A refusal stays until it is closed: its reason is the point.
+                self.sticky = self.toast.as_ref().filter(|_| refused).map(|t| t.1);
             }
         }
     }
