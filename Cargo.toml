@@ -32,6 +32,15 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 jni = "0.21"
 ndk-context = "0.1"
 
+[features]
+# The installer window; only scripts/installer.sh builds it, with the NSIS setup inside.
+setup-ui = []
+
+[[bin]]
+name = "openview-setup"
+path = "installer/setup_ui.rs"
+required-features = ["setup-ui"]
+
 [lib]
 crate-type = ["rlib", "cdylib"]
 
