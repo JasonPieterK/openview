@@ -9,12 +9,16 @@ use super::settings_tabs::{self, Before, TABS};
 
 /// The first page that is the app's own and not the chart's.
 pub(super) const OWN: usize = TABS.len();
-const DATA: usize = OWN + 2;
-const KEYS_PAGE: usize = OWN + 3;
-pub(super) const ACCOUNT: usize = OWN + 4;
-pub(super) const SECURITY: usize = OWN + 5;
+const LOOK: usize = OWN + 1;
+const LAYOUT: usize = OWN + 2;
+const DATA: usize = OWN + 3;
+const KEYS_PAGE: usize = OWN + 4;
+pub(super) const ACCOUNT: usize = OWN + 5;
+pub(super) const SECURITY: usize = OWN + 6;
+const LEGAL: usize = OWN + 7;
 
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
+    (icon::GEAR_SIX, "General"),
     (icon::PALETTE, "Appearance"),
     (icon::LAYOUT, "Layout"),
     (icon::PLUGS, "Data"),
@@ -183,7 +187,7 @@ impl App {
         let chart: Vec<(usize, &str)> = settings_tabs::ABOUT.into_iter().enumerate().collect();
         let groups: [(&str, &[(usize, &str)]); 2] = [
             ("Chart", &chart),
-            ("OpenView", &[(OWN, &look), (OWN + 1, "What is on screen"), (DATA, "Sources and updates"), (ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (OWN + 6, "Terms, privacy")]),
+            ("OpenView", &[(OWN, "MetaTrader 5, child lock"), (LOOK, &look), (LAYOUT, "What is on screen"), (DATA, "Sources and updates"), (ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (LEGAL, "Terms, privacy")]),
         ];
         for (title, rows) in groups {
             kit::group(ui, title, |ui| {
@@ -200,7 +204,8 @@ impl App {
     fn settings_body(&mut self, ui: &mut egui::Ui, pal: Palette, page: usize) {
         match page {
             0..OWN => self.chart_tab(ui, pal, page),
-            OWN => self.appearance_page(ui, pal),
+            OWN => self.general_page(ui),
+            LOOK => self.appearance_page(ui, pal),
             DATA => self.data_page(ui, pal),
             KEYS_PAGE => two(ui, |ui, side| {
                 kit::card(ui, |ui| {
@@ -228,7 +233,7 @@ impl App {
                     kit::group(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
                 }
             }),
-            k if k == OWN + 1 => self.layout_page(ui),
+            LAYOUT => self.layout_page(ui),
             _ => {
                 // About 75 letters to a line. The licence lines are longer, so they scroll sideways.
                 let wide = ui.available_width().min(500.0);

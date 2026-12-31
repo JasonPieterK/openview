@@ -20,15 +20,15 @@ pub(super) const ABOUT: [&str; 7] = ["Candles, precision, time zone", "Title, va
 
 /// The state and the trading choices when the window opened. One-click is not among them:
 /// switching it off is never undone without its warning.
-pub(super) struct Before(chart_set::Before, f64, bool, bool, f64);
+pub(super) struct Before(chart_set::Before, f64, bool, bool, f64, openview::mt5::Switches);
 
 impl Before {
     pub fn of(s: &State, p: &trade::Prefs) -> Before {
-        Before(chart_set::Before::of(s), p.lots, p.panel, p.agent_trade, p.agent_max_lots)
+        Before(chart_set::Before::of(s), p.lots, p.panel, p.agent_trade, p.agent_max_lots, p.mt5)
     }
     pub fn restore(self, s: &mut State, p: &mut trade::Prefs) {
         self.0.restore(s);
-        (p.lots, p.panel, p.agent_trade, p.agent_max_lots) = (self.1, self.2, self.3, self.4);
+        (p.lots, p.panel, p.agent_trade, p.agent_max_lots, p.mt5) = (self.1, self.2, self.3, self.4, self.5);
     }
 }
 

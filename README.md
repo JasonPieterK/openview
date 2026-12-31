@@ -352,10 +352,16 @@ On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (W
 
 ## <img src="assets/icons/rocket-launch.svg" width="22" height="22" alt=""> Releases and updates
 
-Installed copies look once a day for a newer release and offer it (switch this off under Settings, Data). Nothing installs unless the release list carries the maintainer's signature and the file matches its checksum.
+Installed copies look once a day for a newer release and offer it (switch this off under Settings, OpenView, Data). Nothing installs unless the release list carries the maintainer's signature and the file matches its checksum.
 
-1. Once: `bash scripts/release.sh keys`, then commit `src/update_key.pub` and build.
-2. Each release: raise `version` in `Cargo.toml`, build, then `bash scripts/release.sh publish OpenView-Setup.exe OpenView.apk "What is new"`.
+Once, on the maintainer's own computer, in Git Bash in this folder:
+
+1. `bash scripts/release.sh keys`, and choose a password. It writes `src/update_key.pub`, which is public. The private key stays in `~/openview-keys`: back it up, never share it, never commit it.
+2. Commit `src/update_key.pub`.
+3. `gh auth login`, so that the script may publish.
+4. Build the setup file and install it by hand this one time. A copy built before step 2 has no key and never updates itself; every later version arrives by itself.
+
+Each release: raise `version` in `Cargo.toml`, build, then `bash scripts/release.sh publish OpenView-Setup.exe "What is new"`. It asks before it publishes; `DRY_RUN=1` in front only signs. An APK is optional: put `OpenView.apk` after the setup file. It needs Java and Android's `apksigner`; without Java, step 1 makes no Android key, and running it again later adds one.
 
 ## <img src="assets/icons/target.svg" width="22" height="22" alt=""> Accuracy
 

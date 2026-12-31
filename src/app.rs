@@ -37,6 +37,7 @@ pub struct App {
     quotes: HashMap<Symbol, (f64, f64)>,
     books: HashMap<Symbol, (f64, f64)>,
     trade: trade::Trading,
+    guard: lock_view::Guard,
     levels_open: bool,
     updates: settings::Updates,
     fib_open: bool,
@@ -176,6 +177,8 @@ mod drawbar;
 mod pine_editor;
 #[path = "trade.rs"]
 pub(crate) mod trade;
+#[path = "lock_view.rs"]
+mod lock_view;
 #[path = "phone.rs"]
 mod phone;
 #[path = "news_view.rs"]
@@ -637,13 +640,15 @@ impl App {
         }
         theme::apply(&cc.egui_ctx, light, state.motion, &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
-        let feeds = Feeds::start(demo, move || ctx.request_repaint_after(Duration::from_millis(8)));
+        let trade = trade::Trading::load(&path);
+        let feeds = Feeds::start(demo, trade.prefs.mt5, move || ctx.request_repaint_after(Duration::from_millis(8)));
         let saved = serde_json::to_string(&state).unwrap_or_default();
         App {
             views: (0..4).map(|_| View::default()).collect(),
             present: state.drawings.clone(),
             state,
-            trade: trade::Trading::load(&path),
+            trade,
+            guard: lock_view::Guard::load(&path),
             path,
             saved,
             saved_at: Instant::now(),
@@ -747,6 +752,9 @@ impl App {
 
     fn pump(&mut self, ctx: &egui::Context) {
         while let Ok(e) = self.feeds.events.try_recv() {
+            if self.unwanted(&e) {
+                continue;
+            }
             match e {
                 Event::NoData(key, why) => {
                     self.nodata.insert(key, why);
@@ -1462,6 +1470,7 @@ impl App {
     }
 
     fn bottom_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
             self.connection(ui, pal);
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
@@ -1477,7 +1486,14 @@ impl App {
                 }
                 if kit::phone(ui.ctx()) {
                     self.alerts_menu(ui, waiting);
+                    let lock = egui::Button::new(RichText::new(icon::LOCK_SIMPLE).size(15.0)).min_size(vec2(44.0, 0.0));
+                    if named(ui.add(lock).on_hover_text("Lock"), "Lock OpenView").clicked() {
+                        self.press_lock(&ctx);
+                    }
                     return;
+                }
+                if ui.button(RichText::new(format!("{}  Lock", icon::LOCK_SIMPLE)).size(12.0)).on_hover_text("Child lock: the charts stay live, nothing can be pressed until the PIN is typed").clicked() {
+                    self.press_lock(&ctx);
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
@@ -1500,6 +1516,7 @@ impl App {
     fn connection(&mut self, ui: &mut egui::Ui, pal: Palette) {
         self.update_chip(ui);
         for (src, (ok, text)) in &self.status {
+            let off = self.mt5_off().filter(|_| *src == src_id(Source::Mt5));
             let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
             let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
             // Long errors show what happened and the code; hovering gives the fix.
@@ -1508,8 +1525,15 @@ impl App {
                 _ => text.chars().take(60).collect(),
             };
             // A phone has room for the source's name only; a hold shows the rest.
-            let line = if ui.ctx().content_rect().width() < 900.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
-            let color = if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
+            let narrow = off == Some("off") || ui.ctx().content_rect().width() < 900.0;
+            let line = match off {
+                Some(off) if narrow => format!("{glyph} {name} {off}"),
+                Some(off) => format!("{glyph} {name}: {short}, {off}"),
+                None if narrow => format!("{glyph} {name}"),
+                None => format!("{glyph} {name}: {short}"),
+            };
+            let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
+            let text = if off.is_some() { &format!("{text}\nSwitched in Settings, OpenView, General.") } else { text };
             let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
             home::pill(ui, glyph, rest, color, false).on_hover_text(text);
         }
@@ -2296,6 +2320,7 @@ impl App {
             let mut pane = self.state.layout.panes[i].clone();
             let compare = pane.compare.clone().and_then(|s| self.bars.get(&(s, pane.tf)));
             let mt5_ready = self.mt5_ready();
+            let empty = self.why_empty(key.0.src);
             let drawings = self.state.drawings.entry(dkey.clone()).or_default();
             let active = i == self.active;
             let mut none_selected = None;
@@ -2308,7 +2333,7 @@ impl App {
                 paint,
                 info,
                 hide_tags: self.state.hide_tags,
-                hide_ticket: self.state.hide_ticket,
+                hide_ticket: self.state.hide_ticket || !self.trade.prefs.mt5.trading,
                 ticket_at: self.state.docks.ticket,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
@@ -2328,9 +2353,9 @@ impl App {
                 table: self.state.pivot_table,
                 bid_ask: self.books.get(&key.0).copied(),
                 change: self.quotes.get(&key.0).map(|q| q.1),
-                nodata: self.nodata.get(&key).map(String::as_str),
+                nodata: empty.or_else(|| self.nodata.get(&key).map(String::as_str)),
                 loading: self.loading.get(&key).copied(),
-                trade: (key.0.src == Source::Mt5 && mt5_ready).then(|| chart::Trade {
+                trade: (key.0.src == Source::Mt5 && mt5_ready && empty.is_none()).then(|| chart::Trade {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     resting: self.trade.resting.iter().filter(|o| o.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
@@ -2647,6 +2672,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(target_os = "android")]
         self.typing.input(raw);
+        self.guard.swallow(raw);
         if !cfg!(target_os = "android") && std::env::var_os("OPENVIEW_INSETS").is_none() {
             return;
         }
@@ -2664,6 +2690,7 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.switches();
         self.pump(ctx);
         self.guard();
         self.wishes();
@@ -2673,6 +2700,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let held = self.hold_pointer(&ctx);
         // Everything is laid out inside what the camera, status bar and buttons leave free.
         let free = ctx.content_rect();
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(free));
@@ -2808,6 +2836,7 @@ impl eframe::App for App {
         self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
         crate::cursor::finish(&ctx);
+        self.lock_layer(&ctx, pal, held);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

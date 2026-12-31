@@ -194,6 +194,7 @@ impl App {
             };
             Ok((symbol, tf))
         });
+        let key = key.and_then(|k: Key| self.why_empty(k.0.src).map_or(Ok(k), |why| Err(why.to_string())));
         let key = match key {
             Ok(k) => k,
             Err(e) => {

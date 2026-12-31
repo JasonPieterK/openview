@@ -52,6 +52,10 @@ impl App {
                             self.settings = Some(crate::app::settings::HOME);
                             ui.close();
                         }
+                        if item(ui, &format!("{}  {}", icon::LOCK_SIMPLE, "Lock")) {
+                            ui.close();
+                            self.press_lock(&ui.ctx().clone());
+                        }
                         if item(ui, &format!("{}  {}", icon::MAGIC_WAND, "Apply my daily setup")) {
                             self.state.apply_setup(i);
                             self.views[i].dirty = true;

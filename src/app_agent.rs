@@ -65,6 +65,10 @@ impl App {
                 let _ = r.reply.send(Err(openview::errors::AGENT_OFF.report("")));
                 continue;
             }
+            if let Some(why) = self.guard.refuses(&r.tool) {
+                let _ = r.reply.send(Err(openview::errors::AGENT_REQUEST.report(why)));
+                continue;
+            }
             let Some(r) = self.agent_slow(ctx, r) else { continue };
             let before = self.state.clone();
             let result = self.agent_call(&r.tool, &r.args).map_err(|e| openview::errors::AGENT_REQUEST.report(&e));

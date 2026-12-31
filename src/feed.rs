@@ -1,7 +1,7 @@
 //! Live data. One thread per source; the UI sends what it wants to see.
 
 use crate::core::{built_from, is_ticks, merge, opens, resample, secs, synthetic, Bar, Source, Symbol, MONTH};
-use crate::mt5::{Account, Deal, Msg, Order, Position, Resting, Spec};
+use crate::mt5::{Account, By, Deal, Gate, Msg, Order, Position, Resting, Spec, Switches};
 use crate::ticks::{Book, Tick as Change};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -75,10 +75,11 @@ pub struct Feeds {
     /// Absent where there is no MetaTrader: the demo and the phone.
     mt5: Option<Sender<Msg>>,
     next_id: u64,
+    gate: Gate,
 }
 
 impl Feeds {
-    pub fn start(demo: bool, wake: impl Fn() + Send + Sync + 'static) -> Feeds {
+    pub fn start(demo: bool, may: Switches, wake: impl Fn() + Send + Sync + 'static) -> Feeds {
         let (tx, events) = channel();
         let out = Out { tx, wake: std::sync::Arc::new(wake) };
         let mut wants = Vec::new();
@@ -99,20 +100,60 @@ impl Feeds {
             {
                 let (tx, rx) = channel();
                 let o = out.clone();
-                std::thread::spawn(move || crate::mt5::run(rx, o));
+                std::thread::spawn(move || crate::mt5::run(rx, o, may));
                 mt5 = Some(tx);
             }
             #[cfg(target_os = "android")]
             spawn(|rx, out: Out| crate::cloud::phone(rx, move |e| out.send(e)));
         }
-        Feeds { wants, events, last: Want::default(), mt5, next_id: 0 }
+        Feeds { wants, events, last: Want::default(), mt5, next_id: 0, gate: Gate { mt5: may, locked: false } }
     }
 
-    /// Send a trading request once; its id comes back in `Event::Traded`.
-    pub fn order(&mut self, o: Order) -> Option<u64> {
+    /// No sources, and what would go to MetaTrader: for tests.
+    #[doc(hidden)]
+    pub fn probe() -> (Feeds, Receiver<Msg>) {
+        let (tx, rx) = channel();
+        let mt5 = Some(tx);
+        (Feeds { wants: Vec::new(), events: channel().1, last: Want::default(), mt5, next_id: 0, gate: Gate::default() }, rx)
+    }
+
+    /// What may pass from now on. True when the charts' switch changed.
+    pub fn guard(&mut self, gate: Gate) -> bool {
+        let was = std::mem::replace(&mut self.gate, gate).mt5;
+        if was != gate.mt5 {
+            if let Some(tx) = &self.mt5 {
+                let _ = tx.send(Msg::Switches(gate.mt5));
+            }
+        }
+        if was.charts != gate.mt5.charts {
+            let last = self.last.clone();
+            self.tell(&last);
+        }
+        was.charts != gate.mt5.charts
+    }
+
+    /// Send a trading request once; its id comes back in `Event::Traded`. Every order leaves
+    /// the app through here, so here is where the switch and the lock hold it back.
+    pub fn order(&mut self, o: Order, by: By) -> Result<u64, &'static str> {
+        if let Some(why) = self.gate.refuses(by) {
+            return Err(why);
+        }
         self.next_id += 1;
-        self.mt5.as_ref()?.send(Msg::Order(self.next_id, o)).ok()?;
-        Some(self.next_id)
+        let sent = self.mt5.as_ref().is_some_and(|tx| tx.send(Msg::Order(self.next_id, o)).is_ok());
+        sent.then_some(self.next_id).ok_or("MetaTrader 5 is not available here")
+    }
+
+    /// The sources that are no terminal: the demo, the exchange, and the PC behind a phone.
+    fn tell(&self, w: &Want) {
+        let mut w = w.clone();
+        if !self.gate.mt5.charts {
+            w.charts.retain(|k| k.0.src != Source::Mt5);
+            w.depth.retain(|d| d.0 .0.src != Source::Mt5);
+            w.watch.retain(|s| s.src != Source::Mt5);
+        }
+        for s in &self.wants {
+            let _ = s.send(w.clone());
+        }
     }
 
     /// How far back the trade history should go.
@@ -146,9 +187,7 @@ impl Feeds {
             if let Some(tx) = &self.mt5 {
                 let _ = tx.send(Msg::Want(w.clone()));
             }
-            for s in &self.wants {
-                let _ = s.send(w.clone());
-            }
+            self.tell(&w);
             self.last = w;
         }
     }

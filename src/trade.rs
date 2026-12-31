@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::Value;
 use std::collections::HashSet;
-use openview::mt5::{Account, Deal, Order, Position, Resting, Spec, MAGIC};
+use openview::mt5::{Account, By, Deal, Gate, Order, Position, Resting, Spec, Switches, MAGIC};
 use serde::{Deserialize, Serialize};
 
 /// Kept in `trade.json`, apart from the synced settings, so neither the account
@@ -33,6 +33,8 @@ pub(super) struct Prefs {
     pub agent_max_lots: f64,
     /// In a bulk box, the amount is for each position and not for all together.
     per_position: bool,
+    /// Whether OpenView reads MetaTrader's charts, and whether it may trade there.
+    pub mt5: Switches,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -43,7 +45,7 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default() }
     }
 }
 
@@ -275,6 +277,8 @@ struct Sent {
 
 #[derive(Default)]
 pub(super) struct Trading {
+    /// The child lock is on: nobody trades, though the closing rules go on.
+    pub held: bool,
     pub account: Option<Account>,
     pub positions: Vec<Position>,
     pub deals: Vec<Deal>,
@@ -552,8 +556,19 @@ impl Trading {
         self.prefs.one_click_login = if on { self.account.as_ref().map_or(0, |a| a.login) } else { 0 };
     }
 
+    pub fn gate(&self) -> Gate {
+        Gate { mt5: self.prefs.mt5, locked: self.held }
+    }
+
     /// Why no order can be sent right now.
     pub fn blocked(&self) -> Option<&'static str> {
+        self.blocked_for(By::Person)
+    }
+
+    fn blocked_for(&self, by: By) -> Option<&'static str> {
+        if let Some(why) = self.gate().refuses(by) {
+            return Some(why);
+        }
         match &self.account {
             None => Some("MetaTrader 5 is not connected."),
             Some(a) if !a.trade_allowed => Some("Turn on Algo Trading in MetaTrader 5 (the button in its top bar)."),
@@ -572,15 +587,21 @@ impl App {
     }
 
     /// Send one request and remember it until it is answered.
-    fn post(&mut self, order: Order) -> Option<u64> {
+    fn post(&mut self, order: Order) -> Result<u64, &'static str> {
+        self.post_by(order, By::Person)
+    }
+
+    fn post_by(&mut self, order: Order, by: By) -> Result<u64, &'static str> {
         let ticket = match &order {
             Order::Close { ticket, .. } | Order::Modify { ticket, .. } | Order::Cancel { ticket } | Order::Move { ticket, .. } => *ticket,
             Order::Market { .. } | Order::Pending { .. } => 0,
         };
         let name = self.trade.name_of(&order);
-        let id = self.feeds.order(order)?;
+        // The switches as they are now, not as they were when the frame began.
+        self.feeds.guard(self.trade.gate());
+        let id = self.feeds.order(order, by)?;
         self.trade.sent.insert(id, Sent { at: Instant::now(), ticket, name });
-        Some(id)
+        Ok(id)
     }
 
     pub(super) fn traded(&mut self, id: u64, ok: bool, why: &str) {
@@ -588,15 +609,14 @@ impl App {
         let (mut text, next) = self.trade.answered(id, ok, why);
         if let Some(order) = next {
             let name = self.trade.name_of(&order);
-            let locked = self.trade.locked();
-            let sent = if locked { None } else { self.post(order) };
+            let sent = if self.trade.locked() { Err("The daily loss limit is reached.") } else { self.post(order) };
             if let Some(b) = mine.and_then(|k| self.trade.batches.get_mut(k)) {
                 match sent {
-                    Some(id) => {
+                    Ok(id) => {
                         b.left.insert(id);
                         b.reopening.insert(id);
                     }
-                    None => b.failed.push((name, format!("closed, but not opened the other way. {}", if locked { "The daily loss limit is reached." } else { "MetaTrader 5 is not connected." }))),
+                    Err(why) => b.failed.push((name, format!("closed, but not opened the other way. {why}"))),
                 }
                 text = self.trade.finished();
             }
@@ -613,7 +633,7 @@ impl App {
     /// Daily loss limit, profit target and split take profits. They act only while
     /// OpenView is open and MetaTrader accepts orders.
     pub(super) fn guard(&mut self) {
-        if self.trade.blocked().is_some() || !self.trade.rules_on() {
+        if self.trade.blocked_for(By::Rule).is_some() || !self.trade.rules_on() {
             return;
         }
         let Some(a) = self.trade.account.clone() else { return };
@@ -628,7 +648,7 @@ impl App {
             // Orders still waiting would open new trades later.
             let waiting: Vec<u64> = self.trade.resting.iter().filter(|o| o.magic == MAGIC).map(|o| o.ticket).collect();
             for ticket in waiting {
-                self.post(Order::Cancel { ticket });
+                let _ = self.post_by(Order::Cancel { ticket }, By::Rule);
             }
             self.close_many(&everything);
             self.say(format!("Daily loss limit reached: closing {} position(s). No new trades today.", everything.len()));
@@ -653,29 +673,34 @@ impl App {
             }
         }
         for o in orders {
-            self.send_order(o);
+            self.send_order_by(o, By::Rule);
         }
     }
 
+    /// For the closing rules only.
     fn close_many(&mut self, tickets: &[u64]) {
-        let ids: HashSet<u64> = tickets.iter().filter_map(|&ticket| self.post(Order::Close { ticket, volume: 0.0 })).collect();
+        let ids: HashSet<u64> = tickets.iter().filter_map(|&ticket| self.post_by(Order::Close { ticket, volume: 0.0 }, By::Rule).ok()).collect();
         if !ids.is_empty() {
             self.trade.batches.push(Batch { left: ids, verb: "closed", ..Batch::default() });
         }
     }
 
     fn send_order(&mut self, order: Order) -> String {
+        self.send_order_by(order, By::Person)
+    }
+
+    fn send_order_by(&mut self, order: Order, by: By) -> String {
         if matches!(order, Order::Market { .. } | Order::Pending { .. } | Order::Move { .. }) && self.trade.locked() {
             let text = openview::errors::ORDER.report("the daily loss limit is reached; no new trades today");
             self.say(text.clone());
             return text;
         }
         // The terminal may have dropped since the box was opened.
-        let text = match self.trade.blocked() {
+        let text = match self.trade.blocked_for(by) {
             Some(why) => openview::errors::ORDER.report(why),
-            None => match self.post(order) {
-                Some(_) => "Order sent to MetaTrader".to_string(),
-                None => openview::errors::ORDER.report("MetaTrader 5 is not available here"),
+            None => match self.post_by(order, by) {
+                Ok(_) => "Order sent to MetaTrader".to_string(),
+                Err(why) => openview::errors::ORDER.report(why),
             },
         };
         if text.contains("[OV-") || !self.state.chart.trading.only_rejections {
@@ -970,7 +995,7 @@ impl App {
             self.say(openview::errors::ORDER.report(why));
             return;
         }
-        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp })).collect();
+        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp }).ok()).collect();
         self.say(format!("{} request(s) sent to MetaTrader", ids.len()));
         if !ids.is_empty() {
             self.trade.batches.push(Batch { left: ids, verb: "changed", ..Batch::default() });
@@ -1001,7 +1026,7 @@ impl App {
                 }
                 _ => Order::Close { ticket: p.ticket, volume: 0.0 },
             };
-            if let Some(id) = self.post(order) {
+            if let Ok(id) = self.post(order) {
                 ids.insert(id);
                 if kind == Bulk::Reverse {
                     self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0 });
@@ -1422,7 +1447,7 @@ impl App {
             ui.add_space(10.0);
             let ends = self.head_width();
             let Some(a) = &account else {
-                ui.label(RichText::new("MetaTrader 5 not connected").color(pal.mute));
+                ui.label(RichText::new(if self.trade.prefs.mt5.any() { "MetaTrader 5 not connected" } else { "MetaTrader 5 is off in Settings" }).color(pal.mute));
                 ui.add_space((ui.available_size_before_wrap().x - ends).max(0.0));
                 self.head_buttons(ui, pal, openview::tiles::Card::Trade);
                 return;
@@ -1468,7 +1493,7 @@ impl App {
         if folded {
             return;
         }
-        if let Some(why) = account.as_ref().and(self.trade.blocked()) {
+        if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
             egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
@@ -1746,6 +1771,9 @@ fn check_stops(buy: bool, entry: f64, sl: f64, tp: f64) -> Result<(), String> {
 /// "let it trade" tick, and goes through the same confirmation as their own orders.
 impl App {
     fn agent_may_order(&self) -> Result<(), String> {
+        if let Some(why) = self.trade.gate().refuses(By::Person) {
+            return Err(why.into());
+        }
         if !self.trade.prefs.agent_trade {
             return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
         }
@@ -2034,3 +2062,7 @@ mod tests {
         assert_eq!(split_due(&at, &mut s, &spec()), None);
     }
 }
+
+#[cfg(test)]
+#[path = "order_tests.rs"]
+mod order_tests;

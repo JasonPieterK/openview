@@ -86,7 +86,9 @@ Every error reads: what happened, `Fix:` what to do, then a code. All codes are 
 | White or slow window | `$env:OPENVIEW_RENDERER="gl"`, then start the app from that shell |
 | No crypto prices | Internet connection, and whether Binance is reachable |
 | No gold or forex | MetaTrader 5 open and logged in |
-| Orders refused | Algo Trading is on in MetaTrader, and the account allows it |
+| Orders refused | Algo Trading is on in MetaTrader, and the account allows it. In OpenView: Settings, OpenView, General, Trading is on, and the child lock is off |
+| "MT5 charts are off" | The person switched Charts off in Settings, OpenView, General |
+| "OpenView is locked" | The person has to type the PIN. Never ask for it, and never remove `lock.json` for them unasked |
 
 ## Never
 

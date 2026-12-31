@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Settings > OpenView > General has two switches for MetaTrader 5. Trading off: no order leaves OpenView by any way, also not from an agent or Auto close. Charts off: no MT5 candles or prices for charts. Both off: OpenView does not run its MetaTrader helpers at all.
+- Child lock: the padlock at the bottom (in the menu on a phone) locks OpenView with a PIN. Charts stay live and nothing else works until the PIN is typed, also after a restart. An agent may then only read. Auto close goes on. Only a salted hash of the PIN is kept, in `lock.json`; wrong tries have to wait longer and longer.
+- Releases can be published without an Android APK.
 - Settings is TradingView's window: Symbol, Status line, Scales and lines, Canvas, Trading, Alerts and Events, with a Template menu, Cancel (everything as it was when the window opened) and Ok. The app's own pages are under OpenView. New: candle body, border and wick each with switch, colours and opacity; precision; 38 time zones; solid or gradient background; both grids, cursor lines, pane separators, watermark words, scale text and lines; margins; bid, ask, high, low, previous close and indicator labels with name, value and line; price scale left or right, locked price to bar ratio, date and hour formats; navigation and pane buttons; the plus button at the pointer's price; session breaks and economic events on the chart.
 - The chart's standard colours are those TradingView settings: purple and red candles. Whoever chose colours of their own or another theme keeps the look. The template "TradingView, white" gives the white chart in the dark app too.
 - Waiting limit and stop orders show on the chart: drag one to another price, across the price it can turn from limit to stop, or cancel it. A position has a Reverse button beside Close. Trades done can be marked on the chart.
