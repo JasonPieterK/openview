@@ -521,7 +521,9 @@ impl App {
                 named_line(ui, "Lines", |ui| _ = swatch(ui, "Lines", &mut c.lines, paint.lines, true, None));
             });
             kit::group(ui, "BUTTONS", |ui| {
-                named_line(ui, "Navigation", |ui| shows(ui, "navigation", &mut c.navigation));
+                if crate::kit::by_touch(ui.ctx()) {
+                    named_line(ui, "Navigation", |ui| shows(ui, "navigation", &mut c.navigation));
+                }
                 named_line(ui, "Pane", |ui| shows(ui, "pane", &mut c.pane));
             });
             kit::group(ui, "MARGINS", |ui| {

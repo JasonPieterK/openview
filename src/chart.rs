@@ -200,7 +200,6 @@ pub enum Action {
     Focus,
     RemoveStudy(usize),
     EditStudy(usize),
-    RemoveCompare,
     ToolDone,
     AddAlert(f64),
     OpenSettings,
@@ -237,7 +236,6 @@ pub struct Ctx<'a> {
     /// The study whose inputs are still being asked: it has no name on the chart yet.
     pub unadded: Option<usize>,
     pub bars: &'a [Bar],
-    pub compare: Option<&'a [Bar]>,
     pub drawings: &'a mut Vec<Drawing>,
     pub selected: &'a mut Option<usize>,
     pub pending: &'a mut Vec<Anchor>,
@@ -933,27 +931,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let half = (bw * 0.35).max(0.5);
     view.visible = (from, to);
 
-    // Price scale from bars, overlays and compare line.
-    let compare: Vec<f64> = match cx.compare {
-        // Rebase the other symbol onto this one at the first visible bar.
-        Some(other) if !other.is_empty() && from < to => {
-            let at = |t: i64| match other.binary_search_by_key(&t, |b| b.t) {
-                Ok(i) => Some(other[i].c),
-                Err(0) => None,
-                Err(i) => Some(other[i - 1].c),
-            };
-            let mut base = None;
-            let mut v = vec![f64::NAN; n];
-            for i in from..to {
-                if let Some(c) = at(bars[i].t) {
-                    let b = *base.get_or_insert((c, bars[i].c));
-                    v[i] = b.1 * c / b.0;
-                }
-            }
-            v
-        }
-        _ => Vec::new(),
-    };
+    // Price scale from bars, and overlays.
     let overlay_values = pane
         .studies
         .iter()
@@ -963,7 +941,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let visible = bars[from..to].iter().flat_map(|b| [b.h, b.l]);
     let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
     // Indicators may widen the scale a little, never flatten the candles.
-    let wide = range(overlay_values.filter(|_| !set.scales.price_only).chain(compare.iter().copied()));
+    let wide = range(overlay_values.filter(|_| !set.scales.price_only));
     if let Some((a, b)) = wide {
         let room = (hi - lo) * 0.3;
         lo = lo.min(a.max(lo - room));
@@ -1348,9 +1326,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 clip.line_segment([c - d, c + d], Stroke::new(3.0, if pal.bg.r() > 128 { Color32::from_rgb(28, 61, 143) } else { pal.ink }));
             }
         }
-    }
-    if !compare.is_empty() {
-        series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4, 0);
     }
 
     // The level names, then every price label on the axis, last price included.
@@ -1788,7 +1763,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     pos.y += status(ui, &painter, &cx, pane, Status { bar: b, before: hovered_index.checked_sub(1).map(|i| bars[i].c), last: last.c, color, back, at: pos, main });
 
     // The indicator names.
-    if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some()) {
+    if !cx.hide_tags && !pane.studies.is_empty() {
         pos.x += 4.0;
     }
 
@@ -1859,14 +1834,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Names stop at the bottom of the price area instead of running into the panes below.
     let full = |pos: Pos2| pos.y + 36.0 > price_bottom;
     let mut left_out = 0;
-    if let Some(other) = pane.compare.as_ref().filter(|_| !cx.hide_tags) {
-        let text = format!("Compare {}", other.name);
-        let (_, _, remove) = legend(ui, pos, text, pal.series[3], false, None, None);
-        if remove {
-            actions.push(Action::RemoveCompare);
-        }
-        pos.y += step;
-    }
     // The rows by group colour: yellow and orange, green and teal, then the others, each
     // colour together; within one, in the order they were added.
     let group_of = |i: usize| by_id(&pane.studies[i].id).map(|d| d.category);
@@ -1927,7 +1894,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     let nav = canvas::navigation_rect(main);
     let near = pointer_at.is_some_and(|p| nav.expand2(vec2(120.0, 60.0)).contains(p));
-    if set.canvas.navigation.now(near, finger) && main.width() > 280.0 && main.height() > 170.0 && !view.pick {
+    if crate::kit::by_touch(&ctx) && set.canvas.navigation.now(near, finger) && main.width() > 280.0 && main.height() > 170.0 && !view.pick {
         match canvas::navigation(ui, pal, main, id) {
             Some(0) => view.zoom(0.8, 0.0),
             Some(1) => view.zoom(1.25, 0.0),

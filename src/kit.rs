@@ -72,6 +72,23 @@ pub fn finger() -> bool {
     cfg!(target_os = "android")
 }
 
+/// Whether the screen was last used by touch, not with a mouse. Until either is used, a phone
+/// counts as touched and a PC as not.
+pub fn by_touch(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("by-touch");
+    let now = ctx.input(|i| {
+        // A finger moves the pointer too, so touch is looked for first.
+        if i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })) {
+            Some(true)
+        } else {
+            i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. })).then_some(false)
+        }
+    });
+    let touched = now.or_else(|| ctx.data(|d| d.get_temp(id))).unwrap_or_else(finger);
+    ctx.data_mut(|d| d.insert_temp(id, touched));
+    touched
+}
+
 /// The icon and the line under the title, by popup.
 pub fn about(id: &str) -> (&'static str, &'static str) {
     match id {

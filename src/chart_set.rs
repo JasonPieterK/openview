@@ -547,7 +547,6 @@ kept! {
     grid: bool,
     sound: bool,
     vibrate: bool,
-    motion: bool,
     blur: bool,
     size: u8,
     compact: bool,

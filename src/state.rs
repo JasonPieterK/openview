@@ -105,7 +105,6 @@ pub struct Pane {
     pub tf: usize,
     pub kind: ChartType,
     pub studies: Vec<Study>,
-    pub compare: Option<Symbol>,
     pub log: bool,
     pub percent: bool,
     /// Price per pixel up for one candle per pixel across, once locked; None leaves the two
@@ -124,7 +123,6 @@ impl Default for Pane {
                 Study::standard("sma_cross"),
                 Study::standard("rsi"),
             ],
-            compare: None,
             log: false,
             percent: false,
             ratio: None,
@@ -191,8 +189,6 @@ pub struct State {
     /// Where the person put the movable parts of the chart.
     pub docks: Docks,
     pub hide_ticket: bool,
-    /// Ease panels, prices and transitions.
-    pub motion: bool,
     pub smc: crate::smc::Smc,
     /// Colours that differ from the theme, and the looks saved by name.
     pub look: crate::look::Look,
@@ -319,7 +315,6 @@ impl Default for State {
             hide_tags: false,
             docks: Docks::default(),
             hide_ticket: false,
-            motion: true,
             smc: Default::default(),
             look: Default::default(),
             looks: BTreeMap::new(),

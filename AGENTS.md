@@ -43,7 +43,7 @@ An agent can trade only if the person ticks **Also let it trade in MetaTrader** 
 | Tool | What it does |
 | --- | --- |
 | `get_chart` | Symbol, price, candles (default 40, max 1000), indicator values, zones, levels, alerts. Times are UTC |
-| `set_chart` | `symbol`, `source` (binance or mt5), `timeframe` (1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M), `type`, `layout` (1, 2, 4), `log`, `percent`, `bars`, `compare`, `pane` |
+| `set_chart` | `symbol`, `source` (binance or mt5), `timeframe` (1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M), `type`, `layout` (1, 2, 4), `log`, `percent`, `bars`, `pane` |
 | `indicators` | `action`: list, catalog, add, set, remove, clear. |
 | `create_indicator` | Your own lines from formulas |
 | `draw` | add, list, remove, clear. A point is [time, price]. `color` sets the colour of any drawing; Highlight colours the full width between two prices |

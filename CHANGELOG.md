@@ -9,6 +9,9 @@
 - An indicator with inputs asks for them first and is added with Add.
 - The account box lists the accounts MetaTrader has logged in to, under their servers, as its Navigator does; press one to change. Typing a new account and password is gone.
 - The child lock can hold the whole app or only trading (Settings): charts stay in use, orders, stops, one-click, limits and the MetaTrader account ask for the PIN.
+- The zoom and scroll buttons on the chart show only on touch. Reset view: double click the time axis, or Alt+R.
+- The Compare feature is gone. Animations are always on.
+- The second currency is set in General, and shows with room: 20.00  ≈ Rp 369,660.
 - The 1 tick chart is a price line instead of tiny dashes.
 - Stop loss and take profit tags on the chart are smooth and rounded.
 - Stop loss and take profit lines follow the pointer anywhere while dragged, past the price too, with the scale held still. They stay where you drop them while the order is confirmed or answered; the broker's refusal says why.

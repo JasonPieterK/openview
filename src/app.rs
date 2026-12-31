@@ -24,7 +24,6 @@ use std::time::{Duration, Instant};
 enum Picking {
     Main,
     Watch,
-    Compare,
 }
 
 pub struct App {
@@ -138,7 +137,7 @@ pub struct App {
     /// Which dialogs were open last frame.
     shown: u32,
     /// Theme blend and motion flag last applied to the style.
-    styled: (f32, bool, String),
+    styled: (f32, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
     /// When each symbol's first price came in, to tell a price that stands still.
@@ -673,7 +672,7 @@ impl App {
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
-        theme::apply(&cc.egui_ctx, light, state.motion, &state.look, state.compact, state.corners);
+        theme::apply(&cc.egui_ctx, light, true, &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let trade = trade::Trading::load(&path);
         let pace = std::sync::Arc::new(crate::pace::Pace::new());
@@ -771,7 +770,7 @@ impl App {
             speed: 1.0,
             last_deal: None,
             shown: 0,
-            styled: (-1.0, false, String::new()),
+            styled: (-1.0, String::new()),
             ticks: HashMap::new(),
             first_quote: HashMap::new(),
             toast_shown: (None, None),
@@ -952,7 +951,7 @@ impl App {
     fn wishes(&mut self) {
         let mut charts: Vec<Key> = Vec::new();
         for p in self.state.layout.panes.iter().take(self.state.layout.count) {
-            for s in std::iter::once(&p.symbol).chain(p.compare.as_ref()) {
+            for s in std::iter::once(&p.symbol) {
                 let key = (s.clone(), p.tf);
                 if !charts.contains(&key) {
                     charts.push(key);
@@ -1110,10 +1109,6 @@ impl App {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            if named(ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare"), "Compare").clicked() {
-                self.picking = Some(Picking::Compare);
-                self.query.clear();
-            }
             if named(ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert"), "Price alert").clicked() {
                 self.alert_open = true;
                 let key = self.key(i);
@@ -1198,7 +1193,6 @@ impl App {
                 self.set_count(n);
             }
         }
-        motion::check(ui, &mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
@@ -2424,7 +2418,6 @@ impl App {
             self.views[i].day = day;
             self.views[i].levels = day.map_or([None; 7], |d| openview::overlays::floor_levels(d).map(Some));
             let mut pane = self.state.layout.panes[i].clone();
-            let compare = pane.compare.clone().and_then(|s| self.bars.get(&(s, pane.tf)));
             let mt5_ready = self.mt5_ready();
             let empty = self.why_empty(key.0.src);
             let drawings = self.state.drawings.entry(dkey.clone()).or_default();
@@ -2441,7 +2434,6 @@ impl App {
                 hide_tags: self.state.hide_tags,
                 unadded: self.adding.filter(|a| a.0 == i).map(|a| a.1),
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
-                compare: compare.map(Vec::as_slice),
                 drawings,
                 selected: if active { &mut self.selected } else { &mut none_selected },
                 pending: if active { &mut self.pending } else { &mut none_pending },
@@ -2478,7 +2470,7 @@ impl App {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 // Dragging a pane's edge is not a change to fade between.
                 let studies = format!("{:?}", pane.studies.iter().map(|s| Study { height: None, ..s.clone() }).collect::<Vec<_>>());
-                (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
+                (&pane.symbol, pane.tf, pane.kind.name(), studies, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
                 format!("{:?}{:?}", cx.smc, cx.custom).hash(&mut h);
@@ -2518,7 +2510,6 @@ impl App {
                         self.active = i;
                         self.editing = Some(k);
                     }
-                    Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
                     Action::ToggleStudy(k) => {
                         if let Some(s) = pane.studies.get_mut(k) {
@@ -2850,11 +2841,11 @@ impl eframe::App for App {
             ctx.set_zoom_factor(zoom);
         }
         let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
-        if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
-            theme::apply(&ctx, light, self.state.motion, &self.state.look, self.state.compact, self.state.corners);
+        if (light, &look) != (self.styled.0, &self.styled.1) {
+            theme::apply(&ctx, light, true, &self.state.look, self.state.compact, self.state.corners);
             // This frame's page was made with the old style.
             ui.set_style(ctx.global_style());
-            self.styled = (light, self.state.motion, look);
+            self.styled = (light, look);
         }
         let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);

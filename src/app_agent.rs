@@ -292,9 +292,6 @@ impl App {
         if let Some(v) = a["percent"].as_bool() {
             p.percent = v;
         }
-        if let Some(c) = a["compare"].as_str() {
-            p.compare = (!c.is_empty()).then(|| Symbol::new(source.unwrap_or_else(|| source_of(c)), c));
-        }
         if let Some(n) = a["bars"].as_f64() {
             let v = &mut self.views[i];
             let width = (v.visible.1 - v.visible.0) as f32 * v.bar_w;

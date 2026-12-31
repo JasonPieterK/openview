@@ -299,7 +299,6 @@ impl App {
             self.picking_last = match mode {
                 Picking::Main => "Choose symbol",
                 Picking::Watch => "Add to market watch",
-                Picking::Compare => "Compare with",
             };
         }
         let Some(t) = dialog_open(ctx, "symbols", self.picking.is_some()) else {
@@ -424,7 +423,6 @@ impl App {
                         self.state.watch.push(s);
                     }
                 }
-                Some(Picking::Compare) => self.state.layout.panes[self.active].compare = Some(s),
                 _ => self.set_symbol(s),
             }
             open = false;

@@ -111,7 +111,7 @@ pub fn tools() -> Value {
         tool("set_chart", "Change what is shown. Give only what should change.",
             json!({"pane": n("Chart number from 0"), "symbol": s("e.g. BTCUSDT or XAUUSD"), "source": s("binance or mt5"), "timeframe": s("1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M 3M 6M 12M, seconds 1s 5s 30s, ticks 10T 100T, or any number such as 7m"),
                 "type": s("Candles, Hollow candles, Heikin Ashi, Bars, Line, Step line, Area, Baseline"), "layout": n("1, 2 or 4 charts"), "log": b("log scale"), "percent": b("percent scale"),
-                "bars": n("How many candles fit on screen"), "compare": s("Symbol to compare on the same source, empty to remove")}), &[]),
+                "bars": n("How many candles fit on screen")}), &[]),
         tool("indicators", "List, add, change or remove indicators on a chart.",
             json!({"action": s("list, catalog, add, set, remove or clear"), "query": s("catalog search text"), "id": s("indicator id to add"), "index": n("position in the list, for set and remove"), "params": {"type": "array", "items": {"type": "number"}}, "pane": n("Chart number")}), &["action"]),
         tool("create_indicator", "Make your own indicator from formulas and add it to the chart. Series: open high low close volume hl2 hlc3; + - * / > < >= <=; sma ema rma wma stdev sum highest lowest shift change rsi (x,n); abs sqrt log min max.",

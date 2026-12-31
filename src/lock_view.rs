@@ -499,6 +499,7 @@ impl App {
                 if !note.is_empty() {
                     ui.add(egui::Label::new(RichText::new(note).size(12.0)).wrap());
                 }
+                self.currency_group(ui);
                 return;
             }
             let set = self.guard.lock.has_pin();

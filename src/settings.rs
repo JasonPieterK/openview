@@ -268,6 +268,39 @@ impl App {
         });
     }
 
+    /// The second currency money is also shown in.
+    pub(super) fn currency_group(&mut self, ui: &mut egui::Ui) {
+        kit::group(ui, "Second currency", |ui| {
+            kit::row(ui, icon::CURRENCY_CIRCLE_DOLLAR, "Also show money in", "Beside your broker's currency", |ui| {
+                let name = if self.state.second_currency.is_empty() { "Off".to_string() } else { self.state.second_currency.clone() };
+                egui::ComboBox::from_id_salt("second-currency").selected_text(name).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.state.second_currency, String::new(), "Off");
+                    for (code, _) in openview::convert::CHOICES {
+                        if ui.selectable_value(&mut self.state.second_currency, code.to_string(), code).changed() {
+                            // A typed rate was for the currency picked before.
+                            self.state.second_rate = 0.0;
+                        }
+                    }
+                });
+            });
+            if !self.state.second_currency.is_empty() {
+                let from = self.trade.account.as_ref().map_or("account currency".to_string(), |a| a.currency.clone());
+                let sub = if self.state.second_rate > 0.0 {
+                    "Your own rate".to_string()
+                } else {
+                    match &self.second.known {
+                        Some(r) => format!("Daily rate {:.4}, {}", r.rate, r.day),
+                        None if self.second.failed => "No rate yet: no connection to frankfurter.dev".to_string(),
+                        None => "Daily rate, shown once MetaTrader is connected".to_string(),
+                    }
+                };
+                kit::row(ui, icon::ARROWS_LEFT_RIGHT, &format!("1 {from} ="), &sub, |ui| {
+                    ui.add(egui::DragValue::new(&mut self.state.second_rate).speed(1.0).range(0.0..=1e9).max_decimals(4).custom_formatter(|v, _| if v > 0.0 { format!("{v}") } else { "Daily".into() }));
+                });
+            }
+        });
+    }
+
     fn appearance_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
         // A low window needs the room for the settings themselves.
         if kit::phone(ui.ctx()) || ui.ctx().content_rect().height() >= 640.0 {
@@ -325,38 +358,8 @@ impl App {
                     kit::seg(ui, &mut self.state.corners, &[(0, "Round"), (1, "Soft"), (2, "Square")]);
                 });
             });
-            kit::group(ui, "Motion", |ui| {
-                kit::toggle(ui, icon::SPARKLE, "Animations", "Buttons, menus, tabs and boxes", &mut self.state.motion);
+            kit::group(ui, "Glass", |ui| {
                 kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
-            });
-            kit::group(ui, "Second currency", |ui| {
-                kit::row(ui, icon::CURRENCY_CIRCLE_DOLLAR, "Also show money in", "Beside your broker's currency", |ui| {
-                    let name = if self.state.second_currency.is_empty() { "Off".to_string() } else { self.state.second_currency.clone() };
-                    egui::ComboBox::from_id_salt("second-currency").selected_text(name).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.state.second_currency, String::new(), "Off");
-                        for (code, _) in openview::convert::CHOICES {
-                            if ui.selectable_value(&mut self.state.second_currency, code.to_string(), code).changed() {
-                                // A typed rate was for the currency picked before.
-                                self.state.second_rate = 0.0;
-                            }
-                        }
-                    });
-                });
-                if !self.state.second_currency.is_empty() {
-                    let from = self.trade.account.as_ref().map_or("account currency".to_string(), |a| a.currency.clone());
-                    let sub = if self.state.second_rate > 0.0 {
-                        "Your own rate".to_string()
-                    } else {
-                        match &self.second.known {
-                            Some(r) => format!("Daily rate {:.4}, {}", r.rate, r.day),
-                            None if self.second.failed => "No rate yet: no connection to frankfurter.dev".to_string(),
-                            None => "Daily rate, shown once MetaTrader is connected".to_string(),
-                        }
-                    };
-                    kit::row(ui, icon::ARROWS_LEFT_RIGHT, &format!("1 {from} ="), &sub, |ui| {
-                        ui.add(egui::DragValue::new(&mut self.state.second_rate).speed(1.0).range(0.0..=1e9).max_decimals(4).custom_formatter(|v, _| if v > 0.0 { format!("{v}") } else { "Daily".into() }));
-                    });
-                }
             });
             kit::group(ui, "Feedback", |ui| {
                 kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "All of them; each kind is under Trading and Alerts", &mut self.state.sound);

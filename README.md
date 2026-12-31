@@ -283,7 +283,6 @@ Old marks can change as new bars confirm swings.
 | Chart types | Candles, hollow, Heikin Ashi, bars, line, step, area, baseline. Log and percent scale |
 | Replay | Step or play through past bars |
 | Price alerts | Set a level. It fires while the app is open |
-| Compare | Lay one symbol over another |
 | Motion | Eased panels, menus, prices and transitions. Can be turned off |
 | Help | Tooltips on controls and a question mark on the harder ones |
 
