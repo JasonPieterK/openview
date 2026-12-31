@@ -55,6 +55,7 @@ pub struct App {
     account_open: bool,
     switching: accounts::Switching,
     second: second::Second,
+    setup: setup::Setup,
     /// The Pine Script being written, if the editor is open.
     pine: Option<pine_editor::Editor>,
     /// Charts the source has nothing for.
@@ -167,6 +168,10 @@ mod account;
 pub(crate) mod accounts;
 #[path = "second.rs"]
 mod second;
+#[path = "flags.rs"]
+mod flags;
+#[path = "setup.rs"]
+mod setup;
 #[path = "dock.rs"]
 mod dock;
 #[path = "pill.rs"]
@@ -714,6 +719,7 @@ impl App {
             account_open: false,
             switching: Default::default(),
             second: Default::default(),
+            setup: Default::default(),
             pine: None,
             nodata: HashMap::new(),
             loading: HashMap::new(),
@@ -2375,7 +2381,8 @@ impl App {
     /// TradingView's keys.
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        if ctx.egui_wants_keyboard_input() {
+        // The first-run card has the keyboard to itself.
+        if ctx.egui_wants_keyboard_input() || (!self.state.onboarded && !self.guard.on()) {
             return;
         }
         let i = self.active;
@@ -2982,6 +2989,7 @@ impl eframe::App for App {
         self.pine_window(&ctx);
         self.account_window(&ctx);
         self.ticket_window(&ctx, pal);
+        self.setup_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
         self.accounts_window(&ctx, pal);
         self.stops_window(&ctx, pal);

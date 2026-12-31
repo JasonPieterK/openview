@@ -70,10 +70,22 @@ impl App {
             return;
         }
         self.refresh_news(ctx);
+        if set.notify {
+            // Also with a still market, when nothing else would draw.
+            ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        }
         let since = self.announced.max(now - 300);
         if set.notify && now > since {
-            let shown: Vec<Symbol> = self.state.layout.panes.iter().take(self.state.layout.count).map(|p| p.symbol.clone()).collect();
-            let out = self.news.with(|list| list.iter().find(|e| !e.all_day() && (since + 1..=now).contains(&e.at()) && shown.iter().any(|s| concerns(s, e))).map(|e| format!("{} {} is out (forecast {})", e.currency, e.name, e.figure(e.forecast))));
+            // The chart's symbol and every one with a trade open or an order waiting.
+            let shown: Vec<Symbol> = self
+                .state
+                .layout
+                .panes
+                .iter()
+                .map(|p| p.symbol.clone())
+                .chain(self.trade.positions.iter().map(|p| &p.symbol).chain(self.trade.resting.iter().map(|o| &o.symbol)).map(|s| Symbol::new(Source::Mt5, s)))
+                .collect();
+            let out = self.news.with(|list| list.iter().find(|e| due(e, since, now) && shown.iter().any(|s| concerns(s, e))).map(|e| format!("{} {} in {} minutes", e.currency, e.name, (e.at() - now + 59) / 60)));
             if let Some(text) = out.flatten() {
                 let at = Instant::now();
                 self.toast = Some((text, at));
@@ -84,6 +96,14 @@ impl App {
         }
         self.announced = now;
     }
+}
+
+/// How long before a big release it is told.
+const AHEAD: i64 = 15 * 60;
+
+/// Whether the moment to tell of this release fell after `since` and by `now`.
+fn due(e: &Release, since: i64, now: i64) -> bool {
+    e.weight() == 3 && !e.all_day() && e.at() > now && (since + 1..=now).contains(&(e.at() - AHEAD))
 }
 
 #[cfg(test)]
@@ -99,6 +119,16 @@ mod tests {
         assert_eq!(hours_ahead(20), Some(0));
         // Friday's last candle on Sunday says nothing.
         assert_eq!(hours_ahead(-40 * 3600), None);
+    }
+
+    #[test]
+    fn a_big_release_is_told_once_a_quarter_hour_ahead() {
+        let e = Release { time: "2026-12-30T13:30:00Z".into(), currency: "USD".into(), importance: "high".into(), ..Release::default() };
+        let at = e.at();
+        assert!(due(&e, at - AHEAD - 1, at - AHEAD));
+        assert!(!due(&e, at - AHEAD, at - AHEAD + 1), "told already");
+        assert!(!due(&e, at - 2 * AHEAD, at - AHEAD - 1), "not yet");
+        assert!(!due(&Release { importance: "medium".into(), ..e.clone() }, at - AHEAD - 1, at - AHEAD));
     }
 
     #[test]

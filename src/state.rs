@@ -161,6 +161,10 @@ pub struct Layout {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// The first-run questions were answered or skipped.
+    pub onboarded: bool,
+    /// What to call the person.
+    pub name: String,
     pub dark: bool,
     /// Which of the four colour themes; see `theme::FAMILIES`.
     pub theme: u8,
@@ -298,6 +302,8 @@ impl Default for State {
         let b = |n: &str| Symbol::new(Source::Binance, n);
         let m = |n: &str| Symbol::new(Source::Mt5, n);
         State {
+            onboarded: false,
+            name: String::new(),
             dark: true,
             theme: 0,
             utc: false,

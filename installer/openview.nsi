@@ -14,7 +14,7 @@ Unicode true
 Name "OpenView"
 Caption "OpenView ${VERSION} Setup"
 BrandingText "OpenView ${VERSION}  |  MIT"
-OutFile "..\dist\OpenView-Setup.exe"
+OutFile "..\dist\OpenView-Setup-core.exe"
 InstallDir "$LOCALAPPDATA\Programs\OpenView"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 RequestExecutionLevel user
@@ -206,6 +206,13 @@ FunctionEnd
 
 ; The last check, just before files are written: a program may have started since.
 Function CloseFirst
+  ; "Close OpenView and install" in the installer window.
+  ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/FORCE" $0
+  ${IfNot} ${Errors}
+    Call StopOurs
+  ${EndIf}
   ${If} ${Silent}
     ${For} $R5 1 40
       Call LookForOurs
@@ -271,10 +278,25 @@ Section "OpenView (required)" SecApp
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 SectionEnd
 
+; The installer window passes /MT5=0 or 1 and /DESK=0 or 1. $0: what was said, or "".
+!macro Said name
+  ${GetParameters} $1
+  ClearErrors
+  ${GetOptions} $1 "/${name}=" $0
+  ${If} ${Errors}
+    StrCpy $0 ""
+  ${EndIf}
+!macroend
+
 Section "MetaTrader 5 link" SecMt5
   SectionIn 1
+  !insertmacro Said "MT5"
+  ${If} $0 == "0"
+    Return
+  ${EndIf}
   ; A silent update keeps what was chosen at install time.
   ${If} ${Silent}
+  ${AndIf} $0 != "1"
     IfFileExists "$INSTDIR\openview-mt5\*.*" +2
     Return
   ${EndIf}
@@ -295,7 +317,12 @@ SectionEnd
 
 Section "Desktop shortcut" SecDesk
   SectionIn 1
+  !insertmacro Said "DESK"
+  ${If} $0 == "0"
+    Return
+  ${EndIf}
   ${If} ${Silent}
+  ${AndIf} $0 != "1"
     IfFileExists "$DESKTOP\OpenView.lnk" +2
     Return
   ${EndIf}

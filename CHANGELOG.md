@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- The installer is one card: Install, and OpenView opens. The setup under it is the same, so updates and the uninstaller are unchanged.
+- A first run of six short, skippable steps: name, look, currency, chart, trading, child lock. Run it again from Settings.
+- The second currency can be any of 158, searched by name, with flags; amounts have each currency's own decimals.
+- Popups are more solid.
+- A message and sound 15 minutes before a big release for the chart or an open trade (Settings, Events; on by default).
 - A press on a chart tag's cross closes or removes, and no longer drags the line under it. A click never sets a stop.
 - A stop that was not sent says so; a broker's refusal stays on screen with its reason and the least distance.
 - Chart tags stand in one column: Buy or Sell, SL, TP, with plain lot sizes. Reverse left the chart.

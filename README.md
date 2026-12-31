@@ -344,7 +344,7 @@ cargo test
 cargo build --release
 ```
 
-On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (Windows GNU target, mingw-w64, NSIS). The APK needs the Android SDK and NDK and `cargo apk build --release --lib`. `OPENVIEW_DEMO=1` starts the app with sample data and no network.
+On Linux, `scripts/build-installer.sh` cross builds `dist/OpenView-Setup.exe` (Windows GNU target, mingw-w64, NSIS): a one-card window (`installer/setup_ui.rs`) carrying the NSIS setup. The APK needs the Android SDK and NDK and `cargo apk build --release --lib`. `OPENVIEW_DEMO=1` starts the app with sample data and no network.
 
 ## <img src="assets/icons/rocket-launch.svg" width="22" height="22" alt=""> Releases and updates
 
