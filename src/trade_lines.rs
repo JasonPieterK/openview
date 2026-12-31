@@ -291,7 +291,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         if res.hovered() || res.dragged() {
             ctx.set_cursor_icon(CursorIcon::ResizeVertical);
         }
-        if let Some(p) = res.interact_pointer_pos().filter(|_| res.dragged() && held.is_none()) {
+        // A press that has not moved yet is a click, and a click moves nothing.
+        let drags = res.dragged() && ctx.input(|i| i.pointer.is_decidedly_dragging());
+        if let Some(p) = res.interact_pointer_pos().filter(|_| drags && held.is_none()) {
             hold = Some((kind, tickets(), p.y.clamp(main.top(), main.bottom())));
         }
     };
@@ -380,7 +382,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             }
             // A stop the broker does not have yet has no prices of its own to list.
             if g.all.len() > 1 && held.is_none() && waiting != Some(k) && !t.read_only {
-                let res = ui.interact(a, id.with((g.kind, "tag", first)), if entry { Sense::click() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::PointingHand);
+                let res = ui.interact(a, id.with((g.kind, "tag", first)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
                 if !entry {
                     grab(&res, g.kind, &tickets);
                 }
@@ -397,7 +399,8 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
                 }
             }
             if entry && !t.read_only {
-                let res = ui.interact(b, id.with((g.kind, "edit", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                // It takes the drag too, so that the line under it never gets it.
+                let res = ui.interact(b, id.with((g.kind, "edit", first)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
                 res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Stop and target of")));
                 if res.on_hover_text(format!("Average price {}. Press to set take profit and stop loss", price(g.level))).clicked() {
                     ask = Some(Ask::Edit(tickets()));
@@ -405,7 +408,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             }
         }
         if tag.close && !t.read_only {
-            let res = ui.interact(c, id.with((g.kind, "close", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let res = ui.interact(c, id.with((g.kind, "close", first)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
             let over = crate::motion::hover(&res);
             if over > 0.0 {
                 p.rect_filled(c, egui::CornerRadius { nw: 0, sw: 0, ne: ROUND, se: ROUND }, ink.gamma_multiply(0.35 * over));
@@ -429,7 +432,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         }
         p.rect_stroke(spot, ROUND, Stroke::new(1.0, ink), StrokeKind::Inside);
 
-        // Left of the position: what is not set yet, to be pulled out; and Reverse.
+        // Left of the position: what is not set yet, to be pulled out.
         if !entry || moving || t.read_only || at.set.controls == openview::chart_set::Show::Hidden {
             continue;
         }
@@ -452,18 +455,6 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Drag out a {}", if kind == Kind::Stop { "stop loss" } else { "take profit" })));
             grab(&res, kind, &tickets);
             res.on_hover_text(if kind == Kind::Stop { "Drag to set a stop loss" } else { "Drag to set a take profit" });
-        }
-        let over = pointer.is_some_and(|p| (p.y - g.y).abs() < 14.0 && p.x > x - 60.0);
-        if at.set.reverse && over && held.is_none() {
-            let r = Rect::from_min_size(pos2(x - high(), spot.top()), vec2(high(), high()));
-            let res = ui.interact(r, id.with(("reverse", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let over = crate::motion::hover(&res);
-            p.rect_filled(r, ROUND, pal.panel2.lerp_to_gamma(pal.accent, over));
-            p.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), pal.ink.lerp_to_gamma(pal.on, over));
-            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Reverse")));
-            if res.on_hover_text("Reverse: close and open the other way").clicked() {
-                ask = Some(Ask::Reverse(tickets()));
-            }
         }
     }
     match hold {
@@ -503,7 +494,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
 }
 
 fn close_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
-    let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let res = ui.interact(r, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let over = crate::motion::hover(&res);
     painter.rect_filled(r, 3.0, pal.panel2.lerp_to_gamma(pal.down, over));
     painter.text(r.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink.lerp_to_gamma(pal.panel, over));
@@ -651,4 +642,36 @@ mod tests {
         assert_eq!(pulled(false, 100.0, 90.0), Kind::Target);
     }
 
+    /// A press and release on the cross of the stop's tag, as a person does it.
+    #[test]
+    fn a_press_on_a_tags_cross_closes_and_never_drags_the_line() {
+        let ctx = egui::Context::default();
+        theme::fonts(&ctx);
+        theme::apply(&ctx, 0.0, false, &Default::default(), false, 0);
+        let trade = Trade { positions: vec![p(1, true, 100.0, 60.0)], volume: 0.1, per_unit: 1.0, currency: "USD".into(), resting: Vec::new(), draft: Vec::new(), read_only: false, busy: false };
+        let main = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0));
+        let y = |v: f64| 400.0 - v as f32 * 3.0;
+        let frame = |events: Vec<egui::Event>| {
+            let mut asked = None;
+            let input = egui::RawInput { screen_rect: Some(main), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let painter = ui.painter().clone();
+                let set = openview::chart_set::TradingSet { controls: openview::chart_set::Show::Always, ..Default::default() };
+                let at = Place { painter: &painter, pal: theme::blend(0.0), main, index: 0, narrow: false, set, right: 760.0 };
+                asked = show(ui, &at, &trade, y, |y| f64::from((400.0 - y) / 3.0));
+            });
+            out.textures_delta.clear();
+            asked
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![]);
+        // Both tags end at the right edge; the cross is the last square of the stop's.
+        let x = pos2(760.0 - 24.0 - high() / 2.0, y(60.0));
+        frame(vec![egui::Event::PointerMoved(x)]);
+        let pressed = frame(vec![button(x, true)]);
+        let held = frame(vec![]);
+        let released = frame(vec![button(x, false)]);
+        assert!(pressed.is_none() && held.is_none());
+        assert!(matches!(released, Some(Ask::Drop { stop: true, .. })), "the cross removes the stop");
+    }
 }

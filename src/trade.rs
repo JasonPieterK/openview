@@ -1060,8 +1060,12 @@ impl App {
             self.say(openview::errors::ORDER.report(why));
             return;
         }
-        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp }).ok()).collect();
-        self.say(format!("{} request(s) sent to MetaTrader", ids.len()));
+        let mut refused = None;
+        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp }).map_err(|why| refused = Some(why)).ok()).collect();
+        match refused {
+            Some(why) => self.say(openview::errors::ORDER.report(why)),
+            None => self.say(format!("{} request(s) sent to MetaTrader", ids.len())),
+        }
         if !ids.is_empty() {
             self.trade.batches.push(Batch { left: ids, verb: "changed", ..Batch::default() });
         }
