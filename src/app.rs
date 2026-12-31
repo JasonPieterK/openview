@@ -15,6 +15,7 @@ use openview::indicators::inputs::{Kind as Kinds, Spec};
 use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
 use openview::tiles::Card;
+use openview::watch::{Line, Spot};
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -1336,12 +1337,74 @@ impl App {
         self.top.clone()
     }
 
-    /// The market watch as listed: gold, bitcoin and US oil, then the rest in the person's order.
+    /// The pinned symbols: the person's own, or gold, bitcoin and US oil.
+    pub(super) fn pins(&self) -> Vec<Symbol> {
+        self.state.pins.clone().unwrap_or_else(|| self.locked())
+    }
+
+    /// All the watchlist holds, the three that are always watched with it.
+    fn watched(&self) -> Vec<Symbol> {
+        let mut all = self.locked();
+        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !all.contains(s)).cloned().collect();
+        all.extend(rest);
+        all
+    }
+
+    fn watch_lines(&self) -> Vec<Line> {
+        openview::watch::lines(&self.watched(), &self.pins(), &self.state.folders)
+    }
+
+    /// The market watch as listed, without the folders' heads and what a shut one hides.
     pub(super) fn watch_rows(&self) -> Vec<Symbol> {
-        let mut rows = self.locked();
-        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
-        rows.extend(rest);
-        rows
+        self.watch_lines().into_iter().filter_map(|l| if let Line::Row(s, _) = l { Some(s) } else { None }).collect()
+    }
+
+    fn pin(&mut self, s: &Symbol) {
+        let mut pins = self.pins();
+        match pins.iter().position(|p| p == s) {
+            Some(at) => _ = pins.remove(at),
+            None => pins.push(s.clone()),
+        }
+        self.state.pins = Some(pins);
+    }
+
+    fn move_watched(&mut self, held: &Symbol, spot: &Spot) {
+        // The three are not in the person's own list until they are moved.
+        if !self.state.watch.contains(held) {
+            self.state.watch.push(held.clone());
+        }
+        let before = self.pins();
+        let mut pins = before.clone();
+        openview::watch::drop(held, spot, &mut self.state.watch, &mut pins, &mut self.state.folders);
+        if pins != before {
+            self.state.pins = Some(pins);
+        }
+    }
+
+    /// A folder's head: its name, pressed to open or shut; renamed or deleted from its menu.
+    fn folder_head(&mut self, ui: &mut egui::Ui, pal: Palette, k: usize, held: bool) -> Rect {
+        let Some(f) = self.state.folders.get(k) else { return Rect::NOTHING };
+        let (name, shut, count) = (f.name.clone(), f.shut, f.symbols.len());
+        let tall = if kit::finger() { 40.0 } else { 26.0 };
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::click());
+        if held && ui.rect_contains_pointer(r) {
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+        }
+        let caret = if shut { icon::CARET_RIGHT } else { icon::CARET_DOWN };
+        ui.painter().text(r.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{caret}  {}  {name}", icon::FOLDER), bold(12.0), pal.ink);
+        ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), theme::ui_font(11.5), pal.mute);
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folder {name}")));
+        if res.clicked() {
+            self.state.folders[k].shut = !shut;
+        }
+        res.context_menu(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.state.folders[k].name).desired_width(140.0));
+            if ui.button(format!("{}  Delete folder", icon::TRASH)).on_hover_text("Its symbols stay in the list").clicked() {
+                self.state.folders.remove(k);
+                ui.close();
+            }
+        });
+        r
     }
 
     /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
@@ -1360,33 +1423,50 @@ impl App {
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let mut pick = None;
         let mut remove = None;
-        let mut moved: Option<(Symbol, Symbol)> = None;
+        let mut moved: Option<Spot> = None;
+        let mut pinned = None;
+        let mut into = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let locked = self.locked();
-            let rows = self.watch_rows();
-            let shown: Vec<bool> = rows.iter().map(|s| self.available(s)).collect();
-            let paths: Vec<String> = rows.iter().map(|s| self.path_of(s).to_string()).collect();
-            for (i, s) in rows.iter().enumerate() {
-                // Bitcoin is locked before its first price arrives.
-                if !shown[i] {
+            let pins = self.pins();
+            let lines = self.watch_lines();
+            let last_pin = lines.iter().take_while(|l| matches!(l, Line::Row(s, None) if pins.contains(s))).count().checked_sub(1);
+            let top = ui.cursor().top();
+            for (i, line) in lines.iter().enumerate() {
+                let (s, folder) = match line {
+                    Line::Row(s, folder) => (s, *folder),
+                    Line::Head(k) => {
+                        let holding = ui.ctx().data(|d| d.get_temp::<Symbol>(egui::Id::unique("watch-drag"))).is_some();
+                        let r = self.folder_head(ui, pal, *k, holding);
+                        if holding && ui.rect_contains_pointer(r) {
+                            into = Some(*k);
+                        }
+                        continue;
+                    }
+                };
+                // Bitcoin is watched before its first price arrives.
+                if !self.available(s) {
                     continue;
                 }
+                let path = self.path_of(s).to_string();
+                let is_pinned = pins.contains(s);
+                let indent = if folder.is_some() { 14.0 } else { 0.0 };
                 let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::CLOSE));
                 if closing >= 1.0 {
                     remove = Some(s.clone());
                 }
                 let tall = if kit::finger() { 44.0 } else { 38.0 };
                 let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), tall * (1.0 - closing)), Sense::click_and_drag());
-                let fixed = locked.contains(s);
-                if res.drag_started() && !fixed {
+                if res.drag_started() {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
                 }
                 let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
                 if let Some(held) = &held {
                     // The row under the pointer is where the held one goes.
-                    if held != s && !fixed && ui.rect_contains_pointer(slot) {
-                        moved = Some((held.clone(), s.clone()));
+                    if held != s && ui.rect_contains_pointer(slot) {
+                        // Above the middle of the very first row is the top: that pins.
+                        let first = slot.top() <= top + 1.0 && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y < slot.center().y);
+                        moved = Some(if first { Spot::Top } else { Spot::Before(s.clone()) });
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -1398,7 +1478,7 @@ impl App {
                 let at = motion::follow(ui.ctx(), egui::Id::unique(("watch-y", s)), target.into(), if me { 30.0 } else { 14.0 }) as f32;
                 let lift = motion::presence(ui.ctx(), egui::Id::unique(("watch-lift", s)), me);
                 let grow = 1.0 + 0.05 * lift;
-                let rect = Rect::from_center_size(pos2(slot.center().x, ui.min_rect().top() + at + slot.height() / 2.0), slot.size() * grow);
+                let rect = Rect::from_center_size(pos2(slot.center().x + indent / 2.0, ui.min_rect().top() + at + slot.height() / 2.0), (slot.size() - vec2(indent, 0.0)) * grow);
                 // The held row is painted over its neighbours and may spill a little.
                 let mut p = if lift > 0.0 {
                     ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("watch-held"))).with_clip_rect(ui.clip_rect().expand(10.0))
@@ -1422,7 +1502,7 @@ impl App {
                     let color = if up { pal.up } else { pal.down };
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
-                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
+                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &path);
                 // The name and the line under it stop short of the figures at the right.
                 let quote = self.quotes.get(s).copied();
                 let figure = |text: String, size: f32| p.layout_no_wrap(text, mono(size), pal.ink).size().x;
@@ -1436,16 +1516,16 @@ impl App {
                     p.layout_job(job)
                 };
                 p.galley(rect.left_top() + vec2(32.0, 5.0), cut(s.name.clone(), bold(13.0 * grow), pal.ink, last_wide), pal.ink);
-                let closed = self.market_closed(s, &paths[i]);
+                let closed = self.market_closed(s, &path);
                 let note = if closed { "Market closed" } else { src_name(s.src) };
-                let under = if fixed { format!("{}  {note}", icon::LOCK_SIMPLE) } else { note.to_string() };
+                let under = note.to_string();
                 // Amber dark enough to read on a light theme.
                 let amber = if self.state.dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) };
                 let color = if closed { amber } else { pal.mute };
                 let under = cut(under, theme::ui_font(11.5 * grow), color, change_wide);
                 p.galley(rect.left_bottom() + vec2(32.0, -4.0 - under.size().y), under, color);
-                // A line under the three that stay on top.
-                if fixed && rows.get(i + 1).is_some_and(|next| !locked.contains(next)) {
+                // A line under the pinned ones.
+                if last_pin == Some(i) && i + 1 < lines.len() {
                     p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)));
                 }
                 match self.quotes.get(s) {
@@ -1462,34 +1542,69 @@ impl App {
                 }
                 if me {
                     p.rect_stroke(rect, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                } else if res.hovered() && !fixed {
-                    p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
                 res.widget_info(|| {
                     let quote = self.quotes.get(s).map_or_else(|| "no data".to_string(), |&(last, change)| format!("{}, {change:+.2}%", price(last)));
                     let shut = if closed { ", market closed" } else { "" };
                     egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}{shut}", s.name))
                 });
-                if res.clicked() {
+                // The pin: always on a pinned row and under a finger, else under the pointer.
+                let mut on_pin = false;
+                if !me && (is_pinned || kit::finger() || ui.rect_contains_pointer(slot)) {
+                    let side = if kit::finger() { 40.0 } else { 22.0 };
+                    let r = Rect::from_center_size(rect.center() + vec2(8.0, 0.0), vec2(side, side));
+                    let pin = ui.interact(r, egui::Id::unique(("watch-pin", s)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let ink = if is_pinned { pal.accent } else { pal.mute.gamma_multiply(0.7) };
+                    p.text(r.center(), Align2::CENTER_CENTER, icon::PUSH_PIN, theme::ui_font(13.0), ink);
+                    let what = if is_pinned { "Unpin" } else { "Pin to the top" };
+                    pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", s.name)));
+                    on_pin = pin.hovered();
+                    if pin.on_hover_text(what).clicked() {
+                        pinned = Some(s.clone());
+                    }
+                }
+                if res.clicked() && !on_pin {
                     pick = Some(s.clone());
                 }
-                if !fixed {
-                    res.context_menu(|ui| {
-                        if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
-                            self.leaving = Some((s.clone(), Instant::now()));
+                res.context_menu(|ui| {
+                    let what = if is_pinned { "Unpin" } else { "Pin to the top" };
+                    if ui.button(format!("{}  {what}", icon::PUSH_PIN)).clicked() {
+                        pinned = Some(s.clone());
+                        ui.close();
+                    }
+                    for (k, f) in self.state.folders.iter().enumerate().filter(|f| Some(f.0) != folder) {
+                        if ui.button(format!("{}  Move to {}", icon::FOLDER, f.name)).clicked() {
+                            into = Some(k);
+                            moved = Some(Spot::Into(k));
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-move"), s.clone()));
+                            ui.close();
                         }
-                    });
-                }
+                    }
+                    if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
+                        self.leaving = Some((s.clone(), Instant::now()));
+                        ui.close();
+                    }
+                });
             }
         });
         if let Some(s) = pick {
             self.set_symbol(s);
         }
-        if let Some((held, over)) = moved {
-            let at = |s: &Symbol| self.state.watch.iter().position(|x| x == s);
-            if let (Some(from), Some(to)) = (at(&held), at(&over)) {
-                let row = self.state.watch.remove(from);
-                self.state.watch.insert(to.min(self.state.watch.len()), row);
+        if let Some(s) = pinned {
+            self.pin(&s);
+        }
+        // Over a row it moves at once; into a folder, when it is let go there or picked from
+        // the menu.
+        let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
+        let from_menu: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-move")));
+        ui.ctx().data_mut(|d| d.remove::<Symbol>(egui::Id::unique("watch-move")));
+        if let (Some(s), Some(spot)) = (from_menu, &moved) {
+            self.move_watched(&s, spot);
+        } else if let Some(s) = held {
+            if let Some(k) = into.filter(|_| ui.input(|i| i.pointer.any_released())) {
+                self.move_watched(&s, &Spot::Into(k));
+            } else if let Some(spot) = moved {
+                self.move_watched(&s, &spot);
             }
         }
         if ui.input(|i| !i.pointer.any_down()) {
@@ -1497,6 +1612,10 @@ impl App {
         }
         if let Some(gone) = remove {
             self.state.watch.retain(|s| *s != gone);
+            if let Some(pins) = &mut self.state.pins {
+                pins.retain(|s| *s != gone);
+            }
+            self.state.folders.iter_mut().for_each(|f| f.symbols.retain(|s| *s != gone));
             if gone.src == Source::Mt5 {
                 // The list mirrors MetaTrader's Market Watch, so it goes there too.
                 self.feeds.select(&gone.name, false);
@@ -1929,6 +2048,14 @@ impl App {
                                     egui::ComboBox::from_id_salt(("round", k)).selected_text(at).show_ui(ui, |ui| {
                                         ui.selectable_value(&mut study.params[k], 1.0, "To cents, like a sheet");
                                         ui.selectable_value(&mut study.params[k], 2.0, "None, like TradingView");
+                                    });
+                                } else if def.id == "sr" && (*name == "Names side" || *name == "Names size") {
+                                    let options: &[&str] = if *name == "Names side" { &["Right", "Middle", "Left"] } else { &["Small", "Large"] };
+                                    let at = (study.params[k] as usize).clamp(1, options.len()) - 1;
+                                    egui::ComboBox::from_id_salt(("names", k)).selected_text(options[at]).show_ui(ui, |ui| {
+                                        for (j, t) in options.iter().enumerate() {
+                                            ui.selectable_value(&mut study.params[k], (j + 1) as f64, *t);
+                                        }
                                     });
                                 } else if def.id == "sr" && *name == "Levels" {
                                     ui.add(egui::DragValue::new(&mut study.params[k]).range(1.0..=5.0).speed(0.05).custom_formatter(|v, _| format!("R1–R{0:.0} and S1–S{0:.0}", v)));

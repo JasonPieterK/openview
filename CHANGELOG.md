@@ -12,6 +12,8 @@
 - The zoom and scroll buttons on the chart show only on touch. Reset view: double click the time axis, or Alt+R.
 - The Compare feature is gone. Animations are always on.
 - The second currency is set in General, and shows with room: 20.00  ≈ Rp 369,660.
+- Watchlist: pin any symbol (gold, bitcoin and oil start pinned), drag to reorder, drag to the top to pin, and make folders.
+- Pivot level names are small, stand above their line at the right and no longer cut it. Side and size are in the indicator's inputs.
 - The 1 tick chart is a price line instead of tiny dashes.
 - Stop loss and take profit tags on the chart are smooth and rounded.
 - Stop loss and take profit lines follow the pointer anywhere while dragged, past the price too, with the scale held still. They stay where you drop them while the order is confirmed or answered; the broker's refusal says why.

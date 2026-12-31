@@ -174,6 +174,10 @@ pub struct State {
     /// The sizes kept with each saved layout.
     pub saved_tiles: BTreeMap<String, crate::tiles::Node>,
     pub watch: Vec<Symbol>,
+    /// Symbols kept at the top of the watchlist; None until the person pins or unpins one,
+    /// and until then gold, bitcoin and oil stand there.
+    pub pins: Option<Vec<Symbol>>,
+    pub folders: Vec<crate::watch::Folder>,
     /// Keyed by `drawing_key`.
     pub drawings: BTreeMap<String, Vec<Drawing>>,
     pub alerts: Vec<Alert>,
@@ -302,6 +306,8 @@ impl Default for State {
             saved: BTreeMap::new(),
             tiles: None,
             saved_tiles: BTreeMap::new(),
+            pins: None,
+            folders: Vec::new(),
             watch: vec![
                 b("BTCUSDT"), b("ETHUSDT"), b("SOLUSDT"), b("BNBUSDT"), b("XRPUSDT"), b("PAXGUSDT"),
                 m("XAUUSD"), m("XAGUSD"), m("EURUSD"), m("GBPUSD"), m("USDJPY"),

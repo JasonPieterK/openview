@@ -280,6 +280,10 @@ impl App {
                             self.picking = Some(Picking::Watch);
                             self.query.clear();
                         }
+                        if head_button(ui, pal, head_size(), icon::FOLDER_PLUS, "New folder. Right click it to rename") {
+                            let name = format!("Folder {}", self.state.folders.len() + 1);
+                            self.state.folders.push(openview::watch::Folder { name, ..Default::default() });
+                        }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(RichText::new("Watchlist").font(bold(13.0))).selectable(false).truncate());

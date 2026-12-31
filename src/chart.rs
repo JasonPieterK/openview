@@ -1154,15 +1154,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 let typed = KEYS.iter().position(|k| *k == z.label).filter(|_| open).map(|k| cx.levels[k]).filter(|v| *v > 0.0);
                 let level = typed.unwrap_or(z.top);
                 let y = scale.y(level);
-                let (name, line, ink, diamond) = pivot_look(z.label, light);
+                let (name, line, ink, _) = pivot_look(z.label, light);
                 let line = look.color.map_or(line, extras::rgb);
                 let ink = look.color.map_or(ink, extras::rgb);
                 if open {
                     let w = look.width.unwrap_or(if z.label == "P" { 4.0 } else { 2.4 });
                     if y > main.top() && y < main.bottom() {
                         // The names can be switched off in the indicator's inputs; the line stays.
-                        let name = if s.params.get(4).is_none_or(|v| *v < 1.5) { name } else { String::new() };
-                        lines.push(extras::LevelLine { x: if cx.long_levels { main.left() } else { a }, y, name, ink, diamond, line: Stroke::new(w, line), dash: look.dash });
+                        let name = if s.params.get(4).is_none_or(|v| *v < 1.5) { name.trim_matches(['\u{25C6}', ' ']).to_string() } else { String::new() };
+                        let side = s.params.get(5).map_or(1, |v| v.round() as u8);
+                        let size = if s.params.get(6).is_some_and(|v| *v > 1.5) { 15.0 } else { 11.0 };
+                        lines.push(extras::LevelLine { x: if cx.long_levels { main.left() } else { a }, y, name, ink, line: Stroke::new(w, line), dash: look.dash, side, size });
                         level_tags.push(Tag { y, text: label(level), name: String::new(), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
                     }
                 } else {

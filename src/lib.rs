@@ -22,6 +22,7 @@ pub mod pine;
 pub mod sides;
 pub mod smc;
 pub mod upgrade;
+pub mod watch;
 pub mod state;
 pub mod study;
 pub mod ticks;

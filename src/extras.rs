@@ -130,61 +130,53 @@ pub struct LevelLine {
     /// Empty draws the line alone.
     pub name: String,
     pub ink: Color32,
-    pub diamond: Color32,
     pub line: Stroke,
     pub dash: u8,
+    /// Where the name stands: 1 at the right end, 2 in the middle, 3 at the left.
+    pub side: u8,
+    /// The name's letters.
+    pub size: f32,
 }
 
 /// A level's name, laid out and waiting to be painted over the candles.
 pub struct Name {
     text: std::sync::Arc<egui::Galley>,
-    /// The words, without the diamonds beside them.
     at: Rect,
     ink: Color32,
-    diamond: Color32,
 }
 
-/// Room on each side of a name, for its diamond.
-const NAME_SIDE: f32 = 24.0;
-
-/// Draws the lines, each with a gap where a name stands, and returns the names. A name
-/// ("◆ RESISTANCE #1 ◆", bold italic capitals as on the person's TradingView chart) sits in
-/// the middle of the part of its line that is in view, so it stays centred while the chart
-/// moves and zooms. Levels too close to be read apart share one name.
+/// Draws the lines whole and returns the names. A name ("RESISTANCE #1") stands just above
+/// its line, at the end the person picked, with nothing behind it. Levels too close to be
+/// read apart share one name.
 pub fn level_lines(p: &egui::Painter, view: Rect, mut list: Vec<LevelLine>) -> Vec<Name> {
     list.retain(|l| l.x < view.right());
     list.sort_by(|a, b| a.y.total_cmp(&b.y));
     let named: Vec<&LevelLine> = list.iter().filter(|l| !l.name.is_empty()).collect();
     let mut names: Vec<Name> = Vec::new();
-    for group in named.chunk_by(|a, b| b.y - a.y < NAME_H) {
-        let y = group.iter().map(|g| g.y).sum::<f32>() / group.len() as f32;
+    for group in named.chunk_by(|a, b| b.y - a.y < b.size + 2.0) {
+        let y = group.iter().map(|g| g.y).fold(f32::MAX, f32::min);
         // The pivot's colour leads where it is one of them.
         let lead = group.iter().find(|g| g.name.starts_with("PIVOT")).unwrap_or(&group[0]);
         let left = group.iter().map(|g| g.x).fold(f32::MAX, f32::min).max(view.left());
         let all: Vec<&str> = group.iter().map(|g| g.name.as_str()).collect();
         // The joined name, or only the leading one where that is too long.
         for text in [joined(&all), lead.name.clone()] {
-            let mut job = egui::text::LayoutJob::default();
-            job.append(&text, 0.0, egui::TextFormat { font_id: bold(15.0), color: lead.ink, italics: true, ..Default::default() });
-            let text = p.layout_job(job);
-            if text.size().x + 2.0 * NAME_SIDE > view.right() - left {
+            let text = p.layout_no_wrap(text, bold(lead.size), lead.ink);
+            if text.size().x + 12.0 > view.right() - left {
                 continue;
             }
-            let at = Rect::from_center_size(pos2((left + view.right()) / 2.0, y), text.size());
-            names.push(Name { text, at, ink: lead.ink, diamond: lead.diamond });
+            let x = match lead.side {
+                2 => (left + view.right() - text.size().x) / 2.0,
+                3 => left + 6.0,
+                _ => view.right() - text.size().x - 6.0,
+            };
+            let at = Rect::from_min_size(pos2(x, y - text.size().y - 1.0), text.size());
+            names.push(Name { text, at, ink: lead.ink });
             break;
         }
     }
     for l in &list {
-        let mut from = l.x.max(view.left());
-        // One name at most lies on a line: they are kept a name's height apart.
-        if let Some(n) = names.iter().find(|n| (n.at.center().y - l.y).abs() < NAME_H / 2.0 && n.at.right() + NAME_SIDE > from) {
-            if n.at.left() - NAME_SIDE > from {
-                across(p, from..=n.at.left() - NAME_SIDE, l.y, l.line, l.dash);
-            }
-            from = n.at.right() + NAME_SIDE;
-        }
-        across(p, from..=view.right(), l.y, l.line, l.dash);
+        across(p, l.x.max(view.left())..=view.right(), l.y, l.line, l.dash);
     }
     names
 }
@@ -192,16 +184,9 @@ pub fn level_lines(p: &egui::Painter, view: Rect, mut list: Vec<LevelLine>) -> V
 /// The names themselves: no box behind them.
 pub fn level_names(p: &egui::Painter, names: Vec<Name>) {
     for n in names {
-        for x in [n.at.left() - 13.0, n.at.right() + 13.0] {
-            let (c, d) = (pos2(x, n.at.center().y), 4.5);
-            p.add(Shape::convex_polygon(vec![c - vec2(d, 0.0), c - vec2(0.0, d), c + vec2(d, 0.0), c + vec2(0.0, d)], n.diamond, Stroke::NONE));
-        }
         p.galley(n.at.min, n.text, n.ink);
     }
 }
-
-/// How close two level names may be before they are joined.
-const NAME_H: f32 = 17.0;
 
 /// "RESISTANCE #2 · #1 · PIVOT POINT": each name once, a repeated first word once.
 fn joined(names: &[&str]) -> String {

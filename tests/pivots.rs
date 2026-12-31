@@ -90,5 +90,5 @@ fn each_period_covers_its_own_candles() {
 #[test]
 fn defaults_are_daily_with_three_levels() {
     let d = by_id("sr").unwrap().defaults();
-    assert_eq!(d, vec![2.0, 15.0, 3.0, 1.0, 1.0]);
+    assert_eq!(d, vec![2.0, 15.0, 3.0, 1.0, 1.0, 1.0, 1.0]);
 }
