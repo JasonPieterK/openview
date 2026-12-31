@@ -134,7 +134,7 @@ pub fn field(ui: &mut Ui, pal: Palette, id: egui::Id, f: Field, text: &mut Strin
         .id(id.with("text"))
         .frame(egui::Frame::NONE)
         .font(ui_font(14.0))
-        .vertical_align(egui::Align::Center)
+        .align(egui::Align2::LEFT_CENTER)
         .min_size(vec2(0.0, place.height()))
         .text_color(if f.wrong { pal.down } else { pal.ink })
         .hint_text(egui::RichText::new(f.hint).color(pal.mute.gamma_multiply(0.7)))

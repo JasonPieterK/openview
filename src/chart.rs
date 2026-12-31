@@ -1386,6 +1386,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
     list.extend(level_tags);
+    if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
+        for (v, fill) in trade_lines::marks(t, pal, |v| scale.y(v)).into_iter().filter(|m| inside(m.0)) {
+            list.push(Tag { y: scale.y(v), text: label(v), name: String::new(), fill, ink: canvas::ink_on(fill) });
+        }
+    }
     let on_axis = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && !main.contains(p) && (axis.x_range().contains(p.x)));
     let finger = crate::kit::finger();
     let mut top = main.top();
@@ -1693,8 +1698,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if let Some(p) = hover {
         let i = index_at(p.x).round();
         let px = x(i);
-        paint.cursor.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
-        paint.cursor.draw(&painter, pos2(plot.left(), p.y), pos2(plot_right, p.y));
+        if !(cx.trade.is_some() && trade_lines::busy(&ctx, cx.index, p)) {
+            paint.cursor.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
+            paint.cursor.draw(&painter, pos2(plot.left(), p.y), pos2(plot_right, p.y));
+        }
         if i >= 0.0 && (i as usize) < n {
             hovered_index = i as usize;
         }
