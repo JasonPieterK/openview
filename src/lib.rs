@@ -2,6 +2,7 @@
 extern crate self as openview;
 
 pub mod agent;
+pub mod chart_set;
 pub mod cloud;
 pub mod core;
 pub mod errors;

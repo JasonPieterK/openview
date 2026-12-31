@@ -223,6 +223,16 @@ pub struct State {
     pub sound: bool,
     /// The phone only.
     pub vibrate: bool,
+    /// The Settings window's chart tabs, and the templates saved from them.
+    pub chart: crate::chart_set::ChartSet,
+    pub chart_templates: BTreeMap<String, crate::chart_set::Template>,
+    /// Which version last wrote `chart`; a file from before it has none.
+    #[serde(default = "no_chart_yet")]
+    pub chart_rev: u8,
+}
+
+fn no_chart_yet() -> u8 {
+    0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +333,9 @@ impl Default for State {
             archive: BTreeMap::new(),
             sound: true,
             vibrate: true,
+            chart: Default::default(),
+            chart_templates: BTreeMap::new(),
+            chart_rev: 1,
         }
     }
 }
@@ -372,6 +385,8 @@ impl State {
     pub fn sanitize(&mut self) {
         self.smc.sanitize();
         crate::upgrade::state(self);
+        crate::chart_set::upgrade(self);
+        self.chart.sanitize();
         self.tiles = self.tiles.take().filter(|t| t.valid());
         self.saved_tiles.retain(|_, t| t.valid());
         self.opening_tf = self.opening_tf.filter(|k| *k < crate::core::TIMEFRAMES.len());
