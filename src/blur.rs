@@ -3,7 +3,10 @@
 
 use eframe::egui::{self, Color32, ColorImage, Id, LayerId, Order, Rect};
 
-const SHRINK: usize = 6;
+/// How coarse the picture is: for popups, which show what is behind, and for the lock, which
+/// must not.
+const SHRINK: usize = 2;
+const LOCK_SHRINK: usize = 6;
 
 fn store() -> Id {
     Id::unique("blur-texture")
@@ -12,7 +15,7 @@ fn store() -> Id {
 pub fn request(ctx: &egui::Context) {
     let keep = ctx.clone();
     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {
-        let texture = keep.load_texture("blur", soften(&shot), egui::TextureOptions::LINEAR);
+        let texture = keep.load_texture("blur", lift(soften(&shot, SHRINK)), egui::TextureOptions::LINEAR);
         keep.data_mut(|d| d.insert_temp(store(), texture));
         keep.request_repaint();
     })));
@@ -55,7 +58,7 @@ pub fn locked(ctx: &egui::Context) -> Cover {
     }
     let keep = ctx.clone();
     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {
-        let texture = keep.load_texture("lock", soften(&soften(&shot)), egui::TextureOptions::LINEAR);
+        let texture = keep.load_texture("lock", soften(&soften(&shot, LOCK_SHRINK), LOCK_SHRINK), egui::TextureOptions::LINEAR);
         keep.data_mut(|d| d.insert_temp(picture, texture));
         keep.request_repaint();
     })));
@@ -81,14 +84,15 @@ pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("blur-layer"))).add(shape);
 }
 
-/// Menus and lists get the same glass as dialogs. The picture is taken in the frame that
-/// measures a menu, before it shows. Over a dialog they stay solid, for the dialog itself
+/// Menus and lists get the same glass as dialogs. Their picture is the one taken as the mouse
+/// button went down, before there was a menu: one taken later would be of the menu itself,
+/// and glass over that is a solid box. A menu opened by a key stays solid. Over a dialog they stay solid, for the dialog itself
 /// is not in the picture. `also`: something else on screen wants the picture. `boxes`: where
 /// the menus are drawn and how clear, those on their way out too. True while it is in use.
 pub fn menus(ctx: &egui::Context, on: bool, also: bool, boxes: &[(Rect, f32)]) -> bool {
     let menu = on && egui::Popup::is_any_open(ctx);
     let open = menu || on && also;
-    if open && !ready(ctx) {
+    if on && also && !ready(ctx) {
         let asked = Id::unique("blur-asked");
         let frame = ctx.cumulative_pass_nr();
         // Once per menu; where no picture can be taken they stay solid.
@@ -113,11 +117,18 @@ pub fn menus(ctx: &egui::Context, on: bool, also: bool, boxes: &[(Rect, f32)]) -
     open || on && !boxes.is_empty()
 }
 
+/// A little lighter than it was: a dark chart under glass would else read as a black box.
+fn lift(image: ColorImage) -> ColorImage {
+    let up = |v: u8| v.saturating_add(v / 3).saturating_add(14);
+    let pixels = image.pixels().iter().map(|c| Color32::from_rgb(up(c.r()), up(c.g()), up(c.b()))).collect();
+    ColorImage::new(image.resolution(), pixels)
+}
+
 /// Average blocks of pixels, then two box passes. This runs in the frame that opens
 /// the first popup, so it reads every other pixel and blurs one direction at a time.
-fn soften(image: &ColorImage) -> ColorImage {
+fn soften(image: &ColorImage, shrink: usize) -> ColorImage {
     let [w, h] = image.resolution();
-    let (sw, sh): (usize, usize) = ((w / SHRINK).max(1), (h / SHRINK).max(1));
+    let (sw, sh): (usize, usize) = ((w / shrink).max(1), (h / shrink).max(1));
     let average = |sum: [u32; 3], n: u32| Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8);
     let add = |sum: &mut [u32; 3], c: Color32| {
         sum[0] += u32::from(c.r());
@@ -128,8 +139,8 @@ fn soften(image: &ColorImage) -> ColorImage {
     for y in 0..sh {
         for x in 0..sw {
             let (mut sum, mut n) = ([0; 3], 0);
-            for j in (y * SHRINK..((y + 1) * SHRINK).min(h)).step_by(2) {
-                for i in (x * SHRINK..((x + 1) * SHRINK).min(w)).step_by(2) {
+            for j in (y * shrink..((y + 1) * shrink).min(h)).step_by(2) {
+                for i in (x * shrink..((x + 1) * shrink).min(w)).step_by(2) {
                     add(&mut sum, image.pixels()[j * w + i]);
                     n += 1;
                 }
@@ -165,7 +176,7 @@ mod tests {
     #[test]
     fn softening_shrinks_and_keeps_a_flat_colour() {
         let grey = Color32::from_rgb(40, 40, 40);
-        let out = soften(&ColorImage::filled([60, 31], grey));
+        let out = soften(&ColorImage::filled([60, 31], grey), LOCK_SHRINK);
         assert_eq!(out.resolution(), [10, 5]);
         assert!(out.pixels().iter().all(|&p| p == grey));
     }

@@ -568,7 +568,18 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         true => 0.94,
         false => 1.0,
     });
-    let clear = from.opacity(t);
+    // A box opened without a press has no picture yet. It stays unseen for the frames the
+    // picture takes, or it would be in it.
+    let now = ctx.cumulative_frame_nr();
+    let since_id = origin_id.with("since");
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        ctx.data_mut(|d| d.insert_temp(since_id, now));
+    }
+    let waiting = blur_on(ctx) && !blur::ready(ctx) && ctx.data(|d| d.get_temp::<u64>(since_id)).is_some_and(|s| now - s < 3);
+    if waiting {
+        ctx.request_repaint();
+    }
+    let clear = if waiting { 0.0 } else { from.opacity(t) };
     let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect();
@@ -2716,9 +2727,15 @@ impl App {
         let toast_up = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("toast-up"))) == Some(ctx.cumulative_pass_nr());
         let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
         let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up, &self.stage.glass(ctx)) || fading;
-        if self.shown == 0 && now != 0 {
+        // The press that opens a box or a menu is the last moment without it on screen.
+        let (pressed, held) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down() || i.pointer.any_released()));
+        if self.state.blur && pressed && now == 0 && !egui::Popup::is_any_open(ctx) {
             blur::request(ctx);
-        } else if now == 0 && !more {
+        } else if self.shown == 0 && now != 0 {
+            if !blur::ready(ctx) {
+                blur::request(ctx);
+            }
+        } else if now == 0 && !more && !held {
             blur::forget(ctx);
         }
         if new != 0 {
