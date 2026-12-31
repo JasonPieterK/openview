@@ -346,6 +346,10 @@ impl App {
                     self.state.hide_ticket = !ticket;
                     if !cfg!(target_os = "android") {
                         kit::toggle(ui, icon::BRIEFCASE, "Positions and history", "", &mut self.trade.prefs.panel);
+                        let mut order = self.trade.prefs.order && self.trade.prefs.seen;
+                        if kit::toggle(ui, icon::RECEIPT, "Order ticket", "Beside the chart", &mut order) {
+                            (self.trade.prefs.order, self.trade.prefs.seen) = (order, true);
+                        }
                     }
                 });
                 return;

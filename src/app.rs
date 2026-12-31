@@ -266,6 +266,7 @@ fn short(name: &str) -> String {
 enum Extra {
     Watchlist,
     Positions,
+    Order,
     Tools,
     Theme,
     Tags,
@@ -828,6 +829,7 @@ impl App {
                 Event::Specs(list) => self.specs(list),
                 Event::Account(a) => {
                     self.trade.one_click_follows(a.login);
+                    self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
                 }
                 Event::Positions(p) => self.trade.positions = p,
@@ -1065,7 +1067,7 @@ impl App {
             }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            const WANTED: [Extra; 11] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
@@ -1077,7 +1079,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                const ORDER: [Extra; 11] = [Order, Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1107,6 +1109,7 @@ impl App {
         match extra {
             Extra::Watchlist => self.panel_button(ui, pal, Card::Watch, menu),
             Extra::Positions => self.panel_button(ui, pal, Card::Trade, menu),
+            Extra::Order => self.panel_button(ui, pal, Card::Order, menu),
             Extra::Tools => self.panel_button(ui, pal, Card::Tools, menu),
             Extra::Theme => {
                 let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
@@ -2339,6 +2342,7 @@ impl App {
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
                     currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
+                    draft: if self.trade.draft.0 == key.0.name { self.trade.draft.1.clone() } else { Vec::new() },
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2470,6 +2474,7 @@ impl App {
             self.drawing_open,
             self.pine.is_some(),
             self.trade.has_edit(),
+            self.trade.sheet,
         ]
         .iter()
         .enumerate()
@@ -2495,6 +2500,7 @@ impl App {
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
         self.trade.close(on(10), on(11), on(12), on(13), on(18));
+        self.trade.sheet &= !on(19);
         self.trade.ask_one_click &= !on(14);
         self.news_open &= !on(15);
         self.drawing_open &= !on(16);
@@ -2686,6 +2692,8 @@ impl eframe::App for App {
         crate::canvas::begin(&self.state);
         let t = &self.state.chart.trading;
         theme::set_sides(t.sell, t.buy);
+        // Filled again below, while the ticket is open.
+        self.trade.draft.1.clear();
         self.news_tick(&ctx);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
@@ -2757,6 +2765,7 @@ impl eframe::App for App {
         self.ticket_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
         self.stops_window(&ctx, pal);
+        self.order_sheet(&ctx, pal);
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);

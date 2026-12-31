@@ -35,6 +35,7 @@ impl App {
             Card::Tools => self.state.show_tools && !self.home,
             Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
             Card::Watch => self.state.show_watch,
+            Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !self.home && !cfg!(target_os = "android"),
             Card::News | Card::Indicators => false,
         }
     }
@@ -44,6 +45,7 @@ impl App {
             Card::Tools => Some(&mut self.state.folded.tools),
             Card::Watch => Some(&mut self.state.folded.watch),
             Card::Trade => Some(&mut self.state.folded.trade),
+            Card::Order => Some(&mut self.state.folded.order),
             _ => None,
         }
     }
@@ -58,6 +60,7 @@ impl App {
             }
             Card::Watch => self.state.show_watch = shown,
             Card::Trade => self.trade.prefs.panel = shown,
+            Card::Order => (self.trade.prefs.order, self.trade.prefs.seen) = (shown, true),
             _ => {}
         }
     }
@@ -74,9 +77,10 @@ impl App {
         let (glyph, name) = match card {
             Card::Watch => (icon::SIDEBAR_SIMPLE, "Watchlist"),
             Card::Trade => (icon::BRIEFCASE, "Positions and history"),
+            Card::Order => (icon::RECEIPT, "Order ticket"),
             _ => (icon::PENCIL_RULER, "Drawing tools"),
         };
-        if card == Card::Trade && cfg!(target_os = "android") {
+        if matches!(card, Card::Trade | Card::Order) && cfg!(target_os = "android") {
             return;
         }
         let on = self.card_shown(card);
@@ -112,7 +116,7 @@ impl App {
         let Some(folded) = self.folded(card) else { return };
         let (away, back) = match card {
             Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
-            Card::Watch => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
+            Card::Watch | Card::Order => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
             _ => (icon::CARET_DOWN, icon::CARET_UP),
         };
         let (glyph, tip) = if *folded { (back, "Unfold") } else { (away, "Fold to a strip") };
@@ -160,6 +164,8 @@ impl App {
             Card::Tools if folded.tools => Some(if finger { [44.0; 2] } else { [20.0; 2] }),
             Card::Tools => Some(if finger { [56.0, 52.0] } else { [46.0, 40.0] }),
             Card::Watch if folded.watch => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Order if folded.order => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Order => Some([if finger { 320.0 } else { 276.0 }; 2]),
             Card::Trade if folded.trade => Some([if finger { 56.0 } else { 36.0 }; 2]),
             _ => None,
         };
@@ -212,6 +218,11 @@ impl App {
             Card::Trade => {
                 egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
             }
+            Card::Order if self.state.folded.order => {
+                self.fold_button(ui, pal, card, vec2(28.0, head_size().y));
+                self.order_strip(ui);
+            }
+            Card::Order => self.order_card(ui, pal, false),
             Card::Watch if self.state.folded.watch => self.watch_strip(ui, pal),
             Card::Watch => {
                 ui.horizontal(|ui| {

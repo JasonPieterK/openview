@@ -253,6 +253,7 @@ pub struct Folded {
     pub tools: bool,
     pub watch: bool,
     pub trade: bool,
+    pub order: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

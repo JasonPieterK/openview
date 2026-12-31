@@ -6,6 +6,9 @@ use std::collections::HashSet;
 use openview::mt5::{Account, Deal, Order, Position, Resting, Spec, MAGIC};
 use serde::{Deserialize, Serialize};
 
+#[path = "order_card.rs"]
+mod order_card;
+pub(crate) use order_card::Draft;
 #[path = "positions.rs"]
 mod positions;
 #[path = "stops_box.rs"]
@@ -42,6 +45,10 @@ pub(super) struct Prefs {
     stop_unit: openview::sides::Unit,
     /// The panel shows every trade, not one row for each symbol and side.
     every: bool,
+    /// The order ticket beside the chart is open. It shows once MetaTrader was ever there.
+    pub order: bool,
+    pub seen: bool,
+    ticket: order_card::Choices,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -52,7 +59,7 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, stop_unit: Default::default(), every: false }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, stop_unit: Default::default(), every: false, order: true, seen: false, ticket: Default::default() }
     }
 }
 
@@ -346,6 +353,11 @@ pub(super) struct Trading {
     pub ask_one_click: bool,
     /// The terminal's last answer on what an order would take.
     pub cost: Option<openview::mt5::Cost>,
+    form: order_card::Form,
+    /// The ticket's order on the chart of this symbol.
+    pub draft: (String, Vec<Draft>),
+    /// The ticket is open as a sheet, on a phone.
+    pub sheet: bool,
 }
 
 /// A typed amount of money; empty means none.

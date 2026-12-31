@@ -189,6 +189,8 @@ pub struct Trade {
     pub currency: String,
     /// Limit and stop orders waiting at the broker.
     pub resting: Vec<openview::mt5::Resting>,
+    /// The order being filled in.
+    pub draft: Vec<crate::app::trade::Draft>,
 }
 
 pub struct Ctx<'a> {
@@ -1387,6 +1389,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
     list.extend(level_tags);
     if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
+        for d in t.draft.iter().filter(|d| inside(d.at)) {
+            let y = scale.y(d.at);
+            extras::stroked(&painter, vec![pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(1.0, d.color), 1);
+            list.push(Tag { y, text: label(d.at), name: d.name.to_string(), fill: d.color, ink: canvas::ink_on(d.color) });
+        }
         for (v, fill) in trade_lines::marks(t, pal, |v| scale.y(v)).into_iter().filter(|m| inside(m.0)) {
             list.push(Tag { y: scale.y(v), text: label(v), name: String::new(), fill, ink: canvas::ink_on(fill) });
         }

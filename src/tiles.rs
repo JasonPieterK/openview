@@ -1,4 +1,4 @@
-//! The window's cards: tools at the left, watchlist at the right, positions along the
+//! The window's cards: tools at the left, watchlist and order ticket at the right, positions along the
 //! bottom, charts in the room between. The places are fixed; only their sizes change.
 //! A split shares its room between its children, so no card can ever lie over another.
 
@@ -13,10 +13,12 @@ pub enum Card {
     Indicators,
     Trade,
     Tools,
+    /// The order ticket.
+    Order,
 }
 
 /// Every card. A tree holds each of them exactly once; hidden ones take no room.
-pub const CARDS: [Card; 7] = [Card::Chart(0), Card::Chart(1), Card::Chart(2), Card::Chart(3), Card::Watch, Card::Trade, Card::Tools];
+pub const CARDS: [Card; 8] = [Card::Chart(0), Card::Chart(1), Card::Chart(2), Card::Chart(3), Card::Watch, Card::Trade, Card::Tools, Card::Order];
 
 impl Card {
     /// The smallest it is worth being, wide and tall.
@@ -26,6 +28,7 @@ impl Card {
             Card::Watch | Card::News | Card::Indicators => [200.0, 90.0],
             Card::Trade => [320.0, 90.0],
             Card::Tools => [40.0, 40.0],
+            Card::Order => [240.0, 90.0],
         }
     }
 }
@@ -96,7 +99,7 @@ impl Node {
         let row = |a, b| split(false, vec![(1.0, only(Card::Chart(a))), (1.0, only(Card::Chart(b)))]);
         let charts = split(true, vec![(1.0, row(0, 1)), (1.0, row(2, 3))]);
         // Shares are the pixels of a usual window, so they come out near these sizes.
-        let right = split(false, vec![(1120.0, charts), (270.0, only(Card::Watch))]);
+        let right = split(false, vec![(1120.0, charts), (270.0, only(Card::Watch)), (270.0, only(Card::Order))]);
         let above = split(false, vec![(1.0, only(Card::Tools)), (1.0, right)]);
         split(true, vec![(630.0, above), (TRADE_FLAT, only(Card::Trade))])
     }
@@ -115,6 +118,7 @@ impl Node {
     pub fn settled(mut self) -> Node {
         let standard = Node::standard();
         self.drop_old();
+        self.add_order();
         if self.like(&standard) && self.valid() { self } else { standard }
     }
 
@@ -148,6 +152,23 @@ impl Node {
                 *on = 0;
             }
             Node::Split { kids, .. } => kids.iter_mut().for_each(|k| k.node.drop_old()),
+        }
+    }
+
+    /// A tree from before the order ticket gets it, right of the watchlist.
+    fn add_order(&mut self) {
+        let mut all = Vec::new();
+        self.leaves(&mut all);
+        if !all.into_iter().flatten().any(|c| *c == Card::Order) {
+            self.beside_watch();
+        }
+    }
+
+    fn beside_watch(&mut self) {
+        let Node::Split { down, kids } = self else { return };
+        match kids.iter().position(|k| k.node == only(Card::Watch)) {
+            Some(at) if !*down => kids.insert(at + 1, Kid { share: 270.0, node: only(Card::Order) }),
+            _ => kids.iter_mut().for_each(|k| k.node.beside_watch()),
         }
     }
 
@@ -314,11 +335,15 @@ mod tests {
     }
 
     fn strips(c: Card) -> Option<[f32; 2]> {
-        (c == Card::Tools).then_some([46.0, 40.0])
+        match c {
+            Card::Tools => Some([46.0, 40.0]),
+            Card::Order => Some([276.0; 2]),
+            _ => None,
+        }
     }
 
     fn one_chart(c: Card) -> f32 {
-        if matches!(c, Card::Chart(1..)) { 0.0 } else { 1.0 }
+        if matches!(c, Card::Chart(1..) | Card::Order) { 0.0 } else { 1.0 }
     }
 
     fn at(tree: &Node, window: Area, open: Open, strip: Strip, card: Card) -> Area {
@@ -367,6 +392,18 @@ mod tests {
     }
 
     #[test]
+    fn the_order_ticket_stands_at_the_right_edge() {
+        let with = |c: Card| if matches!(c, Card::Chart(1..)) { 0.0 } else { 1.0 };
+        for wide in [1280.0, 1600.0, 2560.0] {
+            let window = [0.0, 0.0, wide, 820.0];
+            let [l, _, r, _] = at(&Node::standard(), window, &with, &strips, Card::Order);
+            assert_eq!((l, r), (wide - 276.0, wide));
+            let [l, _, r, _] = at(&Node::standard(), window, &with, &strips, Card::Watch);
+            assert!(r - l >= 200.0 && r == wide - 276.0 - GAP);
+        }
+    }
+
+    #[test]
     fn a_folded_card_is_a_strip_and_the_charts_take_the_rest() {
         let window = [0.0, 0.0, 1440.0, 820.0];
         let folded = |c: Card| match c {
@@ -396,10 +433,10 @@ mod tests {
         for step in 0..4000 {
             let (_, seams) = tree.solve(windows[next(4)], &all, &strips);
             tree.resize(&seams[next(seams.len())], next(1200) as f32 - 600.0);
-            let hidden = [CARDS[next(7)], CARDS[next(7)], CARDS[next(7)]];
+            let hidden = [CARDS[next(8)], CARDS[next(8)], CARDS[next(8)]];
             let part = next(100) as f32 / 100.0;
             let open = |c: Card| if c == hidden[0] { 0.0 } else if c == hidden[1] || c == hidden[2] { part } else { 1.0 };
-            let away = CARDS[next(7)];
+            let away = CARDS[next(8)];
             let folded = |c: Card| if c == away && !matches!(c, Card::Chart(_)) { Some([34.0, 34.0]) } else { strips(c) };
             check(&tree, windows[step % 4], &all, &strips);
             check(&tree, windows[step % 4], &open, &folded);
@@ -412,7 +449,10 @@ mod tests {
             match n {
                 Node::Cards { cards, on } if cards == &[Card::Watch] => (*cards, *on) = (vec![Card::Watch, Card::News, Card::Indicators], 1),
                 Node::Cards { .. } => {}
-                Node::Split { kids, .. } => kids.iter_mut().for_each(|k| tabbed(&mut k.node)),
+                Node::Split { kids, .. } => {
+                    kids.retain(|k| k.node != only(Card::Order));
+                    kids.iter_mut().for_each(|k| tabbed(&mut k.node));
+                }
             }
         }
         let mut n = Node::standard();

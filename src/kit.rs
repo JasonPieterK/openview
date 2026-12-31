@@ -93,6 +93,7 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "guards" => (icon::SHIELD_CHECK, "Closes everything at a limit"),
         "split" => (icon::ARROWS_SPLIT, "Three targets, a third each"),
         "ticket" => (icon::RECEIPT, "New order"),
+        "order" => (icon::RECEIPT, "Order ticket"),
         "stops" => (icon::CROSSHAIR, "Take profit and stop loss"),
         "update" => (icon::DOWNLOAD_SIMPLE, "OpenView"),
         _ => (icon::INFO, ""),

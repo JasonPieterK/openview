@@ -65,6 +65,10 @@ impl App {
                             self.state.dark = !self.state.dark;
                             ui.close();
                         }
+                        if !cfg!(target_os = "android") && item(ui, &format!("{}  {}", icon::RECEIPT, "Order ticket")) {
+                            self.trade.sheet = true;
+                            ui.close();
+                        }
                         let shown = |hidden: bool| if hidden { "Show" } else { "Hide" };
                         if item(ui, &format!("{}  {} indicator names", icon::TAG, shown(self.state.hide_tags))) {
                             self.state.hide_tags = !self.state.hide_tags;
