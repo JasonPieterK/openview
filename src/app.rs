@@ -349,12 +349,17 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
 
 /// An indicator's typed settings, by group: switches, menus, numbers and colours, the ones
 /// that belong together on one line.
-fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>) {
+fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>, columns: usize) {
     *values = openview::indicators::inputs::clean(specs, values);
+    let mut groups = Vec::new();
     let mut k = 0;
     while k < specs.len() {
+        let end = specs[k..].iter().position(|s| s.group != specs[k].group).map_or(specs.len(), |n| k + n);
+        groups.push((k, end));
+        k = end;
+    }
+    kit::wall(ui, columns, groups, |ui, (k, end)| {
         let group = specs[k].group;
-        let end = specs[k..].iter().position(|s| s.group != group).map_or(specs.len(), |n| k + n);
         // The first setting of each line.
         let lines: Vec<usize> = (k..end).filter(|&i| !specs[i].beside).collect();
         let until = |i: usize| (i + 1..end).find(|&j| !specs[j].beside).unwrap_or(end);
@@ -381,8 +386,7 @@ fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>) {
                 });
             }
         }
-        k = end;
-    }
+    });
 }
 
 /// The name of a setting, at the left of a column `wide` wide.
@@ -525,7 +529,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         frame.corner_radius.se = 0;
     }
     if blur::ready(ctx) && blur_on(ctx) {
-        frame.fill = frame.fill.gamma_multiply(0.82);
+        frame.fill = frame.fill.gamma_multiply(theme::GLASS);
     }
     let frame = frame.multiply_with_opacity(t);
     // A closing box keeps the size it had, though its content may already be gone.
@@ -537,16 +541,24 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         closing
     });
     let (glyph, sub) = kit::about(id);
-    let screen = ctx.content_rect().size();
+    let screen = ctx.content_rect();
+    let free = kit::free(ctx);
+    let side = kit::beside(ctx, id);
     // A sheet rises from the bottom; a box keeps its place.
-    let (anchor, y) = if phone {
-        (Align2::CENTER_BOTTOM, (1.0 - t) * 80.0)
+    let (anchor, at) = if phone {
+        (Align2::CENTER_BOTTOM, vec2(0.0, (1.0 - t) * 80.0))
     } else if short {
         // A low screen gives the box all of its height.
-        (Align2::CENTER_TOP, 4.0)
+        (Align2::CENTER_TOP, vec2(0.0, 4.0))
+    } else if side {
+        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0 + 24.0 * (1.0 - t), free.top() - screen.top() + 8.0))
     } else {
-        (anchor, y)
+        (anchor, vec2(0.0, y))
     };
+    let screen = screen.size();
+    // The frame and the header take the rest.
+    let high = if side { free.height() - 110.0 } else { screen.y - if short { 90.0 } else { 130.0 } };
+    kit::set_room(ctx, high);
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .title_bar(false)
@@ -555,7 +567,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .fade_out(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(anchor, [0.0, y])
+        .anchor(anchor, at)
         .show(ctx, |ui| {
             ui.set_opacity(t);
             if let Some(size) = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id)).filter(|_| closing) {
@@ -568,7 +580,6 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
-            let high = screen.y - if short { 90.0 } else { 130.0 };
             egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, body);
             if !closing {
                 let size = ui.min_size();
@@ -1545,8 +1556,9 @@ impl App {
             cats.extend(groups);
             // The rest, still there to add.
             cats.push("Archive");
-            // The list is as tall as its rows, up to this.
-            let tall = (ui.ctx().content_rect().height() - 290.0).clamp(300.0, 660.0);
+            // One height for every group, so the box keeps its size: all rows of "All", or
+            // what the screen has.
+            let rows = ALL.iter().filter(|i| !self.state.archived(i.id)).count().max(cats.len()) as f32;
             let q = self.query.to_lowercase();
             // Wide enough for "Moving averages".
             let side = 184.0;
@@ -1564,6 +1576,7 @@ impl App {
                     });
                 });
             }
+            let tall = (rows * (high + ui.spacing().item_spacing.y)).min(kit::rest(ui));
             ui.horizontal_top(|ui| {
                 if !small {
                 ui.vertical(|ui| {
@@ -1716,7 +1729,9 @@ impl App {
         });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let specs = def.and_then(|d| openview::indicators::specs(d.id));
-            kit::width(ui, if specs.is_some() { 460.0 } else { 420.0 });
+            // Long lists of settings take two columns where there is room.
+            let columns = if specs.is_some_and(|s| s.len() > 20) && kit::free(ui.ctx()).width() >= 1400.0 { 2 } else { 1 };
+            kit::width(ui, if columns == 2 { 900.0 } else if specs.is_some() { 460.0 } else { 420.0 });
             // Nothing to style: the colours are among the inputs, as on TradingView.
             let styled = !plots.is_empty() || boxes || !guides.is_empty() || study.levels.is_some();
             if !styled && *tab == 1 {
@@ -1730,7 +1745,8 @@ impl App {
             }
             ui.add_space(8.0);
             let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
-            let tall = (ui.ctx().content_rect().height() - 330.0).clamp(220.0, 560.0);
+            // Under the list: a line and the reset button.
+            let tall = kit::rest(ui) - 56.0;
             egui::ScrollArea::vertical().id_salt(("study", *tab)).max_height(tall).min_scrolled_height(tall).show(ui, |ui| match *tab {
                 0 => {
                     if !inputs.is_empty() {
@@ -1745,7 +1761,7 @@ impl App {
                         }
                     }
                     if let Some(specs) = specs {
-                        typed_inputs(ui, specs, &mut study.params);
+                        typed_inputs(ui, specs, &mut study.params, if *tab == 0 { columns } else { 1 });
                     }
                     if let Some(def) = def.filter(|_| specs.is_none()) {
                         study.params.resize(def.params.len(), 0.0);
@@ -1951,10 +1967,13 @@ impl App {
         let mut open = true;
         let smc = &mut self.state.smc;
         dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            let tall = ui.ctx().content_rect().height() - 160.0;
-            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                kit::width(ui, 520.0);
-                fib_controls(ui, &mut smc.fib_drawn);
+            let columns = if kit::beside(ui.ctx(), "fib") { 2 } else { 1 };
+            kit::width(ui, if columns == 2 { 1000.0 } else { 520.0 });
+            kit::wall(ui, columns, [true, false], |ui, layout| {
+                if layout {
+                    fib_controls(ui, &mut smc.fib_drawn);
+                    return;
+                }
                 kit::heading(ui, "Fibonacci levels");
                 if kit::phone(ui.ctx()) {
                     // Two lines a level: a phone has no room for five columns.
@@ -2361,7 +2380,7 @@ impl App {
         let first = self.label_focused != Some(i);
         self.label_focused = Some(i);
         egui::Area::new(egui::Id::unique("label-text")).order(egui::Order::Foreground).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            theme::solid(ui.style()).show(ui, |ui| {
                 let mut out = egui::TextEdit::singleline(&mut d.text).desired_width(220.0).hint_text("Label text").show(ui);
                 if first {
                     out.response.request_focus();
@@ -2429,7 +2448,7 @@ impl App {
         let new = now & !self.shown;
         if self.shown == 0 && now != 0 {
             blur::request(ctx);
-        } else if now == 0 {
+        } else if now == 0 && !blur::menus(ctx, self.state.blur) {
             blur::forget(ctx);
         }
         if new != 0 {
@@ -2684,7 +2703,7 @@ impl eframe::App for App {
             let mut back = false;
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                theme::solid(ui.style()).show(ui, |ui| {
                     // As wide as its words, but a long message wraps.
                     let words = self.toast_shown.0.as_deref().unwrap_or_default();
                     let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
@@ -2711,7 +2730,7 @@ impl eframe::App for App {
         }
         if !self.typed_tf.is_empty() {
             egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
             });
         }
         self.one_dialog(&ctx);

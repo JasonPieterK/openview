@@ -6,6 +6,8 @@ use serde::Deserialize;
 const FROM: &str = "https://biquote.io/api/calendar";
 /// The countries whose releases move the markets this app shows.
 pub const MAJOR: &str = "US,EU,GB,JP,CN";
+/// The other big currencies' countries, for a symbol such as AUDUSD.
+const MORE: &str = "AU,NZ,CA,CH";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -134,67 +136,124 @@ pub fn reading(e: &Event) -> Option<(&'static str, Vec<(&str, i8)>)> {
     Some((words, moves))
 }
 
-/// The symbol the news list is narrowed to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
+/// A market the news list is narrowed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Market {
     Gold,
     Btc,
     Oil,
-    Eur,
-    Gbp,
-    Jpy,
-    Cny,
+    /// A currency on its own.
+    Money(String),
+    /// Two currencies, the first priced in the second.
+    Pair(String, String),
+    /// A share, an index or anything else priced in this currency.
+    Shares(String),
 }
 
-pub const TABS: [(Tab, &str); 7] = [(Tab::Gold, "Gold"), (Tab::Btc, "BTC"), (Tab::Oil, "US Oil"), (Tab::Eur, "EUR"), (Tab::Gbp, "GBP"), (Tab::Jpy, "JPY"), (Tab::Cny, "CNY")];
+/// The quick picks above the list.
+pub fn quick() -> [(Market, &'static str); 7] {
+    let money = |c: &str| Market::Money(c.into());
+    [(Market::Gold, "Gold"), (Market::Btc, "BTC"), (Market::Oil, "US Oil"), (money("EUR"), "EUR"), (money("GBP"), "GBP"), (money("JPY"), "JPY"), (money("CNY"), "CNY")]
+}
 
-impl Tab {
-    /// Its name on the arrows: one of `MARKETS`, or a currency.
-    fn market(self) -> &'static str {
+/// Currencies a pair may be made of. The feed lists those of `MAJOR` and `MORE`.
+const CURRENCIES: [&str; 20] = ["USD", "EUR", "GBP", "JPY", "CNY", "CNH", "AUD", "NZD", "CAD", "CHF", "SEK", "NOK", "DKK", "SGD", "HKD", "IDR", "MXN", "ZAR", "TRY", "PLN"];
+
+fn currency(text: &str) -> Option<String> {
+    let c = CURRENCIES.iter().find(|c| text.eq_ignore_ascii_case(c))?;
+    // The yuan traded abroad moves on the same releases.
+    Some(if *c == "CNH" { "CNY" } else { c }.into())
+}
+
+/// An index by the name brokers give it, and the currency it is priced in.
+const INDICES: [(&str, &str); 17] = [
+    ("GER", "EUR"), ("DE30", "EUR"), ("DE40", "EUR"), ("DAX", "EUR"), ("FRA", "EUR"), ("CAC", "EUR"), ("EU50", "EUR"), ("EUSTX", "EUR"), ("STOXX", "EUR"), ("ESP35", "EUR"),
+    ("UK100", "GBP"), ("FTSE", "GBP"), ("JP225", "JPY"), ("JPN", "JPY"), ("NIKKEI", "JPY"), ("CHINA", "CNY"), ("CN50", "CNY"),
+];
+
+/// What a symbol's news is, from its name. Brokers add their own suffixes.
+pub fn market_of(name: &str, crypto: bool) -> Market {
+    let n: String = name.to_uppercase().trim_start_matches(['#', '.']).into();
+    let starts = |words: &[&str]| words.iter().any(|w| n.starts_with(w));
+    // Silver, platinum and tokens of gold follow the same releases as gold.
+    if starts(&["XAU", "GOLD", "XAG", "SILVER", "XPT", "XPD", "PAXG", "XAUT"]) {
+        return Market::Gold;
+    }
+    if starts(&["USOIL", "UKOIL", "XTI", "XBR", "WTI", "BRENT", "OILCASH", "USCRUDE", "UKCRUDE", "CRUDE"]) {
+        return Market::Oil;
+    }
+    if crypto || starts(&["BTC", "XBT", "ETH", "SOL", "XRP", "LTC", "BNB", "DOGE", "ADA"]) {
+        return Market::Btc;
+    }
+    if let Some((base, quote)) = n.get(..3).and_then(currency).zip(n.get(3..6).and_then(currency)) {
+        return Market::Pair(base, quote);
+    }
+    if let Some(c) = currency(&n) {
+        return Market::Money(c);
+    }
+    Market::Shares(INDICES.iter().find(|i| n.starts_with(i.0)).map_or("USD", |i| i.1).into())
+}
+
+impl Market {
+    /// Its column in `MARKETS`.
+    fn column(&self) -> Option<usize> {
         match self {
-            Tab::Gold => "Gold",
-            Tab::Btc => "BTC",
-            Tab::Oil => "Oil",
-            Tab::Eur => "EUR",
-            Tab::Gbp => "GBP",
-            Tab::Jpy => "JPY",
-            Tab::Cny => "CNY",
+            Market::Gold => Some(1),
+            Market::Oil => Some(2),
+            Market::Btc => Some(3),
+            _ => None,
         }
     }
 
-    fn currency(self) -> bool {
-        !MARKETS.contains(&self.market())
-    }
-
-    /// Whether this release is news for the symbol.
-    pub fn lists(self, e: &Event) -> bool {
+    /// Whether this release is news for the market.
+    pub fn lists(&self, e: &Event) -> bool {
         let us = e.country_code == "US";
-        // A currency trades against the dollar, so the big US releases move it too.
-        if self.currency() {
-            return e.currency == self.market() || (us && e.weight() == 3);
-        }
+        // Everything else is priced against the dollar, so the big US releases move it too.
+        let big = us && e.weight() == 3;
+        let column = match self {
+            Market::Money(c) | Market::Shares(c) => return e.currency == *c || big,
+            Market::Pair(a, b) => return e.currency == *a || e.currency == *b || big,
+            Market::Gold => 1,
+            Market::Oil => 2,
+            Market::Btc => 3,
+        };
         let name = e.name.to_lowercase();
-        if self == Tab::Oil && (name.contains("opec") || name.contains("crude")) {
+        if *self == Market::Oil && (name.contains("opec") || name.contains("crude")) {
             return true;
         }
-        let column = MARKETS.iter().position(|m| *m == self.market()).unwrap_or(0);
         match Kind::of(&e.name) {
             Some(kind) => us && kind.above()[column] != 0,
             // A big release or speech of no known kind still shakes gold and bitcoin.
-            None => us && e.weight() == 3 && self != Tab::Oil,
+            None => big && *self != Market::Oil,
         }
     }
 }
 
-/// `reading`, with only the arrows that concern this symbol.
-pub fn reading_for(e: &Event, tab: Tab) -> Option<(&'static str, Vec<(&str, i8)>)> {
-    let (words, mut moves) = reading(e)?;
+/// `reading`, with only the arrows that concern this market. A pair gets an arrow of its
+/// own: up with its first currency, down with its second.
+pub fn reading_for(e: &Event, market: &Market) -> Option<(&'static str, Vec<(String, i8)>)> {
+    let (words, moves) = reading(e)?;
     if moves.is_empty() {
-        return Some((words, moves));
+        return Some((words, Vec::new()));
     }
-    moves.retain(|m| m.0 == tab.market() || (tab.currency() && m.0 == "USD"));
-    (!moves.is_empty()).then_some((words, moves))
+    let of = |name: &str| moves.iter().find(|m| m.0 == name).map(|m| m.1);
+    let own = match market {
+        Market::Money(c) => of(c).map(|way| (c.clone(), way)).or_else(|| of("USD").map(|way| ("USD".into(), way))),
+        Market::Pair(a, b) => of(a).or_else(|| of(b).map(|way| -way)).map(|way| (format!("{a}{b}"), way)),
+        // What a release does to one share or index has no clear pattern: only its currency.
+        Market::Shares(c) => of(c).map(|way| (c.clone(), way)),
+        _ => market.column().and_then(|k| of(MARKETS[k]).map(|way| (MARKETS[k].to_string(), way))),
+    };
+    own.map(|m| (words, vec![m]))
+}
+
+/// Symbols whose name fits what was typed: the ones that start with it first.
+pub fn search<'a>(names: impl Iterator<Item = &'a String>, typed: &str, most: usize) -> Vec<&'a String> {
+    let q = typed.trim().to_uppercase();
+    let mut found: Vec<&String> = names.filter(|n| n.to_uppercase().contains(&q)).collect();
+    found.sort_by_key(|n| (!n.to_uppercase().starts_with(&q), n.len()));
+    found.truncate(most);
+    found
 }
 
 pub fn parse(json: &[u8]) -> Result<Vec<Event>, String> {
@@ -209,14 +268,21 @@ pub fn fetch() -> Result<Vec<Event>, String> {
     if std::env::var_os("OPENVIEW_DEMO").is_some() {
         return Ok(sample(chrono::Utc::now()));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).tls_config(crate::feed::tls()).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(15))).tls_config(crate::feed::tls()).build().into();
     let day = |d: i64| (chrono::Utc::now() + chrono::Duration::days(d)).format("%Y-%m-%d").to_string();
     let get = |url: String| {
         let mut r = agent.get(&url).call().map_err(|e| e.to_string())?;
         r.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(|e| e.to_string())
     };
-    // The feed's own default range is the fallback should it refuse the dates.
-    let body = get(format!("{FROM}?from={}&to={}&countries={MAJOR}", day(-7), day(8))).or_else(|_| get(FROM.into())).map_err(|e| format!("The news could not be loaded. {e}"))?;
+    let (from, to) = (day(-7), day(8));
+    // Should the feed refuse the smaller countries or the dates, ask for less. One that
+    // does not answer at all is not asked three times: the whole wait stays under half a minute.
+    let since = std::time::Instant::now();
+    let again = |e: String, url: String| if since.elapsed().as_secs() < 8 { get(url) } else { Err(e) };
+    let body = get(format!("{FROM}?from={from}&to={to}&countries={MAJOR},{MORE}"))
+        .or_else(|e| again(e, format!("{FROM}?from={from}&to={to}&countries={MAJOR}")))
+        .or_else(|e| again(e, FROM.into()))
+        .map_err(|e| format!("The news could not be loaded. {e}"))?;
     parse(&body)
 }
 
@@ -273,16 +339,46 @@ mod tests {
     #[test]
     fn each_symbol_gets_its_own_news() {
         let v = sample(chrono::Utc::now());
-        let names = |tab: Tab| v.iter().filter(|e| tab.lists(e)).map(|e| e.name.as_str()).collect::<Vec<_>>();
-        assert_eq!(names(Tab::Gold), ["Initial Jobless Claims", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
-        assert_eq!(names(Tab::Btc), names(Tab::Gold));
-        assert_eq!(names(Tab::Oil), ["EIA Crude Oil Inventories", "Initial Jobless Claims", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        let names = |m: Market| v.iter().filter(|e| m.lists(e)).map(|e| e.name.as_str()).collect::<Vec<_>>();
+        let money = |c: &str| Market::Money(c.into());
+        assert_eq!(names(Market::Gold), ["Initial Jobless Claims", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(Market::Btc), names(Market::Gold));
+        assert_eq!(names(Market::Oil), ["EIA Crude Oil Inventories", "Initial Jobless Claims", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
         // Its own releases and the big US ones; a medium US one is left out.
-        assert_eq!(names(Tab::Eur), ["CPI y/y", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
-        assert_eq!(names(Tab::Jpy), ["CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(money("EUR")), ["CPI y/y", "CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(money("JPY")), ["CPI y/y", "Non Farm Payrolls", "Fed Interest Rate Decision"]);
+        assert_eq!(names(market_of("EURJPY", false)), names(money("EUR")));
         let cpi = v.iter().find(|e| e.name == "CPI y/y" && e.country_code == "US").unwrap();
-        assert_eq!(reading_for(cpi, Tab::Gold).unwrap().1, vec![("Gold", -1)]);
-        assert_eq!(reading_for(cpi, Tab::Eur).unwrap().1, vec![("USD", 1)]);
-        assert!(reading_for(cpi, Tab::Oil).is_none());
+        let arrows = |m: Market| reading_for(cpi, &m).map(|r| r.1);
+        assert_eq!(arrows(Market::Gold), Some(vec![("Gold".into(), -1)]));
+        assert_eq!(arrows(money("EUR")), Some(vec![("USD".into(), 1)]));
+        // The dollar up is EURUSD down and USDJPY up.
+        assert_eq!(arrows(market_of("EURUSDm", false)), Some(vec![("EURUSD".into(), -1)]));
+        assert_eq!(arrows(market_of("USDJPY", false)), Some(vec![("USDJPY".into(), 1)]));
+        assert_eq!(arrows(market_of("US500", false)), Some(vec![("USD".into(), 1)]));
+        assert!(arrows(Market::Oil).is_none());
+    }
+
+    #[test]
+    fn any_symbol_has_a_market() {
+        for name in ["XAUUSD.sc", "GOLD.i#", "XAGUSD", "PAXGUSDT"] {
+            assert_eq!(market_of(name, name.ends_with('T')), Market::Gold, "{name}");
+        }
+        assert_eq!(market_of("USOIL.i", false), Market::Oil);
+        assert_eq!(market_of("DOTUSDT", true), Market::Btc);
+        assert_eq!(market_of("audcad.r", false), Market::Pair("AUD".into(), "CAD".into()));
+        assert_eq!(market_of("USDCNH", false), Market::Pair("USD".into(), "CNY".into()));
+        assert_eq!(market_of("gbp", false), Market::Money("GBP".into()));
+        assert_eq!(market_of("GER40.cash", false), Market::Shares("EUR".into()));
+        assert_eq!(market_of("#AAPL", false), Market::Shares("USD".into()));
+        // Not on a letter's edge: no panic.
+        assert_eq!(market_of("¥€$é", false), Market::Shares("USD".into()));
+    }
+
+    #[test]
+    fn search_puts_names_that_start_with_it_first() {
+        let names: Vec<String> = ["CHFUSD", "USDJPY.i", "USDJPY", "AUDUSD", "GOLD"].map(String::from).to_vec();
+        assert_eq!(search(names.iter(), " usd ", 3), ["USDJPY", "USDJPY.i", "CHFUSD"]);
+        assert!(search(names.iter(), "zzz", 3).is_empty());
     }
 }

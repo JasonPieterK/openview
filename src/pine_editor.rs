@@ -66,11 +66,10 @@ impl App {
         let mut open = true;
         let mut save = false;
         dialog(ctx, "Pine Script", "pine", 1.0, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            let screen = ui.ctx().content_rect().size();
-            ui.set_width((screen.x - 48.0).min(720.0));
+            kit::width(ui, 720.0);
             ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));
-            egui::ScrollArea::vertical().max_height((screen.y - 280.0).clamp(160.0, 440.0)).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height((kit::rest(ui) - if editor.error.is_empty() { 48.0 } else { 96.0 }).min(620.0)).auto_shrink([false, false]).show(ui, |ui| {
                 crate::theme::need_glyphs(ui.ctx(), &editor.code);
                 ui.add(egui::TextEdit::multiline(&mut editor.code).code_editor().desired_rows(20).desired_width(f32::INFINITY).hint_text("//@version=5\nindicator(\"My EMA\", overlay=true)\nplot(ta.ema(close, 20))"));
             });

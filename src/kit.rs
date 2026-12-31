@@ -20,6 +20,54 @@ pub fn short(ctx: &egui::Context) -> bool {
     ctx.viewport_rect().height() < SHORT
 }
 
+/// Popups that change what the chart shows, or list much, sit at the right of a large
+/// screen, so that the chart stays in sight. Questions and small forms stay in the middle.
+pub fn beside(ctx: &egui::Context, id: &str) -> bool {
+    matches!(id, "news" | "indicators" | "settings" | "fib" | "colours" | "levels" | "drawing" | "pine") && free(ctx).width() >= SIDE && !short(ctx)
+}
+
+/// From this width there is room for a popup beside the chart.
+pub const SIDE: f32 = 1200.0;
+
+/// Where popups may go: between the top bar and the status bar, once those are known.
+pub fn free(ctx: &egui::Context) -> Rect {
+    let screen = ctx.content_rect();
+    ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("free-room"))).filter(|r| screen.contains_rect(*r)).unwrap_or(screen)
+}
+
+pub fn set_free(ctx: &egui::Context, room: Rect) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("free-room"), room));
+}
+
+/// The height left in a popup's body under what it holds so far, for a list of its own.
+pub fn rest(ui: &Ui) -> f32 {
+    let all: f32 = ui.ctx().data(|d| d.get_temp(egui::Id::unique("body-room"))).unwrap_or(400.0);
+    (all - ui.min_rect().height() - ui.spacing().item_spacing.y).max(120.0)
+}
+
+pub fn set_room(ctx: &egui::Context, high: f32) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("body-room"), high));
+}
+
+/// Columns filled like a wall: each item goes where the wall is lowest.
+pub fn wall<T>(ui: &mut Ui, count: usize, items: impl IntoIterator<Item = T>, mut show: impl FnMut(&mut Ui, T)) {
+    if count < 2 {
+        items.into_iter().for_each(|item| show(ui, item));
+        return;
+    }
+    ui.columns(count, |c| {
+        for item in items {
+            let at = lowest(c.iter().map(|ui| ui.cursor().top()));
+            show(&mut c[at], item);
+        }
+    });
+}
+
+/// The first of the smallest.
+fn lowest(tops: impl Iterator<Item = f32>) -> usize {
+    tops.enumerate().fold((0, f32::INFINITY), |best, (k, top)| if top < best.1 - 0.5 { (k, top) } else { best }).0
+}
+
 /// A touch screen: things to press are made for a finger.
 pub fn finger() -> bool {
     cfg!(target_os = "android")
@@ -307,6 +355,13 @@ pub fn width(ui: &mut Ui, want: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wall_grows_where_it_is_lowest() {
+        assert_eq!(super::lowest([10.0, 10.0, 10.0].into_iter()), 0);
+        assert_eq!(super::lowest([90.0, 40.0, 40.2].into_iter()), 1);
+        assert_eq!(super::lowest([90.0, 40.0, 10.0].into_iter()), 2);
+    }
+
     #[test]
     fn every_popup_has_an_icon() {
         for id in ["app-settings", "indicators", "settings", "alert", "fib", "news", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "update"] {

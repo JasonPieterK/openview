@@ -148,6 +148,7 @@ impl App {
     pub(super) fn cards(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let all = ui.available_rect_before_wrap();
         ui.allocate_rect(all, Sense::hover());
+        kit::set_free(ui.ctx(), all);
         let open = self.openness(ui.ctx());
         let folded = self.state.folded;
         // Standing, then lying flat. Thicker for a finger.
