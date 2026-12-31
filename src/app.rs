@@ -277,11 +277,6 @@ fn short(name: &str) -> String {
 /// The buttons at the right of the top bar, beside the gear.
 #[derive(Clone, Copy, PartialEq)]
 enum Extra {
-    Watchlist,
-    Positions,
-    Order,
-    Tools,
-    Theme,
     Tags,
     Layouts,
     Setup,
@@ -580,7 +575,11 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         frame.corner_radius.se = 0;
     }
     // A little of the window shows through; with nothing blurred behind it, only a very little.
-    frame.fill = frame.fill.gamma_multiply(if blur::ready(ctx) && blur_on(ctx) { theme::GLASS } else { 0.94 });
+    frame.fill = frame.fill.gamma_multiply(match blur_on(ctx) {
+        true if blur::ready(ctx) => theme::GLASS,
+        true => 0.94,
+        false => 1.0,
+    });
     let clear = from.opacity(t);
     let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
@@ -1053,10 +1052,7 @@ impl App {
                     if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                         self.settings = self.settings.is_none().then_some(self.settings_page);
                     }
-                    let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
-                    if tool_button(ui, pal, glyph, tip, false) {
-                        self.state.dark = !self.state.dark;
-                    }
+                    self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
                 });
                 return;
             }
@@ -1101,11 +1097,7 @@ impl App {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            if named(ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert"), "Price alert").clicked() {
-                self.alert_open = true;
-                let key = self.key(i);
-                self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
-            }
+            self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
             let replaying = self.views[i].replay.is_some() || self.views[i].pick;
             if named(ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there"), "Replay").clicked() {
                 let v = &mut self.views[i];
@@ -1120,7 +1112,7 @@ impl App {
             }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 8] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags];
+            const WANTED: [Extra; 3] = [Layouts, Setup, Tags];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
@@ -1131,7 +1123,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 8] = [Order, Watchlist, Positions, Tools, Theme, Tags, Layouts, Setup];
+                const ORDER: [Extra; 3] = [Tags, Layouts, Setup];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1152,15 +1144,6 @@ impl App {
         let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
         let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
         match extra {
-            Extra::Watchlist => self.panel_button(ui, pal, Card::Watch, menu),
-            Extra::Positions => self.panel_button(ui, pal, Card::Trade, menu),
-            Extra::Order => self.panel_button(ui, pal, Card::Order, menu),
-            Extra::Tools => self.panel_button(ui, pal, Card::Tools, menu),
-            Extra::Theme => {
-                let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
-                let hit = if menu { item(ui, glyph, tip) } else { tool_button(ui, pal, glyph, tip, false) };
-                self.state.dark ^= hit;
-            }
             Extra::Tags => {
                 let hidden = self.state.hide_tags;
                 let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
@@ -1652,19 +1635,12 @@ impl App {
                         self.press_lock(&ctx);
                     }
                 }
-                if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
-                    self.account_open = !self.account_open;
-                }
-                if !cfg!(target_os = "android") && !self.home && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
-                    self.flip(Card::Trade);
-                }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;
                 let label = if trading { "Agent can trade" } else if self.state.agent_control { "Agent on" } else { "Agent" };
                 let color = if trading { theme::SELL } else if self.state.agent_control { pal.accent } else { pal.mute };
                 if ui.button(RichText::new(format!("{}  {label}", icon::ROBOT)).size(12.0).color(color)).on_hover_text("Let an agent control the app, and see what it did").clicked() {
                     self.agent_open = !self.agent_open;
                 }
-                self.alerts_menu(ui, waiting);
             });
         });
     }
@@ -1690,7 +1666,7 @@ impl App {
                 None => format!("{glyph} {name}: {short}"),
             };
             let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
-            let text = if off.is_some() { &format!("{text}\nSwitched in Settings, OpenView, General.") } else { text };
+            let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
             let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
             home::pill(ui, glyph, rest, color, false).on_hover_text(text);
         }
@@ -1699,8 +1675,14 @@ impl App {
     /// The waiting and reached alerts, each with its delete button.
     fn alerts_menu(&mut self, ui: &mut egui::Ui, waiting: usize) {
         ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
+            if !self.home && ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
+                self.alert_open = true;
+                let key = self.key(self.active);
+                self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
+                ui.close();
+            }
             if self.state.alerts.is_empty() {
-                ui.label(if phone::compact(ui.ctx()) { "No alerts. Hold on the chart to set one." } else { "No alerts. Use Alert in the top bar." });
+                ui.label(if phone::compact(ui.ctx()) { "No alerts. Hold on the chart to set one." } else { "No alerts yet." });
             }
             let mut remove = None;
             let high = ui.ctx().content_rect().height() - 100.0;
@@ -2751,8 +2733,9 @@ impl App {
     fn one_dialog(&mut self, ctx: &egui::Context) {
         let now = self.open_dialogs();
         let new = now & !self.shown;
+        let toast_up = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("toast-up"))) == Some(ctx.cumulative_pass_nr());
         let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
-        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open(), &self.stage.glass(ctx)) || fading;
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up, &self.stage.glass(ctx)) || fading;
         if self.shown == 0 && now != 0 {
             blur::request(ctx);
         } else if now == 0 && !more {
@@ -3026,10 +3009,17 @@ impl eframe::App for App {
         }
         let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live);
         if t > 0.0 {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-up"), pass));
             let mut back = false;
             let shown = egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).fade_in(false).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                theme::solid(ui.style()).show(ui, |ui| {
+                let glass = self.state.blur && blur::ready(ui.ctx());
+                let mut frame = theme::solid(ui.style());
+                if glass {
+                    frame.fill = frame.fill.gamma_multiply(theme::GLASS);
+                }
+                frame.show(ui, |ui| {
                     // As wide as its words, but a long message wraps.
                     let words = self.toast_shown.0.as_deref().unwrap_or_default();
                     let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
@@ -3050,7 +3040,11 @@ impl eframe::App for App {
                     }
                 });
             });
-            motion::slide(&shown.response, vec2(40.0 * (1.0 - t), 0.0));
+            let by = vec2(40.0 * (1.0 - t), 0.0);
+            motion::slide(&shown.response, by);
+            if self.state.blur {
+                blur::paint(&ctx, shown.response.rect.translate(by), ctx.global_style().visuals.menu_corner_radius.nw, t);
+            }
             // `offer` is None once the time is up, so a fading button does nothing.
             if back && offer.is_some() {
                 if let Some((key, list, _)) = self.wiped.take() {

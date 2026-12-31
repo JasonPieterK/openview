@@ -769,7 +769,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 // Both lines wrap, so a small chart shows them whole.
                 let waits = why == openview::errors::NO_TICKS || why == openview::errors::TICKS_ON_PC;
                 let (head, note) = if why == openview::mt5::CHARTS_OFF {
-                    ("MT5 charts are off".into(), "Turn them on in Settings, OpenView, General.")
+                    ("MT5 charts are off".into(), "Turn them on in Settings, MetaTrader.")
                 } else if waits { ("No candles here yet".into(), why) } else { (format!("{source} has no candles for this timeframe"), "Try a smaller timeframe.") };
                 let lines = [(head, bold(14.0), pal.ink), (note.to_string(), ui_font(12.0), pal.mute)].map(|(text, font, ink)| {
                     let mut job = egui::text::LayoutJob::simple(text, font, ink, (rect.width() - 24.0).max(60.0));
@@ -1433,17 +1433,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         top += canvas::units(&painter, &paint, axis, &pane.symbol.name);
     }
     extras::tags(&painter, side, list, top, main.bottom());
-    if set.scales.modes.now(on_axis, finger) {
-        let corner = Rect::from_x_y_ranges(axis.x_range(), rect.bottom() - time_h..=rect.bottom());
-        let (auto, log) = canvas::modes(ui, pal, corner, id, view.manual.is_none() && pane.ratio.is_none(), pane.log);
-        if auto {
-            // Off a locked or a stretched scale, back to the automatic one; else it stays as it is.
-            let locked = pane.ratio.take().is_some();
-            view.manual = if view.manual.is_none() && !locked { Some((lo, hi)) } else { None };
-        }
-        pane.log ^= log;
-    }
-
     // Choosing where replay starts: what would be hidden is greyed.
     if view.pick {
         if let Some(p) = hover {

@@ -12,7 +12,7 @@ pub(super) const TABS: [(&str, &str); 7] = [
     (icon::TEXT_ALIGN_LEFT, "Status line"),
     (icon::RULER, "Scales and lines"),
     (icon::PENCIL_SIMPLE, "Canvas"),
-    (icon::TREND_UP, "Trading"),
+    (icon::TREND_UP, "Orders"),
     (icon::ALARM, "Alerts"),
     (icon::CALENDAR_BLANK, "Events"),
 ];
@@ -393,7 +393,6 @@ impl App {
             if side == 0 {
                 kit::group(ui, "PRICE SCALE", |ui| {
                     named_line(ui, "Currency and Unit", |ui| shows(ui, "units", &mut s.units));
-                    named_line(ui, "Scale modes (A and L)", |ui| shows(ui, "modes", &mut s.modes));
                     let locked = &mut self.state.layout.panes[self.active].ratio;
                     let mut on = locked.is_some();
                     let mut value = locked.unwrap_or(ratio);

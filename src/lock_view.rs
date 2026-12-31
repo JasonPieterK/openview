@@ -473,9 +473,8 @@ impl App {
         }
     }
 
-    /// Settings, OpenView, General.
-    pub(super) fn general_page(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// Settings, MetaTrader.
+    pub(super) fn metatrader_page(&mut self, ui: &mut egui::Ui) {
         settings::two(ui, |ui, side| {
             if side == 0 {
                 kit::group(ui, "MetaTrader 5", |ui| {
@@ -499,9 +498,23 @@ impl App {
                 if !note.is_empty() {
                     ui.add(egui::Label::new(RichText::new(note).size(12.0)).wrap());
                 }
-                self.currency_group(ui);
                 return;
             }
+            kit::group(ui, "Account", |ui| {
+                let now = self.trade.account.as_ref().map_or("None connected".to_string(), |a| format!("{} · {}", a.login, a.server));
+                if kit::link(ui, icon::ARROWS_LEFT_RIGHT, "Switch account", &now) {
+                    self.switching.open = true;
+                    self.settings = None;
+                }
+            });
+        });
+    }
+
+    /// Settings, Child lock.
+    pub(super) fn lock_page(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.scope(|ui| {
+            ui.set_max_width(ui.available_width().min(460.0));
             let set = self.guard.lock.has_pin();
             kit::group(ui, "Child lock", |ui| {
                 let only = self.guard.lock.trading_only();
