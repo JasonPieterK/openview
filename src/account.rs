@@ -52,6 +52,7 @@ pub(super) struct TwoStep {
 pub(super) struct Offer {
     bars: HashMap<Key, Vec<Bar>>,
     quotes: HashMap<Symbol, (f64, f64)>,
+    pub pc: Option<cloud::PcAccount>,
 }
 
 pub(super) enum Told {
@@ -116,6 +117,8 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
     let mut stamp = String::new();
     let mut checked = Instant::now();
     let mut sent_charts = Vec::new();
+    let mut sent_pc = false;
+    let mut sent_login = 0;
     tell(Told::Who(c.session.as_ref().map(|s| s.email.clone())));
     for job in jobs {
         let signed_before = c.session.is_some();
@@ -273,8 +276,19 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
                         }
                     }
                 }
+                let has = offer.as_ref().is_some_and(|o| o.pc.is_some());
+                // Switched off since: what went up is written over, not left behind.
+                if sent_pc && !has {
+                    cloud::forget_phone(&mut c)?;
+                    sent_pc = false;
+                }
                 if let Some(o) = offer {
-                    tell(Told::Wanted(cloud::serve_phone(&mut c, &o.bars, &o.quotes, &mut sent_charts)?));
+                    let login = o.pc.as_ref().map_or(0, |p| p.login);
+                    if std::mem::replace(&mut sent_login, login) != login {
+                        sent_charts.clear();
+                    }
+                    tell(Told::Wanted(cloud::serve_phone(&mut c, &o.bars, &o.quotes, &mut sent_charts, o.pc.as_ref())?));
+                    sent_pc |= has;
                 }
                 Ok(())
             })(),
@@ -323,11 +337,32 @@ impl App {
                     Offer {
                         bars: self.bars.iter().filter(|(k, _)| k.0.src == Source::Mt5 && a.wanted.charts.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
                         quotes: self.quotes.iter().filter(|(s, _)| s.src == Source::Mt5 && self.trade.specs.get(&s.name).is_none_or(|x| x.live != Some(false))).map(|(s, q)| (s.clone(), *q)).collect(),
+                        pc: (self.state.phone_account || self.state.phone_switch).then(|| cloud::PcAccount {
+                            account: self.trade.account.clone().filter(|_| self.state.phone_account),
+                            positions: if self.state.phone_account { self.trade.positions.clone() } else { Vec::new() },
+                            login: self.trade.account.as_ref().filter(|_| self.state.phone_switch).map_or(0, |a| a.login),
+                            accounts: if self.state.phone_switch { self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone())).collect() } else { Vec::new() },
+                            switched: self.switching.answer.clone(),
+                        }),
                     }
                 });
                 let _ = a.ask.send(Ask::Tick(cloud::shareable(&self.state), offer));
             }
             ctx.request_repaint_after(Duration::from_secs(3));
+            // A change of account the phone asked for.
+            if let Some((id, login)) = a.wanted.switch.filter(|s| self.state.phone_relay && self.state.phone_switch && s.0 != self.switching.asked) {
+                self.switching.asked = id;
+                self.switching.phone = Some(id);
+                let server = self.trade.prefs.accounts.iter().find(|k| k.login == login).map(|k| k.server.clone());
+                let done = match server {
+                    Some(server) => self.switch_account(login, &server, ""),
+                    None => Err("This PC has not been on that account."),
+                };
+                if let Err(why) = done {
+                    self.switching.phone = None;
+                    self.switching.answer = Some((id, false, why.to_string()));
+                }
+            }
         } else {
             a.wanted = Want::default();
         }
@@ -377,8 +412,12 @@ impl App {
                     ui.label(format!("{}  Signed in as {email}", icon::USER_CIRCLE));
                     ui.label(RichText::new("Layouts, drawings and settings follow you to your other devices.").size(12.0));
                     if cfg!(not(target_os = "android")) {
-                        let help_text = "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account.";
+                        let help_text = "Sign in on the phone with this same account. While its app is open, this PC sends it your MetaTrader prices. Keep OpenView and MetaTrader open here. Crypto reaches the phone without the PC. Orders never go through the account. Money, trades and account numbers go up only if you switch on the two rows below. A password never does.";
                         kit::toggle(ui, icon::DEVICE_MOBILE, "Send prices to my phone", "Gold and forex, while this PC is on", &mut self.state.phone_relay);
+                        if self.state.phone_relay {
+                            kit::toggle(ui, icon::WALLET, "Send my money and trades", "Balance, profit and open positions", &mut self.state.phone_account);
+                            kit::toggle(ui, icon::ARROWS_LEFT_RIGHT, "Phone can switch account", "Between accounts this PC has been on", &mut self.state.phone_switch);
+                        }
                         // Under the row: the row takes the whole width.
                         ui.horizontal(|ui| {
                             help(ui, help_text);

@@ -17,6 +17,14 @@ const HIGH: f32 = 30.0;
 /// Below this width the table scrolls sideways.
 const LEAST: f32 = 420.0;
 
+/// A figure with the second currency under it, in one row of a table.
+fn stacked(ui: &mut egui::Ui, main: &str, under: &str, color: Color32, mute: Color32) {
+    let mut job = egui::text::LayoutJob { halign: Align::RIGHT, ..Default::default() };
+    job.append(main, 0.0, egui::TextFormat { font_id: mono(12.0), color, ..Default::default() });
+    job.append(&format!("\n{under}"), 0.0, egui::TextFormat { font_id: mono(10.0), color: mute, ..Default::default() });
+    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+}
+
 /// A small count.
 pub(super) fn chip(ui: &mut egui::Ui, pal: Palette, text: &str) {
     let g = ui.painter().layout_no_wrap(text.to_string(), bold(11.0), pal.ink);
@@ -248,6 +256,12 @@ impl App {
     /// is left out, and hovering the profit always has it.
     fn account_line(&mut self, ui: &mut egui::Ui, pal: Palette, account: Option<&Account>) {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        // Which account, and the way to another one.
+        let login = account.map_or(String::new(), |a| format!(" {}", a.login));
+        let switch = ui.button(RichText::new(format!("{}{login}", icon::ARROWS_LEFT_RIGHT)).size(12.0)).on_hover_text("Change the MetaTrader account");
+        if named(switch, "Change account").clicked() {
+            self.switching.open = true;
+        }
         let Some(a) = account else {
             ui.label(RichText::new(if self.trade.prefs.mt5.any() { "MetaTrader 5 not connected" } else { "MetaTrader 5 is off in Settings" }).color(pal.mute));
             return;
@@ -262,8 +276,9 @@ impl App {
                 self.trade.want_one_click(on);
             }
         }
-        let (balance, free) = (openview::core::money(a.balance), openview::core::money(a.free));
-        let mut all = format!("Balance {balance} {cur}\nEquity {} {cur}\nFree margin {free} {cur}", openview::core::money(a.equity), cur = a.currency);
+        let both = |v: f64, text: String| openview::convert::both(text, v, &a.currency);
+        let (balance, free) = (both(a.balance, openview::core::money(a.balance)), both(a.free, openview::core::money(a.free)));
+        let mut all = format!("Balance {balance} {cur}\nEquity {} {cur}\nFree margin {free} {cur}", both(a.equity, openview::core::money(a.equity)), cur = a.currency);
         if a.ping > 0.0 {
             all += &format!("\nTime to your broker {:.0} ms", a.ping);
         }
@@ -272,9 +287,9 @@ impl App {
         let mut shown = Vec::new();
         let kind = if a.demo { figure(pal, "Demo", "", pal.mute, 12.0) } else { figure(pal, "", &format!("{}  Real money", icon::SEAL_WARNING), pal.down, 12.0) };
         for (order, job) in [
-            (1, figure(pal, "Profit", &format!("{} {}", money(a.profit), a.currency), result(pal, a.profit), 13.0)),
+            (1, figure(pal, "Profit", &both(a.profit, format!("{} {}", money(a.profit), a.currency)), result(pal, a.profit), 13.0)),
             (0, kind),
-            (2, figure(pal, "Equity", &openview::core::money(a.equity), pal.ink, 12.5)),
+            (2, figure(pal, "Equity", &both(a.equity, openview::core::money(a.equity)), pal.ink, 12.5)),
             (3, figure(pal, "Balance", &balance, pal.ink, 12.5)),
             (4, figure(pal, "Free", &free, pal.ink, 12.5)),
             (5, figure(pal, "Ping", &ping, pal.ink, 12.5)),
@@ -402,6 +417,10 @@ impl App {
                         11 if waiting => badge(ui, "SENDING", pal.accent),
                         11 => {
                             let text = money(g.profit);
+                            if let Some(more) = openview::convert::also(g.profit, currency) {
+                                stacked(ui, &text, &more, result(pal, g.profit), pal.mute);
+                                return;
+                            }
                             let font = super::super::home::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
                             ui.label(RichText::new(text).font(font).color(result(pal, g.profit)));
                         }
@@ -517,7 +536,8 @@ impl App {
             }
             mark.end(ui, "closed-days");
             ui.add_space(10.0);
-            ui.label(figure(pal, "Total for this period", &money(sum), result(pal, sum), 13.5));
+            let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
+            ui.label(figure(pal, "Total for this period", &openview::convert::both(money(sum), sum, cur), result(pal, sum), 13.5));
             ui.add_space(10.0);
             ui.label(RichText::new(format!("{} deals · {volume:.2} lots · {wins} won · {losses} lost", self.trade.deals.len())).color(pal.mute).size(12.0));
         });
@@ -558,6 +578,11 @@ impl App {
                         8 => _ = ui.label(small(d.commission)),
                         _ => {
                             let text = if d.entry && total == 0.0 { "—".to_string() } else { money(total) };
+                            let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
+                            if let Some(more) = openview::convert::also(total, cur).filter(|_| total != 0.0) {
+                                stacked(ui, &text, &more, result(pal, total), pal.mute);
+                                return;
+                            }
                             ui.label(RichText::new(text).color(result(pal, total)));
                         }
                     }

@@ -335,7 +335,7 @@ impl App {
             let amount = openview::core::parse_money(&form.risk).filter(|v| *v > 0.0);
             risked = amount.map(|v| if choices.risk_percent { v * account.balance / 100.0 } else { v });
             if let Some(v) = risked {
-                let other = if choices.risk_percent { format!("{} {}", openview::core::money(v), account.currency) } else { sides::percent(v, account.balance).map_or(String::new(), |p| format!("{p:.2} % of your balance")) };
+                let other = if choices.risk_percent { openview::convert::both(format!("{} {}", openview::core::money(v), account.currency), v, &account.currency) } else { sides::percent(v, account.balance).map_or(String::new(), |p| format!("{p:.2} % of your balance")) };
                 form::under(ui, &other, pal.mute);
             }
         }

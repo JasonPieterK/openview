@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenView: privacy</title><style>body{margin:0 auto;max-width:44rem;padding:24px 18px 80px;font:17px/1.65 "Segoe UI",system-ui,sans-serif;color:#17202e;background:#fff}h1{font-size:2rem;line-height:1.15}h2{margin-top:2.2em;border-top:1px solid #d5dae2;padding-top:1em;font-size:1.25rem}a{color:#2457c5}@media(prefers-color-scheme:dark){body{background:#111418;color:#e3e7ec}h2{border-color:#2a313b}a{color:#5b8def}}</style></head><body>
 <p><a href="/">OpenView</a></p>
 <h1>Privacy</h1>
-<p>OpenView is a free chart and MetaTrader 5 trading app published by Jason ("we"). Last updated 25 December 2026. You can use it without an account. See also the <a href="/terms/">terms of use</a> and <a href="/one-click/">one-click and automatic orders</a>.</p>
+<p>OpenView is a free chart and MetaTrader 5 trading app published by Jason ("we"). Last updated 31 December 2026. You can use it without an account. See also the <a href="/terms/">terms of use</a> and <a href="/one-click/">one-click and automatic orders</a>.</p>
 <h2>What stays on your computer</h2>
 <ul>
 <li>Your settings, drawings, trading preferences, sign-in token and error log are files in <code>%APPDATA%\OpenView</code> (on Android, in the app's private storage). Without an account, your settings and drawings are not sent to us.</li>
@@ -17,7 +17,8 @@
 <li>Sync stores your layouts, drawings, watchlist, price alerts, indicators, your own formulas and Pine Script code, drawing styles, colours, levels and app settings, so they follow you to your other devices.</li>
 <li>A new email account is confirmed by a link in a mail that our server sends. A password reset is mailed the same way.</li>
 <li>Sync does not include trading preferences such as lot size, one-click and loss limits, or your agent and phone switches.</li>
-<li>If you turn on Send prices to my phone (off by default), your PC also uploads gold, forex and other MetaTrader price data that your phone asks for. The latest copy stays in your account until newer data replaces it or the account is deleted. No account or order data is uploaded.</li>
+<li>If you turn on Send prices to my phone (off by default), your PC also uploads gold, forex and other MetaTrader price data that your phone asks for. The latest copy stays in your account until newer data replaces it or the account is deleted. No account or order data is uploaded unless you also turn on one of the next two switches.</li>
+<li>If you turn on Send my money and trades (off by default), your PC also uploads your MetaTrader account number, server name, currency, balance, equity, margin, profit and open positions, so your phone can show them. If you turn on Phone can switch account (off by default), it uploads the numbers and server names of the accounts your PC has been on, and your phone's request to change to one of them. Broker passwords are never uploaded. Turning these off writes over what was uploaded while the app is running and signed in.</li>
 <li>The server lets each account read and change only its own data.</li>
 </ul>
 <h2>Google user data</h2>
@@ -27,8 +28,8 @@
 </ul>
 <h2>MetaTrader 5</h2>
 <ul>
-<li>OpenView talks to the MetaTrader 5 program on your own computer. It never asks for your broker password.</li>
-<li>Your account number, balance, positions, history and orders are not sent to us. Orders go from your MetaTrader to your broker.</li>
+<li>OpenView talks to the MetaTrader 5 program on your own computer. It remembers the numbers and server names of the accounts it has been on, on your computer. If you type a broker password to change accounts, it goes only to MetaTrader on that computer and OpenView does not save it.</li>
+<li>Your account number, balance, positions, history and orders are not sent to us, except what you turn on for your phone (see above). Orders go from your MetaTrader to your broker.</li>
 </ul>
 <h2>Agents you connect</h2>
 <ul>
@@ -38,6 +39,7 @@
 <ul>
 <li>Crypto prices come from Binance, or from Bybit when Binance does not answer. Whichever you reach sees your internet address, as any website does.</li>
 <li>The app asks biquote.io for the economic calendar while News is open, and about every 5 minutes while Economic events, Latest news or News notification is on (Settings, Events; the first two start on). It sees your internet address. With those off, nothing is asked while News is closed.</li>
+<li>If you turn on a second currency (off by default) without typing your own rate, the app asks frankfurter.dev for the day's exchange rate. It is told only the two currencies, and sees your internet address.</li>
 <li>Once a day, and when you ask, the app checks GitHub for a newer version. GitHub sees your internet address. You can switch this off under Settings, Data.</li>
 <li>The app contacts our account server only for accounts: when you open the Account or Security settings or the sign-in window, and while you are signed in.</li>
 <li>Downloads come from GitHub. This website is served by our web host, which keeps ordinary server logs. Their own privacy policies apply.</li>

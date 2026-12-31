@@ -20,6 +20,9 @@ pub struct Want {
     /// Charts that were scrolled back past their first candle: how many candles they want now.
     #[serde(default)]
     pub depth: Vec<(Key, usize)>,
+    /// A phone asks its PC to change the MetaTrader account: the request's number and the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -36,6 +39,10 @@ pub enum Event {
     /// The last candle brought up to date, and those after it. Tick candles may share a second,
     /// so they cannot be told apart by time as `Bar` does.
     Extend(Key, Vec<Bar>),
+    /// Answer to a change of account: whether the terminal logged in, and why not.
+    Login(bool, String),
+    /// What the PC told this phone about its account; None when it told nothing.
+    Pc(Option<Box<crate::cloud::PcAccount>>),
     /// The terminal has another account: nothing known from before is true of it.
     Switched(Source),
     /// Last price and change since the day (or 24 h) open, in percent.
@@ -153,6 +160,16 @@ impl Feeds {
         self.next_id += 1;
         let sent = self.mt5.as_ref().is_some_and(|tx| tx.send(Msg::Order(self.next_id, o)).is_ok());
         sent.then_some(self.next_id).ok_or("MetaTrader 5 is not available here")
+    }
+
+    /// Change the terminal's account. The PIN lock holds it back like an order.
+    pub fn login(&mut self, login: u64, server: &str, password: &str) -> Result<(), &'static str> {
+        if self.gate.locked {
+            return Err(crate::mt5::LOCKED);
+        }
+        let msg = Msg::Login { login, server: server.into(), password: password.into() };
+        let sent = self.mt5.as_ref().is_some_and(|tx| tx.send(msg).is_ok());
+        sent.then_some(()).ok_or("MetaTrader 5 is not available here")
     }
 
     /// The sources that are no terminal: the demo, the exchange, and the PC behind a phone.

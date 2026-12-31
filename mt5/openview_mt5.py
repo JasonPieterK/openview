@@ -389,6 +389,16 @@ def trade(q):
     return answer(result)
 
 
+def log_in(q):
+    """Log the terminal in to another account. With no password it uses the one it has saved."""
+    more = {"server": str(q["server"])} if q.get("server") else {}
+    if q.get("password"):
+        more["password"] = str(q["password"])
+    if mt5.login(int(q["account"]), timeout=20000, **more):
+        return True, ""
+    return False, "MetaTrader 5 did not log in: %s. Check the number, password and server." % mt5.last_error()[1]
+
+
 def who():
     """The account the terminal is logged in to, or None while it is not."""
     a = mt5.account_info()
@@ -603,6 +613,13 @@ class Bridge:
             except Exception as error:  # A failed order must always be answered.
                 ok, text = False, str(error)
             emit("result", id=q.get("id", 0), ok=ok, text=text)
+            self.next_slow = 0.0
+        elif cmd == "switch":
+            try:
+                ok, text = log_in(q)
+            except Exception as error:  # It must always be answered, and never shows the password.
+                ok, text = False, type(error).__name__
+            emit("switched", ok=ok, text=text)
             self.next_slow = 0.0
         elif cmd == "refresh":
             self.next_slow = 0.0

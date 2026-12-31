@@ -218,6 +218,8 @@ pub enum Msg {
     Cost(String, bool, f64, f64),
     /// How many orders the person may soon send at once.
     Hands(usize),
+    /// Log the terminal in to another account. An empty password takes the one the terminal saved.
+    Login { login: u64, server: String, password: String },
 }
 
 /// The candle lengths MetaTrader has itself.
@@ -558,6 +560,7 @@ fn parse(v: &Value) -> Vec<Event> {
         "positions" => one(serde_json::from_value(data()).ok().map(Event::Positions)),
         "orders" => one(serde_json::from_value(data()).ok().map(Event::Resting)),
         "deals" => one(serde_json::from_value(data()).ok().map(Event::Deals)),
+        "switched" => vec![Event::Login(v["ok"] == true, v["text"].as_str().unwrap_or("").to_string())],
         "result" => one(v["id"].as_u64().map(|id| Event::Traded(id, v["ok"] == true, v["text"].as_str().unwrap_or("").to_string()))),
         _ => Vec::new(),
     }
@@ -889,6 +892,12 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                     }
                 }
                 Msg::Hands(n) => hands = n,
+                Msg::Login { login, server, password } => {
+                    let line = json!({"cmd": "switch", "account": login, "server": server, "password": password});
+                    if !quick.as_mut().is_some_and(|r| r.send(&line)) {
+                        out.send(Event::Login(false, "MetaTrader 5 is not connected.".into()));
+                    }
+                }
             }
             if due {
                 break;
@@ -1135,6 +1144,19 @@ mod tests {
         // A symbol added in the terminal shows up by itself.
         rig.control(json!({"login": 2, "server": "B", "symbols": list(&["GOLD.i#", "NEW"])}));
         rig.until("the new symbol", |e| matches!(e, Event::Specs(s) if s.iter().any(|s| s.name == "NEW")));
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn the_app_changes_the_account() {
+        let mut rig = Rig::start("login", json!({"login": 1, "server": "A"}));
+        rig.want("XAUUSD", &["1H"]);
+        rig.until("the first account", |e| matches!(e, Event::Account(a) if a.login == 1));
+        // What the terminal refuses is said, and the password is not.
+        rig.quick.send(&json!({"cmd": "switch", "account": 2, "server": "B", "password": "wrong"}));
+        rig.until("the refusal", |e| matches!(e, Event::Login(false, why) if why.contains("did not log in") && !why.contains("wrong")));
+        rig.quick.send(&json!({"cmd": "switch", "account": 2, "server": "B", "password": ""}));
+        rig.until("the other account", |e| matches!(e, Event::Account(a) if a.login == 2 && a.server == "B"));
     }
 
     #[test]

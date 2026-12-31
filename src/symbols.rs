@@ -544,6 +544,10 @@ impl App {
         self.trade.resting.clear();
         self.trade.deals.clear();
         self.trade.account = None;
+        // A box opened for the old account must never send on the new one.
+        self.trade.close(true, true, true, true, true);
+        self.trade.ask_one_click = false;
+        self.trade.sheet = false;
         // The new account's past stops are no news.
         self.last_deal = None;
         self.account_at = None;

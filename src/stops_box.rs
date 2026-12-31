@@ -99,7 +99,7 @@ impl App {
                 ui.label(RichText::new(format!("{} lots", lots(g.lots))).color(pal.mute));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     shut = named(ui.add(egui::Button::new(RichText::new(icon::X).size(15.0)).frame_when_inactive(false)), "Close").clicked();
-                    ui.label(RichText::new(format!("{} {}", money(g.profit), account.currency)).color(if g.profit < 0.0 { pal.down } else { pal.up }));
+                    ui.label(RichText::new(openview::convert::both(format!("{} {}", money(g.profit), account.currency), g.profit, &account.currency)).color(if g.profit < 0.0 { pal.down } else { pal.up }));
                 });
             });
             ui.horizontal(|ui| {
@@ -189,7 +189,7 @@ impl App {
 pub(super) fn worth_line(ui: &mut egui::Ui, pal: Palette, gain: f64, account: &Account) {
     let color = if gain < 0.0 { pal.down } else { pal.up };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} {}", money(gain), account.currency)).size(12.0).color(color)).on_hover_text("An estimate. Spread, commission and slippage can change it.");
+        ui.label(RichText::new(openview::convert::both(format!("{} {}", money(gain), account.currency), gain, &account.currency)).size(12.0).color(color)).on_hover_text("An estimate. Spread, commission and slippage can change it.");
         if let Some(p) = sides::percent(gain, account.balance) {
             let (r, _) = ui.allocate_exact_size(vec2(5.0, 14.0), Sense::hover());
             ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, pal.line));

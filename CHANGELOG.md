@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Second currency: Settings, OpenView, Appearance, "Second currency". Balance, equity, profit, positions, closed trades, stops and targets also show in it (for example IDR beside USD), at the day's rate from frankfurter.dev or at your own.
+- Change the MetaTrader account from the app (the arrows button in the positions panel, or MetaTrader account in the phone's menu). OpenView keeps account numbers and server names, never passwords.
+- Phone: with Send my money and trades on the PC, the phone shows the account and its trades, read only. With Phone can switch account, the phone can ask the PC to change to an account the PC has been on.
+- Layered trades: the chart draws the average of each side, or every trade (the button at the chart's lower left, Settings, Trading, or the phone's menu).
 - Lighter: prices that come together share a frame, about 15 a second at the most, and what you do still moves at the screen's full rate. The colour a price leaves in the watchlist no longer keeps the window drawing. No price waits longer than about a tenth of a second, answers to orders are shown at once.
 - Lighter MetaTrader link: far fewer questions to the terminal, one helper that sends orders in place of four, and the others only while you have several trades and use the window, or Auto close or an agent may act. With no terminal open the history helper sleeps.
 - Windows: OpenView loads DirectX alone, on the graphics chip of your screen, and in small blocks of memory. `WGPU_BACKEND` and `WGPU_POWER_PREF` still choose another.

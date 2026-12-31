@@ -51,6 +51,8 @@ pub(super) struct Prefs {
     pub order: bool,
     pub seen: bool,
     ticket: order_card::Choices,
+    /// Accounts the terminal has been on, for switching: numbers and servers, no passwords.
+    pub(super) accounts: Vec<super::accounts::Known>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -61,7 +63,7 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default(), stop_unit: Default::default(), every: false, order: true, seen: false, ticket: Default::default() }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default(), stop_unit: Default::default(), every: false, order: true, seen: false, ticket: Default::default(), accounts: Vec::new() }
     }
 }
 
@@ -83,6 +85,8 @@ pub(crate) enum Ask {
     /// Take the stop loss (or the take profit) off them.
     Drop { tickets: Vec<u64>, stop: bool },
     Modify { ticket: u64, sl: f64, tp: f64 },
+    /// Chart lines for every trade, or for the average of each side.
+    LineMode,
     /// One stop loss or take profit price for several positions; None keeps each one's own.
     Stops { tickets: Vec<u64>, sl: Option<f64>, tp: Option<f64> },
 }
@@ -457,7 +461,7 @@ pub(crate) fn cash(v: f64, currency: &str) -> String {
 /// A stop or target with what it is worth: "3546.00 · +$163.95".
 fn worth(at: f64, gain: Option<f64>, currency: &str) -> String {
     match gain {
-        Some(v) => format!("{} · {}", price(at), cash(v, currency)),
+        Some(v) => format!("{} · {}", price(at), openview::convert::both(cash(v, currency), v, currency)),
         None => price(at),
     }
 }
@@ -524,6 +528,11 @@ impl Trading {
     /// How far back the person's history view goes.
     pub fn days(&self) -> u32 {
         self.days
+    }
+
+    /// An order is on its way, or one waits for another to finish.
+    pub fn busy(&self) -> bool {
+        !self.sent.is_empty() || !self.after.is_empty()
     }
 
     pub fn has_ticket(&self) -> bool {
@@ -762,6 +771,11 @@ impl App {
 
     /// Turn a wish into an order: sent at once with one-click on, else confirmed on screen.
     pub(super) fn request(&mut self, ask: Ask) -> Result<String, String> {
+        // Only how the chart looks: nothing goes to the broker.
+        if matches!(ask, Ask::LineMode) {
+            self.state.chart.trading.all_lines ^= true;
+            return Ok(String::new());
+        }
         if let Some(why) = self.trade.blocked() {
             let text = openview::errors::ORDER.report(why);
             self.say(text.clone());
@@ -835,7 +849,7 @@ impl App {
                 (Order::Close { ticket, volume: 0.0 }, title, p.volume, 0.0, 0.0)
             }
             // Answered above.
-            Ask::Stops { .. } | Ask::Reverse(_) | Ask::CloseMany(_) | Ask::Edit(_) | Ask::Drop { .. } | Ask::Modify { .. } => return Ok(String::new()),
+            Ask::LineMode | Ask::Stops { .. } | Ask::Reverse(_) | Ask::CloseMany(_) | Ask::Edit(_) | Ask::Drop { .. } | Ask::Modify { .. } => return Ok(String::new()),
         };
         if self.trade.one_click() {
             return Ok(self.send_order(order));
@@ -997,10 +1011,10 @@ impl App {
                 if let (true, Some(&(_, sl, tp))) = (usable && per_unit > 0.0, stops.first()) {
                     let cur = &account.currency;
                     if sl > 0.0 {
-                        ui.label(RichText::new(format!("If stops hit: {}  (first at {})", cash(at_stop, cur), price(sl))).color(pal.down).size(12.0));
+                        ui.label(RichText::new(format!("If stops hit: {}  (first at {})", openview::convert::both(cash(at_stop, cur), at_stop, cur), price(sl))).color(pal.down).size(12.0));
                     }
                     if tp > 0.0 {
-                        ui.label(RichText::new(format!("If targets hit: {}  (first at {})", cash(at_target, cur), price(tp))).color(pal.up).size(12.0));
+                        ui.label(RichText::new(format!("If targets hit: {}  (first at {})", openview::convert::both(cash(at_target, cur), at_target, cur), price(tp))).color(pal.up).size(12.0));
                     }
                 }
                 if !usable {
@@ -1009,7 +1023,7 @@ impl App {
             }
             let volume: f64 = chosen.iter().map(|p| p.volume).sum();
             let many = if chosen.len() == 1 { "position" } else { "positions" };
-            ui.label(RichText::new(format!("{} {many}, {} lots, now {} {}", chosen.len(), lots(volume), money(total), account.currency)).font(bold(13.0)));
+            ui.label(RichText::new(openview::convert::both(format!("{} {many}, {} lots, now {} {}", chosen.len(), lots(volume), money(total), account.currency), total, &account.currency)).font(bold(13.0)));
             if b.kind == Bulk::Reverse {
                 ui.label(RichText::new("Each one is closed, then opened the other way with the same volume and no stops.").size(12.0));
             }
