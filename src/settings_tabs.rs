@@ -68,6 +68,8 @@ fn tick(ui: &mut egui::Ui, inset: f32, on: &mut bool, name: &str) -> bool {
 }
 
 fn note(ui: &mut egui::Ui, inset: f32, text: &str) {
+    // Close under what it explains.
+    ui.add_space(-10.0);
     ui.horizontal(|ui| {
         ui.add_space(inset);
         ui.add(egui::Label::new(RichText::new(text).size(12.0).color(ui.visuals().weak_text_color())).wrap());
@@ -134,7 +136,16 @@ fn swatch(ui: &mut egui::Ui, name: &str, color: &mut Option<Rgba>, now: Color32,
     let edge = if res.hovered() { v.text_color() } else { v.weak_text_color().gamma_multiply(0.6) };
     ui.painter().rect_stroke(r.shrink(0.5), 7.0, Stroke::new(1.0, edge.gamma_multiply(faint)), egui::StrokeKind::Inside);
     let chip = Rect::from_min_size(r.min, egui::Vec2::splat(side)).shrink(5.0);
-    egui::color_picker::show_color_at(ui.painter(), shown.gamma_multiply(faint), chip);
+    if shown.a() < 255 {
+        // Squares that show through a clear colour.
+        let part = chip.width() / 4.0;
+        for k in 0..16 {
+            let at = chip.min + vec2((k % 4) as f32 * part, (k / 4) as f32 * part);
+            let grey = if (k % 4 + k / 4) % 2 == 0 { 160 } else { 230 };
+            ui.painter().rect_filled(Rect::from_min_size(at, egui::Vec2::splat(part)), 0.0, Color32::from_gray(grey).gamma_multiply(faint));
+        }
+    }
+    ui.painter().rect_filled(chip, 4.0, shown.gamma_multiply(faint));
     if let Some((width, dash)) = &pen {
         let y = r.center().y;
         crate::extras::stroked(ui.painter(), vec![pos2(chip.right() + 7.0, y), pos2(r.right() - 7.0, y)], Stroke::new(**width, shown.to_opaque().gamma_multiply(faint)), **dash);
@@ -152,7 +163,7 @@ fn swatch(ui: &mut egui::Ui, name: &str, color: &mut Option<Rgba>, now: Color32,
             ui.horizontal(|ui| {
                 for c in row {
                     let (r, cell) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::click());
-                    ui.painter().rect_filled(r, 4.0, c);
+                    ui.painter().rect(r, 4.0, c, Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.35)), egui::StrokeKind::Inside);
                     if shown.to_opaque() == c || cell.hovered() {
                         ui.painter().rect_stroke(r.expand(1.0), 5.0, Stroke::new(1.5, ui.visuals().text_color()), egui::StrokeKind::Outside);
                     }
@@ -241,6 +252,11 @@ fn tones(ui: &mut egui::Ui, id: &str, tone: &mut u8, volume: f32, cue: Cue) {
 
 impl App {
     pub(super) fn chart_tab(&mut self, ui: &mut egui::Ui, pal: Palette, tab: usize) {
+        // Boxes, menus and fields have an edge, or an empty box is lost on its card.
+        let edge = ui.visuals().weak_text_color().gamma_multiply(0.55);
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, edge);
+        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, edge.gamma_multiply(1.6));
+        ui.visuals_mut().widgets.open.bg_stroke = Stroke::new(1.0, edge);
         match tab {
             0 => self.symbol_tab(ui),
             1 => self.status_tab(ui),

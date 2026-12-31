@@ -101,7 +101,7 @@ fn places(wanted: &[f32], high: &[f32], top: f32, bottom: f32) -> Vec<Option<f32
 pub fn stroked(painter: &egui::Painter, points: Vec<egui::Pos2>, stroke: Stroke, dash: u8) {
     match dash {
         1 => painter.extend(Shape::dashed_line(&points, stroke, 7.0, 5.0)),
-        2 => painter.extend(Shape::dashed_line(&points, stroke, stroke.width.max(1.0), 3.0)),
+        2 => painter.extend(Shape::dashed_line(&points, stroke, stroke.width.max(2.0), 3.0)),
         _ => {
             painter.add(Shape::line(points, stroke));
         }

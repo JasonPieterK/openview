@@ -2189,7 +2189,7 @@ impl App {
         }
         let i = self.active;
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|x| x.consume_key(m, k));
-        if hit(Modifiers::NONE, Key::Escape) {
+        if !egui::Popup::is_any_open(ctx) && hit(Modifiers::NONE, Key::Escape) {
             self.tool = None;
             self.pending.clear();
             self.selected = None;
@@ -2695,7 +2695,8 @@ impl eframe::App for App {
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
         }
-        if self.shown != 0 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        // An open menu or colour choice takes Escape for itself.
+        if self.shown != 0 && !egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.close_dialogs(u32::MAX);
         }
         self.keys(&ctx);

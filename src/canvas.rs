@@ -90,9 +90,19 @@ impl Pen {
         Pen { stroke: Stroke::new(l.width, l.color.map_or(standard, color)), dash: l.dash }
     }
     pub fn draw(&self, p: &egui::Painter, from: Pos2, to: Pos2) {
-        if self.stroke.color.a() > 0 {
-            stroked(p, vec![from, to], self.stroke, self.dash);
+        if self.stroke.color.a() == 0 || self.stroke.width <= 0.0 {
+            return;
         }
+        // On the middle of a pixel, or a thin line across or down is drawn as two faint ones.
+        let mid = |v: f32| v.floor() + 0.5;
+        let (from, to) = if from.x == to.x {
+            (pos2(mid(from.x), from.y), pos2(mid(to.x), to.y))
+        } else if from.y == to.y {
+            (pos2(from.x, mid(from.y)), pos2(to.x, mid(to.y)))
+        } else {
+            (from, to)
+        };
+        stroked(p, vec![from, to], self.stroke, self.dash);
     }
 }
 
