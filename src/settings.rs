@@ -161,7 +161,7 @@ impl App {
             }
         }
         self.settings_page = page;
-        self.settings = (open && left == Left::Stay && self.settings.is_some() && !(self.account_open && self.account.as_ref().is_some_and(|a| a.email.is_none()))).then_some(page);
+        self.settings = (open && left == Left::Stay && self.settings.is_some()).then_some(page);
     }
 
     /// Template at the left, Cancel and Ok at the right.

@@ -374,15 +374,10 @@ impl App {
         }
     }
 
-    pub(super) fn account_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("account-t"), self.account_open);
-        if t <= 0.0 {
-            return;
-        }
-        // Signed out, this is a full page; signed in, a page of the settings.
-        if self.account.as_ref().is_some_and(|a| a.email.is_none()) {
-            self.sign_in_page(ctx, t);
-        } else if self.account_open {
+    /// A password link opens the page where the new one is typed. Signing in itself is done in
+    /// Settings, on the Account page.
+    pub(super) fn account_window(&mut self, _ctx: &egui::Context) {
+        if self.account_open {
             self.account_open = false;
             let choose = self.account.as_ref().is_some_and(|a| a.choose);
             self.settings = Some(if choose { crate::app::settings::SECURITY } else { crate::app::settings::ACCOUNT });
@@ -393,18 +388,14 @@ impl App {
     pub(super) fn account_body(&mut self, ui: &mut egui::Ui) {
         let email = self.account.as_ref().and_then(|a| a.email.clone());
         let Some(email) = email else {
-            // One group: two thirds of the box, not one long line.
-            ui.set_max_width(ui.available_width().min(520.0));
-            kit::group(ui, "Your account", |ui| {
-                if self.account.is_none() {
-                    ui.label("The demo has no account.");
-                    return;
-                }
-                ui.label("Sign in to keep layouts, drawings and settings on all your devices.");
-                if ui.button(format!("{}  Sign in or create an account", icon::USER_CIRCLE)).clicked() {
-                    self.account_open = true;
-                }
-            });
+            // A column of its own width, not fields across the whole box.
+            ui.set_max_width(ui.available_width().min(400.0));
+            if self.account.is_none() {
+                kit::group(ui, "Your account", |ui| ui.label("The demo has no account."));
+                return;
+            }
+            let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look);
+            self.sign_in_form(ui, pal);
             return;
         };
         super::settings::two(ui, |ui, side| {
@@ -540,29 +531,6 @@ impl App {
         if !a.message.is_empty() {
             ui.label(RichText::new(&a.message).size(12.0));
         }
-    }
-
-    fn sign_in_page(&mut self, ctx: &egui::Context, t: f32) {
-        let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look);
-        let screen = ctx.content_rect();
-        let mut close = false;
-        egui::Area::new(egui::Id::unique("sign-in-page")).order(egui::Order::Foreground).fixed_pos(screen.min).fade_in(false).show(ctx, |ui| {
-            ui.set_opacity(t);
-            // The page's colour runs under the system's bars; its content does not.
-            let mut behind = ui.painter().clone();
-            behind.set_clip_rect(ui.ctx().viewport_rect());
-            behind.rect_filled(ui.ctx().viewport_rect(), 0.0, pal.bg);
-            ui.interact(screen, ui.scope_id().with("shield"), Sense::click_and_drag());
-            let back = Rect::from_min_size(screen.min + vec2(16.0, 16.0), vec2(90.0, if kit::phone(ctx) { 44.0 } else { 30.0 }));
-            close = ui.put(back, egui::Button::new(format!("{}  Back", icon::ARROW_LEFT))).clicked();
-            let wide = (screen.width() - 32.0).min(400.0);
-            let column = Rect::from_min_size(pos2(screen.center().x - wide / 2.0, screen.top() + (screen.height() * 0.08).max(48.0)), vec2(wide, screen.height()));
-            let column = column.translate(vec2(0.0, 16.0 * (1.0 - t)));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.sign_in_form(ui, pal));
-            });
-        });
-        self.account_open &= !close;
     }
 
     fn sign_in_form(&mut self, ui: &mut egui::Ui, pal: Palette) {

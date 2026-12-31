@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Replay videos of closed trades (Windows): pick trades, style, tall or wide, colors, timeframe, averages, labels and extras. No AI, nothing is uploaded. Made by the script from tradereport.
+- Sign in and sign up are on Settings, Account itself, not on a page over the app.
 - The installer is one card: Install, and OpenView opens. The setup under it is the same, so updates and the uninstaller are unchanged.
 - A first run of six short, skippable steps: name, look, currency, chart, trading, child lock. Run it again from Settings.
 - The second currency can be any of 158, searched by name, with flags; amounts have each currency's own decimals.
