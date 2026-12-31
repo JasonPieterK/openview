@@ -342,6 +342,7 @@ impl App {
                             positions: if self.state.phone_account { self.trade.positions.clone() } else { Vec::new() },
                             login: self.trade.account.as_ref().filter(|_| self.state.phone_switch).map_or(0, |a| a.login),
                             accounts: if self.state.phone_switch { self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone())).collect() } else { Vec::new() },
+                            names: if self.state.phone_switch { self.trade.prefs.accounts.iter().map(|k| k.name.clone()).collect() } else { Vec::new() },
                             switched: self.switching.answer.clone(),
                         }),
                     }
@@ -355,7 +356,7 @@ impl App {
                 self.switching.phone = Some(id);
                 let server = self.trade.prefs.accounts.iter().find(|k| k.login == login).map(|k| k.server.clone());
                 let done = match server {
-                    Some(server) => self.switch_account(login, &server, ""),
+                    Some(server) => self.switch_account(login, &server),
                     None => Err("This PC has not been on that account."),
                 };
                 if let Err(why) = done {
@@ -416,7 +417,7 @@ impl App {
                         kit::toggle(ui, icon::DEVICE_MOBILE, "Send prices to my phone", "Gold and forex, while this PC is on", &mut self.state.phone_relay);
                         if self.state.phone_relay {
                             kit::toggle(ui, icon::WALLET, "Send my money and trades", "Balance, profit and open positions", &mut self.state.phone_account);
-                            kit::toggle(ui, icon::ARROWS_LEFT_RIGHT, "Phone can switch account", "Between accounts this PC has been on", &mut self.state.phone_switch);
+                            ui.add_enabled_ui(!self.trade.held, |ui| kit::toggle(ui, icon::ARROWS_LEFT_RIGHT, "Phone can switch account", "Between accounts this PC has been on", &mut self.state.phone_switch));
                         }
                         // Under the row: the row takes the whole width.
                         ui.horizontal(|ui| {

@@ -122,6 +122,8 @@ pub struct App {
     indicators_open: bool,
     category: &'static str,
     editing: Option<usize>,
+    /// The indicator whose inputs are being asked before it is added: its chart and place.
+    adding: Option<(usize, usize)>,
     editing_tab: usize,
     alert_open: bool,
     alert_price: String,
@@ -281,11 +283,8 @@ enum Extra {
     Tools,
     Theme,
     Tags,
-    Ticket,
     Layouts,
     Setup,
-    Percent,
-    Log,
 }
 
 /// How many of the top bar's extras fit beside the gear, most wanted first. Once one
@@ -557,14 +556,12 @@ fn dialog_open(ctx: &egui::Context, id: &str, on: bool) -> Option<f32> {
 fn dialog_from(ctx: &egui::Context, id: &str) -> motion::From {
     if kit::phone(ctx) {
         motion::From::Below
-    } else if kit::beside(ctx, id) {
-        motion::From::Right
     } else {
         motion::From::Point(ctx.data(|d| d.get_temp(egui::Id::unique((id, "origin")))).unwrap_or(ctx.content_rect().center()))
     }
 }
 
-fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
+fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let phone = kit::phone(ctx);
     let short = kit::short(ctx);
     let mut frame = egui::Frame::window(&ctx.global_style()).inner_margin(if short { 10 } else { 16 });
@@ -582,28 +579,29 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         frame.corner_radius.sw = 0;
         frame.corner_radius.se = 0;
     }
-    if blur::ready(ctx) && blur_on(ctx) {
-        frame.fill = frame.fill.gamma_multiply(theme::GLASS);
-    }
+    // A little of the window shows through; with nothing blurred behind it, only a very little.
+    frame.fill = frame.fill.gamma_multiply(if blur::ready(ctx) && blur_on(ctx) { theme::GLASS } else { 0.94 });
     let clear = from.opacity(t);
     let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect();
-    let free = kit::free(ctx);
-    let side = kit::beside(ctx, id);
     let (anchor, at) = if phone {
         (Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
     } else if short {
         // A low screen gives the box all of its height.
         (Align2::CENTER_TOP, vec2(0.0, 4.0))
-    } else if side {
-        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0, free.top() - screen.top() + 8.0))
     } else {
-        (anchor, vec2(0.0, y))
+        (Align2::CENTER_CENTER, vec2(0.0, 0.0))
     };
+    // Where the person dragged it to, from where it would be; a phone's sheet stays put.
+    let moved_id = egui::Id::unique((id, "moved"));
+    let mut moved: egui::Vec2 = if phone { egui::Vec2::ZERO } else { ctx.data(|d| d.get_temp(moved_id)).unwrap_or_default() };
+    let last = ctx.memory(|m| m.area_rect(egui::Id::unique(id)));
+    let bounds = screen;
+    let at = at + moved;
     let screen = screen.size();
     // The frame and the header take the rest.
-    let high = if side { free.height() - 110.0 } else { screen.y - if short { 90.0 } else { 130.0 } };
+    let high = screen.y - if short { 90.0 } else { 130.0 };
     kit::set_room(ctx, high);
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
@@ -616,6 +614,15 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .anchor(anchor, at)
         .show(ctx, |ui| {
             ui.set_opacity(clear);
+            // The strip along the top drags it. Laid down first, so the buttons on it stay buttons.
+            if let Some(rect) = last.filter(|_| !phone) {
+                let strip = Rect::from_min_size(rect.min, vec2(rect.width(), if title.is_empty() { 40.0 } else { 64.0 }));
+                let res = ui.interact(strip, moved_id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+                if res.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    moved += res.drag_delta();
+                }
+            }
             if phone {
                 ui.set_width(screen.x - 32.0);
             }
@@ -636,6 +643,12 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             });
         });
     if let Some(window) = shown {
+        // Never dragged off the screen: what would stick out is given back.
+        let r = window.response.rect;
+        let back = |low: f32, high: f32| if low < 0.0 { -low } else if high < 0.0 { high } else { 0.0 };
+        moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
+        moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
+        ctx.data_mut(|d| d.insert_temp(moved_id, moved));
         let by = motion::opened(ctx, window.response.layer_id, window.response.rect, from, t);
         if blur_on(ctx) {
             blur::paint(ctx, by * window.response.rect, radius, clear);
@@ -747,6 +760,7 @@ impl App {
             indicators_open: false,
             category: "All",
             editing: None,
+            adding: None,
             editing_tab: 0,
             alert_open: false,
             alert_price: String::new(),
@@ -867,9 +881,14 @@ impl App {
                 }
                 Event::Specs(list) => self.specs(list),
                 Event::Login(ok, why) => self.logged_in(ok, why),
+                Event::Seen(list) => {
+                    for (login, server) in list {
+                        accounts::remember(&mut self.trade.prefs.accounts, login, &server, "");
+                    }
+                }
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
-                    accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server);
+                    accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -1108,13 +1127,16 @@ impl App {
                 v.playing = false;
                 v.dirty = true;
             }
+            // The phone has this in its own menu.
+            if !cfg!(target_os = "android") {
+                self.every_switch(ui, pal);
+            }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 11] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            const WANTED: [Extra; 8] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
-                Percent => 36.0,
                 _ => 42.0,
             });
             let shown = &WANTED[..fitting(ui.available_width(), &widths)];
@@ -1122,7 +1144,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 11] = [Order, Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                const ORDER: [Extra; 8] = [Order, Watchlist, Positions, Tools, Theme, Tags, Layouts, Setup];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1132,13 +1154,7 @@ impl App {
                             self.top_extra(ui, pal, e, true, roomy);
                         }
                     });
-                    let p = &self.state.layout.panes[self.active];
-                    let hides = p.log && !shown.contains(&Log) || p.percent && !shown.contains(&Percent);
-                    if hides {
-                        ui.painter().circle_filled(more.response.rect.right_top() + vec2(-5.0, 5.0), 3.0, pal.accent);
-                    }
-                    let tip = if hides { "More. A percent or logarithmic scale is on." } else { "More" };
-                    named(more.response.on_hover_text(tip), tip);
+                    named(more.response.on_hover_text("More"), "More");
                 }
             });
         });
@@ -1146,7 +1162,6 @@ impl App {
 
     /// One of the top bar's extras: a button in the bar, or a row in the "more" menu.
     fn top_extra(&mut self, ui: &mut egui::Ui, pal: Palette, extra: Extra, menu: bool, roomy: bool) {
-        let i = self.active;
         let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
         let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
         match extra {
@@ -1164,11 +1179,6 @@ impl App {
                 let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
                 self.state.hide_tags ^= hit;
             }
-            Extra::Ticket => {
-                let hidden = self.state.hide_ticket;
-                let hit = if menu { item(ui, icon::ARROWS_DOWN_UP, &format!("{} buy and sell", verb(hidden))) } else { tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", !hidden) };
-                self.state.hide_ticket ^= hit;
-            }
             Extra::Layouts => {
                 let face = if menu { RichText::new(format!("{}  Layouts", icon::LAYOUT)) } else { RichText::new(icon::LAYOUT).size(18.0) };
                 let res = ui.menu_button(face, |ui| self.layouts_menu(ui)).response;
@@ -1178,16 +1188,6 @@ impl App {
                 let face = if menu || roomy { format!("{}  My setup", icon::STAR) } else { icon::STAR.to_string() };
                 let res = ui.menu_button(face, |ui| self.setup_menu(ui)).response;
                 named(res.on_hover_text("My setup, structure and zones"), "My setup");
-            }
-            Extra::Percent => {
-                let p = &mut self.state.layout.panes[i];
-                let face = if menu { "%  Percent scale" } else { "%" };
-                named(ui.toggle_value(&mut p.percent, face).on_hover_text("Percent scale"), "Percent scale");
-            }
-            Extra::Log => {
-                let p = &mut self.state.layout.panes[i];
-                let face = if menu { "Logarithmic scale" } else { "Log" };
-                named(ui.toggle_value(&mut p.log, face).on_hover_text("Logarithmic scale"), "Logarithmic scale");
             }
         }
     }
@@ -1530,12 +1530,23 @@ impl App {
                     self.alerts_menu(ui, waiting);
                     let lock = egui::Button::new(RichText::new(icon::LOCK_SIMPLE).size(15.0)).min_size(vec2(44.0, 0.0));
                     if named(ui.add(lock).on_hover_text("Lock"), "Lock OpenView").clicked() {
-                        self.press_lock(&ctx);
+                        if self.guard.on() {
+                            self.ask_unlock();
+                        } else {
+                            self.press_lock(&ctx);
+                        }
                     }
                     return;
                 }
-                if ui.button(RichText::new(format!("{}  Lock", icon::LOCK_SIMPLE)).size(12.0)).on_hover_text("Child lock: the charts stay live, nothing can be pressed until the PIN is typed").clicked() {
-                    self.press_lock(&ctx);
+                // Shown while only trading is locked, the same button opens it again.
+                let shut = self.guard.on();
+                let (face, tip) = if shut { ("Unlock", "Trading is locked: type the PIN to open it") } else { ("Lock", "Child lock: what it holds is chosen in Settings") };
+                if ui.button(RichText::new(format!("{}  {face}", icon::LOCK_SIMPLE)).size(12.0)).on_hover_text(tip).clicked() {
+                    if shut {
+                        self.ask_unlock();
+                    } else {
+                        self.press_lock(&ctx);
+                    }
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
@@ -1622,7 +1633,7 @@ impl App {
         let Some(t) = dialog_open(ctx, "indicators", self.indicators_open) else { return };
         let mut open = true;
         let edit: Option<usize> = None;
-        dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
+        dialog(ctx, "Indicators", "indicators", t, &mut open, |ui| {
             let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
             ui.set_width(width);
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
@@ -1769,8 +1780,7 @@ impl App {
                                 let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
                                 // A chart takes any number of indicators.
                                 if ui.add_sized(room, row).clicked() {
-                                    self.state.layout.panes[self.active].studies.push(Study::standard(ind.id));
-                                    self.views[self.active].dirty = true;
+                                    self.add_study(Study::standard(ind.id), !ind.params.is_empty() || openview::indicators::specs(ind.id).is_some());
                                 }
                             });
                         });
@@ -1790,8 +1800,38 @@ impl App {
         }
     }
 
+    /// Puts an indicator on the active chart. One with inputs shows them first, and is on
+    /// the chart only once they are taken.
+    pub(super) fn add_study(&mut self, mut study: Study, ask: bool) {
+        self.views[self.active].dirty = true;
+        let studies = &mut self.state.layout.panes[self.active].studies;
+        if ask {
+            study.off = true;
+            self.adding = Some((self.active, studies.len()));
+            self.editing = Some(studies.len());
+            self.editing_tab = 0;
+            self.indicators_open = false;
+        }
+        studies.push(study);
+    }
+
+    /// Inputs closed without Add: the indicator goes again.
+    fn drop_unadded(&mut self) {
+        let Some((pane, k)) = self.adding.filter(|a| self.editing != Some(a.1) || self.active != a.0) else { return };
+        let studies = &mut self.state.layout.panes[pane].studies;
+        if studies.get(k).is_some_and(|s| s.off) {
+            studies.remove(k);
+            self.views[pane].dirty = true;
+        }
+        self.adding = None;
+        if self.editing == Some(k) {
+            self.editing = None;
+        }
+    }
+
     /// An indicator's Inputs, Style and Visibility, as on TradingView.
     fn settings_window(&mut self, ctx: &egui::Context) {
+        self.drop_unadded();
         let Some(t) = dialog_open(ctx, "settings", self.editing.is_some()) else { return };
         self.editing_last = self.editing.unwrap_or(self.editing_last);
         let i = self.editing_last;
@@ -1821,6 +1861,9 @@ impl App {
             },
         };
         let before = study.clone();
+        let adding = self.adding == Some((self.active, i));
+        let title = if adding { format!("Add {title}") } else { title };
+        let (mut add, mut cancel) = (false, false);
         let tab = &mut self.editing_tab;
         let script = study.id.strip_prefix("custom:").and_then(|n| custom.iter().find(|c| c.name == n)).and_then(|c| c.pine.as_deref());
         // Reading a script's inputs means running it, so do that once per script.
@@ -1832,7 +1875,7 @@ impl App {
                 found
             })
         });
-        dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &title, "settings", t, &mut open, |ui| {
             let specs = def.and_then(|d| openview::indicators::specs(d.id));
             // Long lists of settings take two columns where there is room.
             let columns = if specs.is_some_and(|s| s.len() > 20) && kit::free(ui.ctx()).width() >= 1400.0 { 2 } else { 1 };
@@ -1843,12 +1886,15 @@ impl App {
                 *tab = 0;
             }
             let tabs = [format!("{}  Inputs", icon::SLIDERS_HORIZONTAL), format!("{}  Style", icon::PAINT_BRUSH), format!("{}  Visibility", icon::EYE)];
-            if styled {
-                kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
-            } else {
-                kit::seg(ui, tab, &[(0, &tabs[0]), (2, &tabs[2])]);
+            // Before it is added there are only its inputs.
+            if !adding {
+                if styled {
+                    kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
+                } else {
+                    kit::seg(ui, tab, &[(0, &tabs[0]), (2, &tabs[2])]);
+                }
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
             let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
             // Under the list: a line and the reset button.
             let tall = kit::rest(ui) - 56.0;
@@ -2008,14 +2054,25 @@ impl App {
                 }
             }));
             ui.separator();
-            if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
-                *study = Study { height: study.height, ..Study::standard(&study.id) };
-            }
+            ui.horizontal(|ui| {
+                if adding {
+                    add = ui.button(format!("{}  Add", icon::PLUS)).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                }
+                if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                    *study = Study { height: study.height, off: study.off, ..Study::standard(&study.id) };
+                }
+            });
         });
+        if add {
+            study.off = false;
+            self.adding = None;
+            self.views[self.active].dirty = true;
+        }
         if *study != before {
             self.views[self.active].dirty = true;
         }
-        if !open || own_levels {
+        if !open || own_levels || add || cancel {
             self.editing = None;
         }
         if own_levels {
@@ -2030,7 +2087,7 @@ impl App {
         let mut open = true;
         let mut done = false;
         let bad = theme::blend(self.styled.0).with(&self.state.look).down;
-        dialog(ctx, "New alert", "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "New alert", "alert", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             let value = openview::core::parse_price(&self.alert_price).filter(|v| *v > 0.0);
             kit::card(ui, |ui| {
@@ -2065,7 +2122,7 @@ impl App {
         let Some(t) = dialog_open(ctx, "fib", self.fib_open) else { return };
         let mut open = true;
         let smc = &mut self.state.smc;
-        dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Fibonacci drawings", "fib", t, &mut open, |ui| {
             let columns = if kit::beside(ui.ctx(), "fib") { 2 } else { 1 };
             kit::width(ui, if columns == 2 { 1000.0 } else { 520.0 });
             kit::wall(ui, columns, [true, false], |ui, layout| {
@@ -2119,7 +2176,7 @@ impl App {
         let light = self.styled.0;
         let state = &mut self.state;
         let name = &mut self.look_name;
-        dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Colours", "colours", t, &mut open, |ui| {
             kit::width(ui, if kit::beside(ui.ctx(), "colours") { 520.0 } else { 340.0 });
             ui.horizontal_wrapped(|ui| {
                 for (label, look) in openview::look::builtin() {
@@ -2188,7 +2245,7 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let bad = theme::blend(self.styled.0).with(&self.state.look).down;
-        dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, &mut open, |ui| {
             ui.horizontal(|ui| {
                 self.marks.inline(ui, &symbol, "");
                 ui.label(RichText::new(&symbol.name).font(bold(14.0)));
@@ -2382,8 +2439,7 @@ impl App {
                 paint,
                 info,
                 hide_tags: self.state.hide_tags,
-                hide_ticket: cfg!(target_os = "android") || self.state.hide_ticket || !self.trade.prefs.mt5.trading,
-                ticket_at: self.state.docks.ticket,
+                unadded: self.adding.filter(|a| a.0 == i).map(|a| a.1),
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -2408,12 +2464,12 @@ impl App {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     resting: self.trade.resting.iter().filter(|o| o.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
-                    step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
                     currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
                     draft: if self.trade.draft.0 == key.0.name { self.trade.draft.1.clone() } else { Vec::new() },
                     // A phone only looks at the PC's trades.
                     read_only: cfg!(target_os = "android"),
+                    busy: self.trade.waiting_stops(),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2470,7 +2526,6 @@ impl App {
                             self.views[i].dirty = true;
                         }
                     }
-                    Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2484,7 +2539,6 @@ impl App {
                         self.state.drawings.entry(dkey.clone()).or_default().push(openview::draw::Drawing { tool: Tool::HLine, at: vec![Anchor { t, p }], text: String::new(), look: Default::default() });
                     }
                     Action::OpenSettings => self.settings = Some(settings::HOME),
-                    Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {
                         let _ = self.request(ask);
                     }
@@ -2610,6 +2664,7 @@ impl App {
 
     fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let small = phone::compact(ui.ctx());
+        let len = self.bars.get(&self.key(self.active)).map_or(0, Vec::len);
         let v = &mut self.views[self.active];
         ui.horizontal(|ui| {
             // A phone keeps icons only, and one menu for the speed, so all fit.
@@ -2640,13 +2695,17 @@ impl App {
                             let (glyph, text) = if v.playing { (icon::PAUSE, "Pause") } else { (icon::PLAY, "Play") };
                             if named(ui.button(word(glyph, text)), text).clicked() {
                                 v.playing = !v.playing;
+                                if v.playing {
+                                    v.replay = v.replay.map(|n| crate::chart::play_from(n, len));
+                                    v.dirty = true;
+                                }
                             }
                             if named(ui.button(icon::SKIP_BACK).on_hover_text("Back one bar"), "Back one bar").clicked() {
                                 v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
                                 v.dirty = true;
                             }
                             if named(ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar"), "Forward one bar").clicked() {
-                                v.replay = v.replay.map(|n| n + 1);
+                                v.replay = v.replay.map(|n| (n + 1).min(len));
                                 v.dirty = true;
                             }
                             let speeds = [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")];

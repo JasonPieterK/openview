@@ -346,6 +346,9 @@ pub struct PcAccount {
     /// The login the PC is on, and those it has been on; only while the phone may switch.
     pub login: u64,
     pub accounts: Vec<(u64, String)>,
+    /// The holder's name of each, in the same order; empty where it is not known.
+    #[serde(default)]
+    pub names: Vec<String>,
     /// The last change the phone asked for: its number, whether it was done, and why not.
     pub switched: Option<(u64, bool, String)>,
 }

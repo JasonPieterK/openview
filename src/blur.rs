@@ -26,6 +26,51 @@ pub fn ready(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<egui::TextureHandle>(store())).is_some()
 }
 
+/// What hides a locked app.
+pub enum Cover {
+    /// These frames go uncovered: one of them is being photographed.
+    Photographing,
+    /// No picture yet, or none can be taken.
+    Blank,
+    Picture(egui::TextureHandle),
+}
+
+/// The cover for this frame. The picture is taken once, as it locks, and softened twice, so
+/// that no figure can be read from it.
+pub fn locked(ctx: &egui::Context) -> Cover {
+    let (picture, asked) = (Id::unique("lock-picture"), Id::unique("lock-asked"));
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(picture)) {
+        return Cover::Picture(texture);
+    }
+    let frame = ctx.cumulative_frame_nr();
+    let first: u64 = ctx.data_mut(|d| *d.get_temp_mut_or(asked, frame));
+    if first != frame {
+        // The picture is of a frame after the one that asks, so those stay uncovered
+        // until it comes; where none can be taken, a blank follows at once.
+        if frame.saturating_sub(first) > 3 {
+            return Cover::Blank;
+        }
+        ctx.request_repaint();
+        return Cover::Photographing;
+    }
+    let keep = ctx.clone();
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {
+        let texture = keep.load_texture("lock", soften(&soften(&shot)), egui::TextureOptions::LINEAR);
+        keep.data_mut(|d| d.insert_temp(picture, texture));
+        keep.request_repaint();
+    })));
+    ctx.request_repaint();
+    Cover::Photographing
+}
+
+/// The next lock takes its own picture.
+pub fn unlocked(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<egui::TextureHandle>(Id::unique("lock-picture"));
+        d.remove::<u64>(Id::unique("lock-asked"));
+    });
+}
+
 /// Under `rect`: above the panels, below every window.
 pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
     let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(store())) else { return };

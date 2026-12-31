@@ -56,12 +56,14 @@ fn hand(closed: bool, scale: f32) -> CustomCursorImage {
 /// hands where the system has none.
 pub fn finish(ctx: &egui::Context) {
     let mut now = ctx.output(|o| o.cursor_icon);
-    if now == CursorIcon::Default {
+    if matches!(now, CursorIcon::Default | CursorIcon::Grab) {
         let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
         // Only things the size of a button: the shade behind a pop-up takes clicks too.
         let press = |id: &egui::Id| ctx.read_response(*id).is_some_and(|r| r.sense.senses_click() && r.enabled() && r.rect.height() <= 72.0);
         if hovered.iter().any(press) {
-            now = CursorIcon::PointingHand;
+            // A button on the chart is under the chart's open hand too: an arrow there, so
+            // that the hand does not cover it.
+            now = if now == CursorIcon::Grab { CursorIcon::Default } else { CursorIcon::PointingHand };
             ctx.set_cursor_icon(now);
         }
     }

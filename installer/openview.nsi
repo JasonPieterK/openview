@@ -5,6 +5,7 @@ Unicode true
 !include "Sections.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 !ifndef VERSION
   !define VERSION "0.1.0"
 !endif
@@ -45,6 +46,8 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
+; Only shown when the program or its file is in use.
+Page custom RunningPage RunningLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "OpenView is ready"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\OpenView.exe"
@@ -65,47 +68,22 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 InstType "Full"
 InstType "Minimal"
 
-; A running program cannot be replaced, so ask for it to be closed first.
-Function CloseFirst
-  ${If} ${Silent}
-    ${For} $1 1 40
-      ClearErrors
-      FileOpen $0 "$INSTDIR\OpenView.exe" a
-      ${IfNot} ${Errors}
-        FileClose $0
-        ${ExitFor}
-      ${EndIf}
-      Sleep 250
-    ${Next}
-  ${EndIf}
-  ${Do}
-    IfFileExists "$INSTDIR\OpenView.exe" 0 free
-    ClearErrors
-    FileOpen $0 "$INSTDIR\OpenView.exe" a
-    IfErrors +3
-      FileClose $0
-      Goto free
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "OpenView is running. Close it, then press Retry." /SD IDCANCEL IDRETRY +2
-      Abort
-  ${Loop}
-  free:
-  ; The MetaTrader link ends with the app; give it a moment to let go of its files.
-  Sleep 500
-FunctionEnd
-
-; Ends every program that runs from our own folder (the app, its MetaTrader link, an agent's
-; copy), and nothing else that happens to share a name.
-; Run again until a pass finds nothing: the app restarts its helper when one dies.
-Function un.StopOurs
+; Every program that runs from our own folder (the app, its MetaTrader link, an agent's
+; copy), and nothing else that happens to share a name. StopPass leaves their number in $R4,
+; and ends them when $R6 is 1. StopOurs ends them, again until a pass finds nothing: the app
+; restarts its helper when one dies.
+!macro OurPrograms un
+Function ${un}StopOurs
+  StrCpy $R6 1
   ${For} $R3 1 10
-    Call un.StopPass
+    Call ${un}StopPass
     ${If} $R4 == 0
       ${ExitFor}
     ${EndIf}
     Sleep 500
   ${Next}
 FunctionEnd
-Function un.StopPass
+Function ${un}StopPass
   StrCpy $R4 0
   StrLen $R1 "$INSTDIR\"
   System::Call 'kernel32::GetCurrentProcessId() i .R2'
@@ -120,16 +98,22 @@ Function un.StopPass
       IntPtrOp $4 $1 + $4
       System::Call '*$4(i .r5)'
       ${If} $5 <> $R2
-        ; terminate, ask its path, wait for it
-        System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r5) p .r6'
+        ; ask its path; to end it also terminate and wait
+        ${If} $R6 == 1
+          System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r5) p .r6'
+        ${Else}
+          System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r5) p .r6'
+        ${EndIf}
         ${If} $6 P<> 0
           System::Call 'kernel32::QueryFullProcessImageNameW(p r6, i 0, w .r7, *i ${NSIS_MAX_STRLEN} r8) i .r9'
           ${If} $9 <> 0
             StrCpy $8 $7 $R1
             ${If} $8 == "$INSTDIR\"
               IntOp $R4 $R4 + 1
-              System::Call 'kernel32::TerminateProcess(p r6, i 0)'
-              System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
+              ${If} $R6 == 1
+                System::Call 'kernel32::TerminateProcess(p r6, i 0)'
+                System::Call 'kernel32::WaitForSingleObject(p r6, i 5000)'
+              ${EndIf}
             ${EndIf}
           ${EndIf}
           System::Call 'kernel32::CloseHandle(p r6)'
@@ -138,6 +122,121 @@ Function un.StopPass
     ${Next}
   ${EndIf}
   System::Free $1
+FunctionEnd
+!macroend
+!insertmacro OurPrograms ""
+!insertmacro OurPrograms "un."
+
+; $R4: how many of our programs run. $R7: 1 when OpenView.exe cannot be written.
+Function LookForOurs
+  StrCpy $R6 0
+  Call StopPass
+  StrCpy $R7 0
+  ${If} ${FileExists} "$INSTDIR\OpenView.exe"
+    ; A read-only file would look like one in use for ever.
+    SetFileAttributes "$INSTDIR\OpenView.exe" NORMAL
+    ClearErrors
+    FileOpen $0 "$INSTDIR\OpenView.exe" a
+    ${If} ${Errors}
+      StrCpy $R7 1
+    ${Else}
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Var RunningText
+Var ForceButton
+
+; What to say of what LookForOurs found.
+Function SayFound
+  ${If} $R4 != 0
+    StrCpy $0 "OpenView is running ($R4 process(es)), maybe with no window: an AI agent can start it in the background.$\r$\n$\r$\nForce close ends it. Its automatic close rules stop; open trades stay with your broker."
+    EnableWindow $ForceButton 1
+  ${ElseIf} $R7 == 1
+    StrCpy $0 "OpenView.exe is in use, but no OpenView process is visible to Setup. An antivirus may be scanning it, or it was started as administrator (end it in Task Manager). Then press Next."
+    EnableWindow $ForceButton 0
+  ${Else}
+    StrCpy $0 "OpenView is closed. Press Next."
+    EnableWindow $ForceButton 0
+  ${EndIf}
+  ${NSD_SetText} $RunningText "$0$\r$\n$\r$\n$INSTDIR"
+FunctionEnd
+
+Function ForceClose
+  Call StopOurs
+  Sleep 500
+  Call LookForOurs
+  Call SayFound
+FunctionEnd
+
+Function RunningPage
+  Call LookForOurs
+  ${If} $R4 == 0
+  ${AndIf} $R7 == 0
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "OpenView is in use" "It has to be closed before its files can be replaced."
+  nsDialogs::Create 1018
+  Pop $0
+  SetCtlColors $0 "E6E6E6" "111111"
+  ${NSD_CreateLabel} 0 0 100% 90u ""
+  Pop $RunningText
+  SetCtlColors $RunningText "E6E6E6" "111111"
+  ${NSD_CreateButton} 0 100u 90u 16u "Force close"
+  Pop $ForceButton
+  ${NSD_OnClick} $ForceButton ForceCloseClick
+  Call SayFound
+  nsDialogs::Show
+FunctionEnd
+
+Function ForceCloseClick
+  Pop $0
+  Call ForceClose
+FunctionEnd
+
+Function RunningLeave
+  Call LookForOurs
+  ${If} $R4 != 0
+  ${OrIf} $R7 == 1
+    Call SayFound
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; The last check, just before files are written: a program may have started since.
+Function CloseFirst
+  ${If} ${Silent}
+    ${For} $R5 1 40
+      Call LookForOurs
+      ${If} $R7 == 0
+        ${ExitFor}
+      ${EndIf}
+      Sleep 250
+    ${Next}
+  ${EndIf}
+  ${Do}
+    Call LookForOurs
+    ${If} $R4 == 0
+    ${AndIf} $R7 == 0
+      ${ExitDo}
+    ${EndIf}
+    ${If} ${Silent}
+      ${If} $R7 == 0
+        ${ExitDo}
+      ${EndIf}
+      Abort
+    ${EndIf}
+    MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION "OpenView is in use.$\r$\n$\r$\nYes: force close it. No: check again. Cancel: stop setup." IDNO again IDCANCEL stop
+    Call StopOurs
+    Goto again
+    stop:
+      Abort
+    again:
+      Sleep 500
+  ${Loop}
+  ; The MetaTrader link ends with the app; give it a moment to let go of its files.
+  Sleep 500
 FunctionEnd
 
 ; Windows' own notes about a program it has run, each named by the program's full path.

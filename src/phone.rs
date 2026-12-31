@@ -52,9 +52,13 @@ impl App {
                             self.settings = Some(crate::app::settings::HOME);
                             ui.close();
                         }
-                        if item(ui, &format!("{}  {}", icon::LOCK_SIMPLE, "Lock")) {
+                        if item(ui, &format!("{}  {}", icon::LOCK_SIMPLE, if self.guard.on() { "Unlock" } else { "Lock" })) {
                             ui.close();
-                            self.press_lock(&ui.ctx().clone());
+                            if self.guard.on() {
+                                self.ask_unlock();
+                            } else {
+                                self.press_lock(&ui.ctx().clone());
+                            }
                         }
                         if item(ui, &format!("{}  {}", icon::MAGIC_WAND, "Apply my daily setup")) {
                             self.state.apply_setup(i);
@@ -76,10 +80,6 @@ impl App {
                         let shown = |hidden: bool| if hidden { "Show" } else { "Hide" };
                         if item(ui, &format!("{}  {} indicator names", icon::TAG, shown(self.state.hide_tags))) {
                             self.state.hide_tags = !self.state.hide_tags;
-                            ui.close();
-                        }
-                        if item(ui, &format!("{}  {} buy and sell", icon::ARROWS_DOWN_UP, shown(self.state.hide_ticket))) {
-                            self.state.hide_ticket = !self.state.hide_ticket;
                             ui.close();
                         }
                         if item(ui, &format!("{}  {}", icon::ARROWS_LEFT_RIGHT, "MetaTrader account")) {

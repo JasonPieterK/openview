@@ -164,7 +164,7 @@ impl App {
         let mut page: u8 = ctx.data(|m| m.get_temp(page_id)).unwrap_or(u8::from(d.tool == Tool::Text));
         let mut open = true;
         let title = d.tool.name();
-        dialog(ctx, title, "drawing", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, title, "drawing", t, &mut open, |ui| {
             kit::width(ui, 380.0);
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             ui.horizontal(|ui| {

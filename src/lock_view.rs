@@ -1,7 +1,7 @@
 //! The child lock on screen, and the MetaTrader switches: what may come in and go out.
 
 use super::*;
-use openview::lock::{valid, Answer, Lock, LONGEST, SHORTEST};
+use openview::lock::{valid, Answer, Lock, DIGITS, OLD_LONGEST, OLD_SHORTEST};
 use openview::mt5::{CHARTS_OFF, LOCKED};
 
 /// What the PIN is asked for.
@@ -13,6 +13,8 @@ enum Step {
     /// The present one, before it may be changed.
     Old,
     Unlock,
+    /// The present one, before what the lock holds may be changed.
+    Mode,
 }
 
 #[derive(Default)]
@@ -30,6 +32,10 @@ pub(super) struct Guard {
     enter: bool,
     /// When something was last pressed on the card.
     heard: Option<Instant>,
+    /// "Forgot PIN?" was pressed.
+    forgot: bool,
+    /// The choice waiting for the PIN: lock trading only.
+    mode: bool,
 }
 
 /// What an agent may still ask while the app is locked: reading, nothing else.
@@ -48,9 +54,24 @@ impl Guard {
         self.lock.on()
     }
 
-    /// The app under it takes nothing: it is locked, or the PIN card is up.
+    #[cfg(test)]
+    pub fn set_trading_only(&mut self, only: bool) {
+        self.lock.set_trading_only(only).unwrap();
+    }
+
+    #[cfg(test)]
+    pub fn asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Locked whole: the screen is hidden and takes nothing.
+    pub fn full(&self) -> bool {
+        self.on() && !self.lock.trading_only()
+    }
+
+    /// The app under it takes nothing: it is locked whole, or the PIN card is up.
     pub fn covers(&self) -> bool {
-        self.on() || self.asking.is_some()
+        self.full() || self.asking.is_some()
     }
 
     fn ask(&mut self, step: Option<Step>) {
@@ -59,14 +80,28 @@ impl Guard {
         self.typed.clear();
         self.said.clear();
         self.enter = false;
+        self.forgot = false;
         self.heard = Some(Instant::now());
         if step != Some(Step::Again) {
             self.first.clear();
         }
     }
 
+    /// The one asked for may be an older one of another length.
+    fn older(&self) -> bool {
+        matches!(self.asking, Some(Step::Old | Step::Unlock | Step::Mode)) && self.lock.old()
+    }
+
+    fn shortest(&self) -> usize {
+        if self.older() { OLD_SHORTEST } else { DIGITS }
+    }
+
+    fn longest(&self) -> usize {
+        if self.older() { OLD_LONGEST } else { DIGITS }
+    }
+
     fn digit(&mut self, c: char) {
-        if c.is_ascii_digit() && self.typed.len() < LONGEST {
+        if c.is_ascii_digit() && self.typed.len() < self.longest() {
             self.typed.push(c);
             self.said.clear();
         }
@@ -103,7 +138,9 @@ impl Guard {
 
     /// Why an agent's call is refused.
     pub fn refuses(&self, tool: &str) -> Option<&'static str> {
-        (self.on() && !READS.contains(&tool)).then_some(LOCKED)
+        // With trading only, the orders themselves are also held at the last gate.
+        let held = if self.full() { !READS.contains(&tool) } else { self.on() && ["trade", "pending", "settings"].contains(&tool) };
+        held.then_some(LOCKED)
     }
 }
 
@@ -158,6 +195,13 @@ impl App {
         }
     }
 
+    /// Something locked was pressed: the PIN card comes up.
+    pub(super) fn ask_unlock(&mut self) {
+        if self.guard.on() && self.guard.asking.is_none() {
+            self.guard.ask(Some(Step::Unlock));
+        }
+    }
+
     /// The padlock: locks at once, or asks for a first PIN.
     pub(super) fn press_lock(&mut self, ctx: &egui::Context) {
         if self.guard.lock.has_pin() {
@@ -204,16 +248,31 @@ impl App {
             self.guard.ask(None);
         }
         let t = motion::presence(ctx, egui::Id::unique("pin-t"), self.guard.asking.is_some());
-        // The pill rises when it locks and sinks when it opens.
-        let locked = motion::presence(ctx, egui::Id::unique("lock-t"), self.guard.on());
+        // The button rises when it locks and sinks when it opens.
+        let locked = motion::presence(ctx, egui::Id::unique("lock-t"), self.guard.full());
+        if !self.guard.full() {
+            blur::unlocked(ctx);
+        }
         if !self.guard.covers() && t <= 0.0 && locked <= 0.0 {
             return;
         }
+        let hide = self.guard.full().then(|| blur::locked(ctx));
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("child-lock")).order(egui::Order::Debug).fixed_pos(screen.min).movable(false).constrain(false).fade_in(false).show(ctx, |ui| {
             // Over all of the window, so that nothing below is hovered or pressed.
             let (all, back) = ui.allocate_exact_size(screen.size(), if self.guard.covers() || t > 0.0 { Sense::click_and_drag() } else { Sense::hover() });
-            if locked > 0.0 && t < 1.0 {
+            // Nothing under a lock can be read: a blurred picture of it, or until that is
+            // there, a blank.
+            match &hide {
+                Some(blur::Cover::Picture(picture)) => {
+                    ui.painter().image(picture.id(), all, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque().gamma_multiply(0.35));
+                }
+                Some(blur::Cover::Blank) => _ = ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque()),
+                // The one frame that is photographed.
+                Some(blur::Cover::Photographing) | None => {}
+            }
+            if locked > 0.0 && t < 1.0 && !matches!(hide, Some(blur::Cover::Photographing)) {
                 self.lock_pill(ui, pal, all, locked * (1.0 - t));
             }
             if let Some(step) = self.guard.shown.filter(|_| t > 0.0) {
@@ -229,12 +288,12 @@ impl App {
     }
 
     fn lock_pill(&mut self, ui: &mut egui::Ui, pal: Palette, all: Rect, t: f32) {
-        let size = vec2(170.0, 44.0);
-        let at = Rect::from_center_size(pos2(all.center().x, all.bottom() - 40.0 - size.y / 2.0 + 24.0 * (1.0 - t)), size);
+        let size = vec2(200.0, 56.0);
+        let at = Rect::from_center_size(all.center() + vec2(0.0, 24.0 * (1.0 - t)), size);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)));
         ui.set_opacity(t);
-        let text = RichText::new(format!("{}  Locked  ·  Unlock", icon::LOCK_SIMPLE)).font(bold(14.0)).color(pal.ink);
-        let button = egui::Button::new(text).fill(pal.panel2.to_opaque()).stroke(Stroke::new(1.0, pal.mute.gamma_multiply(0.6))).corner_radius(22).min_size(size);
+        let text = RichText::new(format!("{}  Unlock", icon::LOCK_SIMPLE)).font(bold(16.0)).color(pal.ink);
+        let button = egui::Button::new(text).fill(pal.panel2.to_opaque()).stroke(Stroke::new(1.0, pal.mute.gamma_multiply(0.6))).corner_radius(28).min_size(size);
         if named(ui.add(button), "Unlock OpenView").clicked() && self.guard.asking.is_none() {
             self.guard.ask(Some(Step::Unlock));
         }
@@ -255,16 +314,18 @@ impl App {
         ui.painter().rect(card, round, pal.panel.to_opaque(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)), egui::StrokeKind::Inside);
         let waits = self.guard.lock.waits(now());
         // A new PIN is not a try.
-        let waits = if matches!(step, Step::Unlock | Step::Old) { waits } else { 0 };
+        let waits = if matches!(step, Step::Unlock | Step::Old | Step::Mode) { waits } else { 0 };
         let live = self.guard.asking == Some(step) && waits == 0;
-        let mut cancel = false;
-        let words = |ui: &mut egui::Ui, guard: &Guard, cancel: &mut bool| {
+        let (mut cancel, mut reveal) = (false, false);
+        let words = |ui: &mut egui::Ui, guard: &Guard, cancel: &mut bool, reveal: &mut bool| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let (title, sub) = match step {
-                Step::New => ("Choose a PIN", format!("{SHORTEST} to {LONGEST} digits. It opens OpenView again.")),
+                Step::New => ("Choose a PIN", format!("{DIGITS} digits. It opens OpenView again.")),
                 Step::Again => ("Type it again", "The same PIN once more.".to_string()),
                 Step::Old => ("Your PIN now", "Then choose another one.".to_string()),
+                Step::Unlock if guard.lock.trading_only() => ("Trading is locked", "Type the PIN to unlock it.".to_string()),
                 Step::Unlock => ("OpenView is locked", "Type the PIN to open it.".to_string()),
+                Step::Mode => ("Your PIN", "To change what the lock holds.".to_string()),
             };
             ui.label(RichText::new(icon::LOCK_SIMPLE).size(24.0).color(pal.accent));
             ui.label(RichText::new(title).font(bold(18.0)).color(pal.ink));
@@ -276,7 +337,7 @@ impl App {
                 (guard.said.clone(), pal.down)
             };
             ui.add(egui::Label::new(RichText::new(line).size(12.5).color(ink)).wrap());
-            let slots = guard.typed.len().max(SHORTEST);
+            let slots = guard.typed.len().max(guard.shortest());
             let (r, _) = ui.allocate_exact_size(vec2(slots as f32 * 20.0, 22.0), Sense::hover());
             for k in 0..slots {
                 let c = pos2(r.left() + 10.0 + 20.0 * k as f32, r.center().y);
@@ -285,16 +346,23 @@ impl App {
                 ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, pal.mute.lerp_to_gamma(pal.ink, full)));
                 ui.painter().circle_filled(c, 5.5 * full, pal.ink);
             }
-            let file = guard.lock.path();
-            let forgot = if cfg!(target_os = "android") {
-                "Forgot the PIN? Clear OpenView's storage in Android's settings. That also clears its other settings.".to_string()
-            } else {
-                // Explorer opens the short name as it is.
-                let folder = file.parent().unwrap_or(file);
-                let folder = if cfg!(windows) && State::path().parent() == Some(folder) { r"%APPDATA%\OpenView".to_string() } else { folder.display().to_string() };
-                format!("Forgot the PIN? Close OpenView, delete the file lock.json in the folder {folder}, and open it again.")
-            };
-            ui.add(egui::Label::new(RichText::new(forgot).size(11.0).color(pal.mute)).wrap());
+            // Only where there is a PIN to have forgotten, and only once asked.
+            if matches!(step, Step::Unlock | Step::Old | Step::Mode) {
+                if !guard.forgot {
+                    *reveal = ui.add(egui::Button::new(RichText::new("Forgot PIN?").size(12.0).underline()).frame(false)).clicked();
+                } else {
+                    let forgot = if cfg!(target_os = "android") {
+                        "Clear OpenView's storage in Android's settings. That also clears its other settings.".to_string()
+                    } else {
+                        // Explorer opens the short name as it is.
+                        let file = guard.lock.path();
+                        let folder = file.parent().unwrap_or(file);
+                        let folder = if cfg!(windows) && State::path().parent() == Some(folder) { r"%APPDATA%\OpenView".to_string() } else { folder.display().to_string() };
+                        format!("Close OpenView, delete the file lock.json in the folder {folder}, and open it again.")
+                    };
+                    ui.add(egui::Label::new(RichText::new(forgot).size(11.0).color(pal.mute)).wrap());
+                }
+            }
             *cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, if kit::finger() { 44.0 } else { 30.0 }))).clicked();
         };
         let keys = |ui: &mut egui::Ui, guard: &mut Guard| {
@@ -302,7 +370,7 @@ impl App {
             for (k, face) in ["1", "2", "3", "4", "5", "6", "7", "8", "9", icon::BACKSPACE, "0", icon::CHECK].into_iter().enumerate() {
                 let at = Rect::from_min_size(r.min + vec2((k % 3) as f32 * (key.x + gap), (k / 3) as f32 * (key.y + gap)), key);
                 let ok = k == 11;
-                let ready = live && (!ok || guard.typed.len() >= SHORTEST);
+                let ready = live && (!ok || guard.typed.len() >= guard.shortest());
                 let text = RichText::new(face).font(bold(18.0)).color(if ok && ready { pal.on } else { pal.ink });
                 let button = egui::Button::new(text).fill(if ok && ready { pal.accent } else { pal.panel2 });
                 let mut one = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(k));
@@ -326,14 +394,17 @@ impl App {
         if low {
             let words_wide = place.width() - pad.x - 20.0;
             let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(words_wide, pad.y))).layout(Layout::top_down(Align::Center)));
-            words(&mut left, &self.guard, &mut cancel);
+            words(&mut left, &self.guard, &mut cancel, &mut reveal);
             let mut right = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min + vec2(words_wide + 20.0, 0.0), pad)));
             keys(&mut right, &mut self.guard);
         } else {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(pad.x, 226.0))).layout(Layout::top_down(Align::Center)));
-            motion::page(&mut top, "pin-step", step as usize, |ui| words(ui, &self.guard, &mut cancel));
+            motion::page(&mut top, "pin-step", step as usize, |ui| words(ui, &self.guard, &mut cancel, &mut reveal));
             let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(place.left(), place.bottom() - pad.y), place.max)));
             keys(&mut foot, &mut self.guard);
+        }
+        if reveal {
+            (self.guard.forgot, self.guard.heard) = (true, Some(Instant::now()));
         }
         if cancel {
             self.guard.ask(None);
@@ -345,8 +416,8 @@ impl App {
 
     fn pin_typed(&mut self, ctx: &egui::Context, step: Step) {
         let pin = self.guard.typed.clone();
-        if !valid(&pin) {
-            self.guard.said = format!("A PIN has {SHORTEST} to {LONGEST} digits.");
+        if matches!(step, Step::New | Step::Again) && !valid(&pin) {
+            self.guard.said = format!("A PIN has {DIGITS} digits.");
             return;
         }
         match step {
@@ -369,14 +440,24 @@ impl App {
                     self.guard.said = openview::errors::SAVE.report(&why);
                 }
             },
-            Step::Old | Step::Unlock => {
-                let answer = if step == Step::Old { self.guard.lock.check(&pin, now()) } else { self.guard.lock.unlock(&pin, now()) };
+            Step::Old | Step::Unlock | Step::Mode => {
+                let answer = if step != Step::Unlock { self.guard.lock.check(&pin, now()) } else { self.guard.lock.unlock(&pin, now()) };
                 self.guard.typed.clear();
                 match answer {
                     Answer::Right if step == Step::Old => self.guard.ask(Some(Step::New)),
+                    Answer::Right if step == Step::Mode => {
+                        self.guard.ask(None);
+                        self.set_lock_mode(self.guard.mode);
+                    }
                     Answer::Right => {
                         self.guard.ask(None);
                         self.switches();
+                        // An older PIN is replaced now; cancelling keeps it until the next time.
+                        if self.guard.lock.old() {
+                            self.guard.then_lock = false;
+                            self.guard.ask(Some(Step::New));
+                            self.guard.said = format!("Choose a new PIN of {DIGITS} digits.");
+                        }
                     }
                     Answer::Wrong => self.guard.said = "That is not the PIN.".into(),
                     // Said with the seconds left, for as long as they last.
@@ -386,17 +467,26 @@ impl App {
         }
     }
 
+    fn set_lock_mode(&mut self, trading_only: bool) {
+        if let Err(why) = self.guard.lock.set_trading_only(trading_only) {
+            self.toast = Some((openview::errors::SAVE.report(&why), Instant::now()));
+        }
+    }
+
     /// Settings, OpenView, General.
     pub(super) fn general_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         settings::two(ui, |ui, side| {
             if side == 0 {
                 kit::group(ui, "MetaTrader 5", |ui| {
+                    let held = self.trade.held;
                     let mt5 = &mut self.trade.prefs.mt5;
-                    kit::toggle(ui, icon::CHART_LINE_UP, "Charts", "Prices, candles and alerts", &mut mt5.charts);
-                    if !cfg!(target_os = "android") {
-                        kit::toggle(ui, icon::CURRENCY_DOLLAR, "Trading", "Off: no order leaves OpenView", &mut mt5.trading);
-                    }
+                    ui.add_enabled_ui(!held, |ui| {
+                        kit::toggle(ui, icon::CHART_LINE_UP, "Charts", "Prices, candles and alerts", &mut mt5.charts);
+                        if !cfg!(target_os = "android") {
+                            kit::toggle(ui, icon::CURRENCY_DOLLAR, "Trading", "Off: no order leaves OpenView", &mut mt5.trading);
+                        }
+                    });
                 });
                 let on = self.trade.prefs.mt5;
                 let note = match (on.charts, on.trading) {
@@ -413,11 +503,27 @@ impl App {
             }
             let set = self.guard.lock.has_pin();
             kit::group(ui, "Child lock", |ui| {
-                kit::row(ui, icon::LOCK_SIMPLE, "Lock OpenView", "Charts stay live, nothing can be pressed", |ui| {
-                    if ui.button("Lock now").clicked() {
+                let only = self.guard.lock.trading_only();
+                let what = if only { "Holds orders and the account; charts stay in use" } else { "Blurs everything until the PIN is typed" };
+                kit::row(ui, icon::LOCK_SIMPLE, "Lock OpenView", what, |ui| {
+                    if self.guard.on() {
+                        if ui.button("Unlock").clicked() {
+                            self.ask_unlock();
+                        }
+                    } else if ui.button("Lock now").clicked() {
                         self.press_lock(&ctx);
                     }
                 });
+                let mut pick = only;
+                kit::seg(ui, &mut pick, &[(false, "Whole app"), (true, "Trading only")]);
+                if pick != only {
+                    if set {
+                        self.guard.mode = pick;
+                        self.guard.ask(Some(Step::Mode));
+                    } else {
+                        self.set_lock_mode(pick);
+                    }
+                }
                 kit::row(ui, icon::PASSWORD, "PIN", if set { "Set" } else { "Not set yet" }, |ui| {
                     if ui.button(if set { "Change" } else { "Set" }).clicked() {
                         self.guard.then_lock = false;

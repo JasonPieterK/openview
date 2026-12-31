@@ -145,7 +145,7 @@ impl App {
     pub(in crate::app) fn order_sheet(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(t) = dialog_open(ctx, "order", self.trade.sheet) else { return };
         let mut open = true;
-        dialog(ctx, "", "order", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "", "order", t, &mut open, |ui| {
             kit::width(ui, 300.0);
             self.order_card(ui, pal, true);
         });
@@ -205,9 +205,12 @@ impl App {
         let digits = self.digits(symbol, bid);
         let spec = self.trade.specs.get(symbol).cloned().unwrap_or_default();
         let per_unit = self.trade.values.get(symbol).copied().unwrap_or(0.0);
+        if self.trade.held && ui.add(egui::Button::new(format!("{}  Unlock trading", icon::LOCK_SIMPLE)).min_size(vec2(ui.available_width(), 36.0))).clicked() {
+            self.ask_unlock();
+        }
         let blocked = self.trade.blocked().map(str::to_string).or_else(|| self.trade.locked().then(|| "The daily loss limit is reached; no new trades today.".into()));
         let one_click_on = self.trade.one_click();
-        // The volume is the one of the buttons on the chart; a change there shows here.
+        // The volume is shared with orders from the chart and the agent; a change there shows here.
         let shared = self.trade.volume_for(symbol);
         let mut choices = self.trade.prefs.ticket.clone();
         let mut form = std::mem::take(&mut self.trade.form);
@@ -215,7 +218,11 @@ impl App {
             form.volume = lots(shared);
             form.lots = shared;
         }
-        let mut want_one_click = false;
+        // The one-click form is one-click itself. Switched off elsewhere, or by a change of
+        // account, the ticket goes back to the form that asks.
+        if choices.kind == Kind::OneClick && self.trade.account.is_some() && !one_click_on && !self.trade.ask_one_click {
+            choices.kind = Kind::Regular;
+        }
 
         let shown = Kind::ALL.iter().find(|k| k.0 == choices.kind).map_or("", |k| k.1);
         ui.scope(|ui| {
@@ -234,6 +241,13 @@ impl App {
             });
             if was != choices.kind {
                 form.side = None;
+                // Picking it shows the warning first; leaving it asks for every order again.
+                if choices.kind == Kind::OneClick && !one_click_on {
+                    self.ask_unlock();
+                    self.trade.want_one_click(true);
+                } else if was == Kind::OneClick {
+                    self.trade.want_one_click(false);
+                }
             }
         });
         let kind = choices.kind;
@@ -297,7 +311,18 @@ impl App {
         let mut volume = volume_of(&form.volume, &spec);
         if kind != Kind::Risk {
             let units = ["Lots".to_string()];
-            let hit = form::field(ui, pal, id.with("volume"), Field { name: "Volume", units: &units, clears: false, wrong: volume.is_err(), ..Field::default() }, &mut form.volume);
+            let mut hit = form::field(ui, pal, id.with("volume"), Field { name: "Volume", units: &units, clears: false, wrong: volume.is_err(), ..Field::default() }, &mut form.volume);
+            // Usual volumes, one press away.
+            ui.horizontal(|ui| {
+                for quick in [0.1, 0.5, 1.0] {
+                    let now = volume.as_ref().is_ok_and(|v| (v - quick).abs() < 1e-9);
+                    let wide = (ui.available_width() / if quick < 0.5 { 3.0 } else if quick < 1.0 { 2.0 } else { 1.0 } - 6.0).max(0.0);
+                    if ui.add_sized([wide, 26.0], egui::Button::new(lots(quick)).selected(now).frame_when_inactive(true).stroke(Stroke::new(1.0, pal.line))).clicked() {
+                        form.volume = lots(spec.clamp(quick));
+                        hit.changed = true;
+                    }
+                }
+            });
             if hit.step != 0.0 {
                 let step = if spec.step > 0.0 { spec.step } else { 0.01 };
                 let v = volume.as_ref().copied().unwrap_or(spec.min);
@@ -424,10 +449,9 @@ impl App {
                     below: &below,
                     color: theme::side(buy),
                     full: true,
-                    enabled: ready && fits,
+                    enabled: ready && fits && one_click_on,
                     tip: match (fits, buy) {
-                        (true, _) if one_click_on => "Sent at once",
-                        (true, _) => "Asks before it is sent: one-click is off",
+                        (true, _) => "Sent at once",
                         (false, true) => "A buy limit waits below the price. For a stop order use Pending in the regular form",
                         (false, false) => "A sell limit waits above the price. For a stop order use Pending in the regular form",
                     },
@@ -436,14 +460,6 @@ impl App {
             ask_for = form::pair(ui, pal, id.with("send"), sides, spread.trim_end()).map(|k| (k == 1, false));
             if let Err(text) = &volume {
                 form::under(ui, text, pal.down);
-            }
-            if !one_click_on && blocked.is_none() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new("One-click is off, so each press asks first.").size(12.0).color(pal.mute));
-                    let b = egui::Button::new(RichText::new("Turn on").size(12.0).underline()).frame(false);
-                    want_one_click = ui.add(b).clicked();
-                });
             }
         }
         let send = form.side.filter(|_| kind != Kind::OneClick);
@@ -559,9 +575,6 @@ impl App {
                 let ask = if form.pending { Ask::Pending { symbol: symbol.into(), buy, stop, volume, price: at, sl: 0.0, tp: 0.0 } } else { Ask::Open { symbol: symbol.into(), buy, volume: Some(volume), sl: 0.0, tp: 0.0, deviation } };
                 let _ = self.request(ask);
             }
-        }
-        if want_one_click {
-            self.trade.want_one_click(true);
         }
         self.trade.form = form;
         self.trade.prefs.ticket = choices;

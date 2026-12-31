@@ -76,7 +76,7 @@ impl App {
         let mut page = self.settings_page;
         let mut open = true;
         let mut left = Left::Stay;
-        dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Settings", "app-settings", t, &mut open, |ui| {
             let screen = ui.ctx().content_rect().size();
             if kit::phone(ui.ctx()) {
                 // The whole screen, with the buttons at its foot.
@@ -376,9 +376,6 @@ impl App {
                     let mut tags = !self.state.hide_tags;
                     kit::toggle(ui, icon::TAG, "Indicator names", "On the chart", &mut tags);
                     self.state.hide_tags = !tags;
-                    let mut ticket = !self.state.hide_ticket;
-                    kit::toggle(ui, icon::ARROWS_DOWN_UP, "Buy and sell buttons", "On the chart", &mut ticket);
-                    self.state.hide_ticket = !ticket;
                     if !cfg!(target_os = "android") {
                         kit::toggle(ui, icon::BRIEFCASE, "Positions and history", "", &mut self.trade.prefs.panel);
                         let mut order = self.trade.prefs.order && self.trade.prefs.seen;
@@ -615,7 +612,7 @@ impl App {
             _ => return,
         };
         let (mut open, mut get, mut put, mut later) = (true, false, None, false);
-        dialog(ctx, "Update ready", "update", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Update ready", "update", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             kit::card(ui, |ui| {
                 kit::row(ui, icon::SPARKLE, &format!("Version {}", release.version), &format!("You have {}", env!("CARGO_PKG_VERSION")), |_| ());

@@ -20,8 +20,7 @@ pub fn short(ctx: &egui::Context) -> bool {
     ctx.viewport_rect().height() < SHORT
 }
 
-/// Popups that change what the chart shows, or list much, sit at the right of a large
-/// screen, so that the chart stays in sight. Questions and small forms stay in the middle.
+/// Popups that list much or change what the chart shows are laid out wide on a large screen.
 pub fn beside(ctx: &egui::Context, id: &str) -> bool {
     matches!(id, "news" | "indicators" | "settings" | "fib" | "colours" | "levels" | "drawing" | "pine") && free(ctx).width() >= SIDE && !short(ctx)
 }

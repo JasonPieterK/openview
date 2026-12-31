@@ -5,7 +5,9 @@ and its saved login. OpenView starts this program; it ends when OpenView closes.
 """
 
 import json
+import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -187,12 +189,40 @@ def account(a, t):
     if a is None or t is None:
         return None
     return {
-        "login": a.login, "server": a.server, "currency": a.currency, "leverage": a.leverage,
+        "login": a.login, "server": a.server, "name": getattr(a, "name", ""), "currency": a.currency, "leverage": a.leverage,
         "balance": a.balance, "equity": a.equity, "margin": a.margin, "free": a.margin_free, "profit": a.profit,
         "demo": a.trade_mode == 0,
         "trade_allowed": bool(t.trade_allowed and a.trade_allowed and not t.tradeapi_disabled),
         "ping": round(getattr(t, "ping_last", 0) / 1000.0),
     }
+
+
+# A line of the terminal's journal for each log in that went through.
+AUTHORIZED = re.compile(r"'(\d+)': authorized on (.+?)(?= through |\r|\n|$)")
+# The journal is one file a day; this many of the newest, and this much of each, are read.
+DAYS, TAIL = 120, 2 * 1024 * 1024
+
+
+def seen_accounts(folder):
+    """(number, server) of the accounts this terminal has logged in to, the newest first, from
+    its own journal. The file where it keeps passwords is never opened."""
+    out = []
+    try:
+        logs = os.path.join(folder, "logs")
+        names = sorted((n for n in os.listdir(logs) if n.endswith(".log")), reverse=True)[:DAYS]
+        for name in names:
+            with open(os.path.join(logs, name), "rb") as f:
+                wide = f.read(2) == b"\xff\xfe"
+                size = f.seek(0, os.SEEK_END)
+                # Two bytes a letter, so the start stays even.
+                f.seek(max(0, size - TAIL) & ~1)
+                text = f.read().decode("utf-16-le" if wide else "utf-8", "replace")
+            for number, server in reversed(AUTHORIZED.findall(text)):
+                if (int(number), server) not in out:
+                    out.append((int(number), server))
+    except OSError:
+        pass
+    return out[:50]
 
 
 def today(now):
@@ -461,6 +491,8 @@ class Bridge:
         """Everything after this line belongs to this account."""
         self.who = now
         emit("hello", login=now[0], server=now[1])
+        info = mt5.terminal_info()
+        emit("seen", accounts=seen_accounts(getattr(info, "data_path", "") or ""))
 
     def status(self, up, text=""):
         if up != self.up or text != self.said:

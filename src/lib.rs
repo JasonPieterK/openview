@@ -39,7 +39,6 @@ mod extras;
 mod form;
 mod motion;
 mod order_lines;
-mod order_pad;
 mod pace;
 mod theme;
 mod trade_lines;

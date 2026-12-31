@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 
 /// Hashes for one try: nothing to a person, much to someone trying every PIN against the file.
 const ROUNDS: u32 = 100_000;
-pub const SHORTEST: usize = 4;
-pub const LONGEST: usize = 8;
+pub const DIGITS: usize = 6;
+/// PINs set before every one had `DIGITS` still open the lock.
+pub const OLD_SHORTEST: usize = 4;
+pub const OLD_LONGEST: usize = 8;
 /// Wrong tries before each further one has to wait.
 const FREE: u32 = 3;
 const LONGEST_WAIT: i64 = 15 * 60;
@@ -24,6 +26,10 @@ struct Saved {
     /// that a restart does not start them afresh.
     wrong: u32,
     wait_until: i64,
+    /// How long the PIN is; 0 for one set before that was kept.
+    digits: usize,
+    /// Locked, only trading and the account are held; the charts stay in use.
+    trading_only: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -48,9 +54,9 @@ fn hash(salt: &str, pin: &str, rounds: u32) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Four to eight digits.
+/// Six digits.
 pub fn valid(pin: &str) -> bool {
-    (SHORTEST..=LONGEST).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+    pin.len() == DIGITS && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Seconds to wait after this many wrong tries in a row.
@@ -83,6 +89,21 @@ impl Lock {
         self.saved.locked
     }
 
+    /// Whether locking holds only trading and the account.
+    pub fn trading_only(&self) -> bool {
+        self.saved.trading_only
+    }
+
+    pub fn set_trading_only(&mut self, only: bool) -> Result<(), String> {
+        let before = std::mem::replace(&mut self.saved.trading_only, only);
+        self.save().inspect_err(|_| self.saved.trading_only = before)
+    }
+
+    /// A PIN from before they all had `DIGITS`, to be replaced.
+    pub fn old(&self) -> bool {
+        self.has_pin() && self.saved.digits != DIGITS
+    }
+
     fn save(&self) -> Result<(), String> {
         let write = || {
             if let Some(dir) = self.path.parent() {
@@ -98,13 +119,14 @@ impl Lock {
     /// Only the hash is kept. A PIN that cannot be saved is not set.
     pub fn set_pin(&mut self, pin: &str) -> Result<(), String> {
         if !valid(pin) {
-            return Err(format!("A PIN has {SHORTEST} to {LONGEST} digits."));
+            return Err(format!("A PIN has {DIGITS} digits."));
         }
         let mut salt = [0u8; 16];
         getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
         let salt: String = salt.iter().map(|b| format!("{b:02x}")).collect();
         let hash = hash(&salt, pin, ROUNDS);
-        let before = std::mem::replace(&mut self.saved, Saved { salt, hash, rounds: ROUNDS, ..Saved::default() });
+        let trading_only = self.saved.trading_only;
+        let before = std::mem::replace(&mut self.saved, Saved { salt, hash, rounds: ROUNDS, digits: DIGITS, trading_only, ..Saved::default() });
         self.save().inspect_err(|_| self.saved = before)
     }
 
@@ -167,19 +189,19 @@ mod tests {
         let state = place("pin");
         let mut l = Lock::load(&state);
         assert!(!l.has_pin() && !l.on() && l.lock().is_err());
-        assert!(["123", "123456789", "12a4", ""].iter().all(|p| l.set_pin(p).is_err()));
-        l.set_pin("4821").unwrap();
+        assert!(["1234", "1234567", "12a456", ""].iter().all(|p| l.set_pin(p).is_err()));
+        l.set_pin("482139").unwrap();
         let first = l.saved.hash.clone();
-        l.set_pin("4821").unwrap();
+        l.set_pin("482139").unwrap();
         assert_ne!(first, l.saved.hash, "another salt each time");
         l.lock().unwrap();
         let text = std::fs::read_to_string(l.path()).unwrap();
-        assert!(!text.contains("4821") && text.contains(&l.saved.hash));
+        assert!(!text.contains("482139") && text.contains(&l.saved.hash));
         let mut again = Lock::load(&state);
         assert!(again.on());
-        assert_eq!(again.unlock("4822", 100), Answer::Wrong);
+        assert_eq!(again.unlock("482140", 100), Answer::Wrong);
         assert!(again.on());
-        assert_eq!(again.unlock("4821", 100), Answer::Right);
+        assert_eq!(again.unlock("482139", 100), Answer::Right);
         assert!(!again.on() && !Lock::load(&state).on() && Lock::load(&state).has_pin());
         // Forgotten: without the file there is no lock.
         std::fs::remove_file(again.path()).unwrap();
@@ -193,17 +215,33 @@ mod tests {
     fn wrong_tries_wait_longer_and_longer_also_after_a_restart() {
         let state = place("wait");
         let mut l = Lock::load(&state);
-        l.set_pin("1234").unwrap();
+        l.set_pin("123456").unwrap();
         l.saved.rounds = 1;
-        l.saved.hash = hash(&l.saved.salt, "1234", 1);
+        l.saved.hash = hash(&l.saved.salt, "123456", 1);
         l.lock().unwrap();
         assert_eq!([l.unlock("0000", 0), l.unlock("0001", 0), l.unlock("0002", 0)], [Answer::Wrong, Answer::Wrong, Answer::Wait(30)]);
         let mut l = Lock::load(&state);
-        assert_eq!(l.unlock("1234", 29), Answer::Wait(1), "not even the right one");
+        assert_eq!(l.unlock("123456", 29), Answer::Wait(1), "not even the right one");
         assert_eq!(l.unlock("0003", 30), Answer::Wait(60));
         assert_eq!(l.waits(-1_000_000), 60, "a clock set back does not lock for ever");
-        assert_eq!(l.unlock("1234", 90), Answer::Right);
+        assert_eq!(l.unlock("123456", 90), Answer::Right);
         assert_eq!((wait(2), wait(5), wait(40)), (0, 120, LONGEST_WAIT));
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    #[test]
+    fn an_older_shorter_pin_still_opens_and_is_marked_for_replacing() {
+        let state = place("old");
+        let mut l = Lock::load(&state);
+        l.set_pin("123456").unwrap();
+        assert!(!l.old());
+        // As an earlier version left the file: four digits and no length.
+        (l.saved.digits, l.saved.rounds) = (0, 1);
+        l.saved.hash = hash(&l.saved.salt, "1234", 1);
+        l.lock().unwrap();
+        let mut l = Lock::load(&state);
+        assert!(l.old());
+        assert_eq!(l.unlock("1234", 0), Answer::Right);
         let _ = std::fs::remove_dir_all(state.parent().unwrap());
     }
 }

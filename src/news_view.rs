@@ -320,7 +320,7 @@ impl App {
     pub(super) fn news_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(t) = dialog_open(ctx, "news", self.news_open) else { return };
         let mut open = true;
-        dialog(ctx, "News", "news", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "News", "news", t, &mut open, |ui| {
             // Two columns beside the chart, three on a large screen; fewer releases take fewer.
             let columns = if !kit::beside(ui.ctx(), "news") { 1 } else if kit::free(ui.ctx()).width() >= 1900.0 { 3 } else { 2 };
             kit::width(ui, [420.0, 760.0, 1130.0][columns - 1]);

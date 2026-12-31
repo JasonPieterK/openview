@@ -1,10 +1,26 @@
 # Changelog
 
 ## Unreleased
+- The order ticket now stands beside the chart and the watchlist at the right edge.
+- The All / Average switch moved from the positions panel to the top bar. It now rules both the chart lines and the positions table.
+- The Log and % buttons left the top bar. Both scales are in Settings, Scales, and on Alt+L and Alt+P.
+- Replay no longer starts on the newest candle, where it could only hold the chart still; Play at the end goes back and plays.
+- Indicators, News, Settings and the other boxes open in the middle of the screen, and can be dragged by their top.
+- An indicator with inputs asks for them first and is added with Add.
+- The account box lists the accounts MetaTrader has logged in to, under their servers, as its Navigator does; press one to change. Typing a new account and password is gone.
+- The child lock can hold the whole app or only trading (Settings): charts stay in use, orders, stops, one-click, limits and the MetaTrader account ask for the PIN.
+- The 1 tick chart is a price line instead of tiny dashes.
+- Stop loss and take profit tags on the chart are smooth and rounded.
+- Stop loss and take profit lines follow the pointer anywhere while dragged, past the price too, with the scale held still. They stay where you drop them while the order is confirmed or answered; the broker's refusal says why.
+- Child lock: the whole app is blurred, with one Unlock button. The PIN has 6 digits; an older PIN still unlocks and is then replaced. "Forgot PIN?" shows how to start again.
+- The sell, lots and buy box on the chart is gone: the order ticket at the right has them, now with 0.1, 0.5 and 1 lot one press away. Buy and sell are also in the chart's right-click menu.
+- One-click form: picking it in the order ticket turns one-click on (after the warning); picking another form turns it off.
+- Popups can be dragged by their top, and let a little more of the window show through.
+- Setup: when OpenView is running, also with no window (an agent can start it so), a page says so and has a Force close button.
 - Second currency: Settings, OpenView, Appearance, "Second currency". Balance, equity, profit, positions, closed trades, stops and targets also show in it (for example IDR beside USD), at the day's rate from frankfurter.dev or at your own.
 - Change the MetaTrader account from the app (the arrows button in the positions panel, or MetaTrader account in the phone's menu). OpenView keeps account numbers and server names, never passwords.
 - Phone: with Send my money and trades on the PC, the phone shows the account and its trades, read only. With Phone can switch account, the phone can ask the PC to change to an account the PC has been on.
-- Layered trades: the chart draws the average of each side, or every trade (the button at the chart's lower left, Settings, Trading, or the phone's menu).
+- Layered trades: the chart draws the average of each side, or every trade (the two sheet buttons in the top bar, Settings, Trading, or the phone's menu).
 - Lighter: prices that come together share a frame, about 15 a second at the most, and what you do still moves at the screen's full rate. The colour a price leaves in the watchlist no longer keeps the window drawing. No price waits longer than about a tenth of a second, answers to orders are shown at once.
 - Lighter MetaTrader link: far fewer questions to the terminal, one helper that sends orders in place of four, and the others only while you have several trades and use the window, or Auto close or an agent may act. With no terminal open the history helper sleeps.
 - Windows: OpenView loads DirectX alone, on the graphics chip of your screen, and in small blocks of memory. `WGPU_BACKEND` and `WGPU_POWER_PREF` still choose another.

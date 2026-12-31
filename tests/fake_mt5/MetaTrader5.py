@@ -124,12 +124,12 @@ def account_info():
     c = _ctl()
     if c.get("out"):
         return None
-    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
+    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), name=c.get("name", "Demo Account"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
               equity=c.get("balance", 10000.0) + sum(p.profit for p in _positions), margin=0.0, margin_free=c.get("balance", 10000.0), profit=sum(p.profit for p in _positions), trade_mode=0, trade_allowed=True)
 
 
 def terminal_info():
-    return NS(trade_allowed=os.environ.get("FAKE_ALGO", "1") == "1", tradeapi_disabled=False)
+    return NS(trade_allowed=os.environ.get("FAKE_ALGO", "1") == "1", tradeapi_disabled=False, data_path=os.environ.get("FAKE_DATA", ""))
 
 
 _selected = set()

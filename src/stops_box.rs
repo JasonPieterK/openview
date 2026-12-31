@@ -87,7 +87,7 @@ impl App {
         let mut to = [None, None];
         let marks = &mut self.marks;
         let mut shut = false;
-        dialog(ctx, "", "stops", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "", "stops", t, &mut open, |ui| {
             kit::width(ui, 330.0);
             let ink = theme::side_text(g.buy, ui.visuals().dark_mode);
             ui.horizontal(|ui| {
@@ -99,7 +99,6 @@ impl App {
                 ui.label(RichText::new(format!("{} lots", lots(g.lots))).color(pal.mute));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     shut = named(ui.add(egui::Button::new(RichText::new(icon::X).size(15.0)).frame_when_inactive(false)), "Close").clicked();
-                    ui.label(RichText::new(openview::convert::both(format!("{} {}", money(g.profit), account.currency), g.profit, &account.currency)).color(if g.profit < 0.0 { pal.down } else { pal.up }));
                 });
             });
             ui.horizontal(|ui| {
@@ -111,6 +110,11 @@ impl App {
                     ui.add_space(30.0);
                     ui.label(RichText::new(format!("{:.*}", usize::from(basis.digits), g.now)).color(pal.mute));
                 });
+            });
+            // A line of its own: in two currencies it is too long to share one.
+            ui.horizontal(|ui| {
+                ui.add_space(26.0);
+                ui.label(RichText::new(openview::convert::both(format!("{} {}", money(g.profit), account.currency), g.profit, &account.currency)).color(if g.profit < 0.0 { pal.down } else { pal.up }));
             });
             ui.add_space(10.0);
             let mut usable = true;
