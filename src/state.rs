@@ -300,7 +300,6 @@ pub fn drawing_key(s: &Symbol) -> String {
 impl Default for State {
     fn default() -> Self {
         let b = |n: &str| Symbol::new(Source::Binance, n);
-        let m = |n: &str| Symbol::new(Source::Mt5, n);
         State {
             onboarded: false,
             name: String::new(),
@@ -314,8 +313,8 @@ impl Default for State {
             pins: None,
             folders: Vec::new(),
             watch: vec![
+                // No MetaTrader names: each broker spells its own, and its Market Watch fills the list.
                 b("BTCUSDT"), b("ETHUSDT"), b("SOLUSDT"), b("BNBUSDT"), b("XRPUSDT"), b("PAXGUSDT"),
-                m("XAUUSD"), m("XAGUSD"), m("EURUSD"), m("GBPUSD"), m("USDJPY"),
             ],
             drawings: BTreeMap::new(),
             alerts: Vec::new(),

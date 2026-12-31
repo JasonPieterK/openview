@@ -2741,10 +2741,10 @@ impl App {
         let new = now & !self.shown;
         let toast_up = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("toast-up"))) == Some(ctx.cumulative_pass_nr());
         let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
-        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up, &self.stage.glass(ctx)) || fading;
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up || self.setup_up(), &self.stage.glass(ctx)) || fading;
         // The press that opens a box or a menu is the last moment without it on screen.
         let (pressed, held) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down() || i.pointer.any_released()));
-        if self.state.blur && pressed && now == 0 && !egui::Popup::is_any_open(ctx) {
+        if self.state.blur && pressed && now == 0 && !self.setup_up() && !egui::Popup::is_any_open(ctx) {
             blur::request(ctx);
         } else if self.shown == 0 && now != 0 {
             if !blur::ready(ctx) {
