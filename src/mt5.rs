@@ -93,6 +93,18 @@ pub struct Resting {
     pub sl: f64,
     pub tp: f64,
     pub magic: u64,
+    /// When it was placed.
+    pub time: i64,
+}
+
+/// What an order would take, as the terminal works it out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cost {
+    pub symbol: String,
+    pub buy: bool,
+    pub volume: f64,
+    /// None when the terminal cannot say.
+    pub margin: Option<f64>,
 }
 
 /// What the broker says about a symbol.
@@ -131,7 +143,8 @@ impl Spec {
 /// A trading request. Sent once; never repeated.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    Market { symbol: String, buy: bool, volume: f64, sl: f64, tp: f64 },
+    /// `deviation`: the most the price may move against it, in points; None is the usual 20.
+    Market { symbol: String, buy: bool, volume: f64, sl: f64, tp: f64, deviation: Option<u32> },
     /// `volume` 0 closes all of it.
     Close { ticket: u64, volume: f64 },
     Modify { ticket: u64, sl: f64, tp: f64 },
@@ -151,6 +164,8 @@ pub enum Msg {
     Select(String, bool),
     /// Read the broker's symbols again now.
     Symbols,
+    /// Work out what an order would take: symbol, buy, volume, price (0 for the price now).
+    Cost(String, bool, f64, f64),
 }
 
 /// The candle lengths MetaTrader has itself.
@@ -415,7 +430,7 @@ fn change(last: f64, open: Option<f64>) -> f64 {
 
 fn order_line(id: u64, o: &Order) -> Value {
     match o {
-        Order::Market { symbol, buy, volume, sl, tp } => json!({"cmd": "order", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "volume": volume, "sl": sl, "tp": tp}),
+        Order::Market { symbol, buy, volume, sl, tp, deviation } => json!({"cmd": "order", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "volume": volume, "sl": sl, "tp": tp, "deviation": deviation}),
         Order::Close { ticket, volume } => json!({"cmd": "close", "id": id, "ticket": ticket, "volume": volume}),
         Order::Modify { ticket, sl, tp } => json!({"cmd": "modify", "id": id, "ticket": ticket, "sl": sl, "tp": tp}),
         Order::Pending { symbol, buy, stop, volume, price, sl, tp } => json!({"cmd": "pending", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "stop": stop, "volume": volume, "price": price, "sl": sl, "tp": tp}),
@@ -444,6 +459,7 @@ fn parse(v: &Value) -> Vec<Event> {
             vec![Event::Symbols(Source::Mt5, specs.iter().map(|s| s.name.clone()).collect()), Event::Specs(specs)]
         }
         "value" => one(v["symbol"].as_str().zip(v["per_unit"].as_f64()).map(|(s, p)| Event::Value(s.to_string(), p))),
+        "cost" => one(v["symbol"].as_str().zip(v["volume"].as_f64()).map(|(s, volume)| Event::Cost(Cost { symbol: s.into(), buy: v["side"] == "buy", volume, margin: v["margin"].as_f64().filter(|m| m.is_finite()) }))),
         "account" => one(serde_json::from_value(data()).ok().map(Event::Account)),
         "positions" => one(serde_json::from_value(data()).ok().map(Event::Positions)),
         "orders" => one(serde_json::from_value(data()).ok().map(Event::Resting)),
@@ -631,6 +647,9 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
             }
             Ok(Msg::Symbols) => {
                 let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "symbols"}))]));
+            }
+            Ok(Msg::Cost(symbol, buy, volume, price)) => {
+                let _ = tell.send(Note::Send(vec![(To::Quick, json!({"cmd": "cost", "symbol": symbol, "side": if buy { "buy" } else { "sell" }, "volume": volume, "price": price}))]));
             }
             Ok(Msg::Order(id, o)) => {
                 if let Ok(mut w) = waiting.lock() {
@@ -914,6 +933,26 @@ mod tests {
         rig.until("the recorded past", |e| matches!(e, Event::History(_, b) if b.len() >= 4));
     }
 
+    /// What the helper hands to the terminal's `order_send` for a market order.
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn the_deviation_reaches_the_broker() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        // An account of its own: the pretend terminal keeps one per temporary folder.
+        let own = std::env::temp_dir().join(format!("openview-deviation-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        let sent = |deviation: Option<u32>| {
+            let line = order_line(1, &Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation });
+            let code = "import json,sys,MetaTrader5 as m,openview_mt5 as h\nseen=[]\nreal=m.order_send\nm.order_send=lambda r:(seen.append(r['deviation']),real(r))[1]\nh.trade(json.loads(sys.argv[1]))\nprint(seen)";
+            let out = Command::new("python3").args(["-c", code, &line.to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5:{root}/mt5")).env("TMPDIR", &own).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(sent(Some(37)), "[37]");
+        assert_eq!(sent(Some(0)), "[0]");
+        assert_eq!(sent(None), "[20]");
+        let _ = std::fs::remove_dir_all(own);
+    }
+
     /// The real helper against a pretend terminal: connect, buy, close.
     #[test]
     #[cfg_attr(windows, ignore = "python -I skips the pretend terminal here, so this could reach the real MetaTrader")]
@@ -956,10 +995,13 @@ mod tests {
             held.borrow().clone()
         };
         wait(&|e| matches!(e, Event::History(..)));
-        tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0 })).unwrap();
+        tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0, deviation: Some(37) })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(1, true, _)));
         let (p, _) = account(&|p, _| !p.is_empty());
         assert_eq!((p[0].volume, p[0].sl, p[0].buy), (0.1, 1990.0, true));
+        // What the terminal says an order would take: 0.1 lots at 1:100.
+        tx.send(Msg::Cost("XAUUSD".into(), true, 0.1, 0.0)).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Cost(..))), Event::Cost(c) if c.buy && c.volume == 0.1 && c.margin == Some(200.05)));
         tx.send(Msg::Order(2, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(2, true, _)));
         // The same stops again: MetaTrader's 10025 "No changes" is done, not failed.
@@ -975,7 +1017,7 @@ mod tests {
             tx.send(Msg::Order(id, order)).unwrap();
             assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(got, true, why) if got == id && why == GONE));
         }
-        tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0 })).unwrap();
+        tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0, deviation: None })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(4, false, _)));
         tx.send(Msg::Order(5, Order::Pending { symbol: "XAUUSD".into(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 1890.0, tp: 1950.0 })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(5, true, _)));

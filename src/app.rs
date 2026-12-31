@@ -847,6 +847,7 @@ impl App {
                 Event::Value(symbol, per_unit) => {
                     self.trade.values.insert(symbol, per_unit);
                 }
+                Event::Cost(c) => self.trade.cost = Some(c),
                 Event::Traded(id, ok, why) => self.traded(id, ok, &why),
             }
         }

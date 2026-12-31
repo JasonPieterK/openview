@@ -53,6 +53,8 @@ pub enum Event {
     Resting(Vec<Resting>),
     /// Answer to a trading request: its id, whether it was done, and why not.
     Traded(u64, bool, String),
+    /// What an order would take.
+    Cost(crate::mt5::Cost),
 }
 
 #[derive(Clone)]
@@ -113,6 +115,13 @@ impl Feeds {
         self.next_id += 1;
         self.mt5.as_ref()?.send(Msg::Order(self.next_id, o)).ok()?;
         Some(self.next_id)
+    }
+
+    /// Ask the terminal what an order would take; answered with `Event::Cost`.
+    pub fn cost(&self, symbol: &str, buy: bool, volume: f64, price: f64) {
+        if let Some(tx) = &self.mt5 {
+            let _ = tx.send(Msg::Cost(symbol.into(), buy, volume, price));
+        }
     }
 
     /// How far back the trade history should go.

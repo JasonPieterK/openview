@@ -50,7 +50,7 @@ impl Default for Prefs {
 /// What a chart or a row asks for.
 pub(crate) enum Ask {
     /// `volume` is given only by the agent. `sl` and `tp` are prices, 0 for none.
-    Open { symbol: String, buy: bool, volume: Option<f64>, sl: f64, tp: f64 },
+    Open { symbol: String, buy: bool, volume: Option<f64>, sl: f64, tp: f64, deviation: Option<u32> },
     Pending { symbol: String, buy: bool, stop: bool, volume: f64, price: f64, sl: f64, tp: f64 },
     Cancel(u64),
     /// Another price for a waiting order, which may turn from a limit into a stop order.
@@ -303,6 +303,8 @@ pub(super) struct Trading {
     history: bool,
     days: u32,
     pub ask_one_click: bool,
+    /// The terminal's last answer on what an order would take.
+    pub cost: Option<openview::mt5::Cost>,
 }
 
 /// A typed amount of money; empty means none.
@@ -715,10 +717,10 @@ impl App {
         }
         let fixed = matches!(ask, Ask::Open { volume: Some(_), .. } | Ask::Pending { .. });
         let (order, title, volume, sl, tp) = match ask {
-            Ask::Open { symbol, buy, volume, sl, tp } => {
+            Ask::Open { symbol, buy, volume, sl, tp, deviation } => {
                 let v = volume.unwrap_or_else(|| self.trade.volume_for(&symbol));
                 let title = format!("{} {symbol} at market", if buy { "Buy" } else { "Sell" });
-                (Order::Market { symbol, buy, volume: v, sl, tp }, title, v, sl, tp)
+                (Order::Market { symbol, buy, volume: v, sl, tp, deviation }, title, v, sl, tp)
             }
             Ask::Pending { symbol, buy, stop, volume, price: at, sl, tp } => {
                 let title = format!("{} {} {symbol} at {}", if buy { "Buy" } else { "Sell" }, if stop { "stop" } else { "limit" }, price(at));
@@ -1004,7 +1006,7 @@ impl App {
             if let Some(id) = self.post(order) {
                 ids.insert(id);
                 if kind == Bulk::Reverse {
-                    self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0 });
+                    self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0, deviation: None });
                 }
             }
         }
@@ -1319,10 +1321,10 @@ impl App {
                 }
             }
             let order = match ticket.order.clone() {
-                Order::Market { symbol, buy, .. } => {
+                Order::Market { symbol, buy, deviation, .. } => {
                     let volume = if spec.name.is_empty() { ticket.volume } else { spec.clamp(ticket.volume) };
                     self.trade.prefs.lots = volume;
-                    Order::Market { symbol, buy, volume, sl, tp }
+                    Order::Market { symbol, buy, volume, sl, tp, deviation }
                 }
                 // The whole position unless a smaller volume was typed.
                 Order::Close { ticket: id, .. } => {
@@ -1781,7 +1783,7 @@ impl App {
                 let (sl, tp) = (level("sl", 0.0), level("tp", 0.0));
                 let entry = self.books.get(&Symbol::new(Source::Mt5, &symbol)).map_or(0.0, |&(bid, ask)| if buy { ask } else { bid });
                 check_stops(buy, entry, sl, tp)?;
-                Ask::Open { symbol, buy, volume: Some(volume), sl, tp }
+                Ask::Open { symbol, buy, volume: Some(volume), sl, tp, deviation: None }
             }
             "close" => Ask::Close(ticket()?),
             "modify" => {
@@ -1941,7 +1943,7 @@ mod tests {
     #[test]
     fn a_reverse_counts_once_and_never_reopens_what_was_gone() {
         let mut t = waiting("reversed", 2);
-        let open = || Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 0.3, sl: 0.0, tp: 0.0 };
+        let open = || Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 0.3, sl: 0.0, tp: 0.0, deviation: None };
         t.after.insert(1, open());
         t.after.insert(2, open());
         let (text, next) = t.answered(1, true, "");
