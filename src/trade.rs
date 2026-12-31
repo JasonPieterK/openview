@@ -1493,7 +1493,7 @@ impl App {
         if folded {
             return;
         }
-        if let Some(why) = account.as_ref().and(self.trade.blocked()) {
+        if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
             egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));

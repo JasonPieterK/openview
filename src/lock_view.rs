@@ -227,9 +227,9 @@ impl App {
     fn lock_pill(&mut self, ui: &mut egui::Ui, pal: Palette, all: Rect, t: f32) {
         let size = vec2(170.0, 44.0);
         let at = Rect::from_center_size(pos2(all.center().x, all.bottom() - 40.0 - size.y / 2.0), size);
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)));
         ui.set_opacity(t);
-        let text = RichText::new(format!("{}  Locked. Unlock", icon::LOCK_SIMPLE)).font(bold(14.0)).color(pal.ink);
+        let text = RichText::new(format!("{}  Locked  ·  Unlock", icon::LOCK_SIMPLE)).font(bold(14.0)).color(pal.ink);
         let button = egui::Button::new(text).fill(pal.panel2.to_opaque()).stroke(Stroke::new(1.0, pal.mute.gamma_multiply(0.6))).corner_radius(22).min_size(size);
         if named(ui.add(button), "Unlock OpenView").clicked() && self.guard.asking.is_none() {
             self.guard.ask(Some(Step::Unlock));
@@ -286,7 +286,10 @@ impl App {
             let forgot = if cfg!(target_os = "android") {
                 "Forgot the PIN? Clear OpenView's storage in Android's settings. That also clears its other settings.".to_string()
             } else {
-                format!("Forgot the PIN? Close OpenView, delete the file {} in the folder {}, and open it again.", file.file_name().unwrap_or_default().to_string_lossy(), file.parent().unwrap_or(file).display())
+                // Explorer opens the short name as it is.
+                let folder = file.parent().unwrap_or(file);
+                let folder = if cfg!(windows) && State::path().parent() == Some(folder) { r"%APPDATA%\OpenView".to_string() } else { folder.display().to_string() };
+                format!("Forgot the PIN? Close OpenView, delete the file lock.json in the folder {folder}, and open it again.")
             };
             ui.add(egui::Label::new(RichText::new(forgot).size(11.0).color(pal.mute)).wrap());
             *cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, if kit::finger() { 44.0 } else { 30.0 }))).clicked();
@@ -297,8 +300,8 @@ impl App {
                 let at = Rect::from_min_size(r.min + vec2((k % 3) as f32 * (key.x + gap), (k / 3) as f32 * (key.y + gap)), key);
                 let ok = k == 11;
                 let ready = live && (!ok || guard.typed.len() >= SHORTEST);
-                let text = RichText::new(face).font(bold(18.0)).color(if ok { pal.on } else { pal.ink });
-                let button = egui::Button::new(text).fill(if ok { pal.accent } else { pal.panel2 });
+                let text = RichText::new(face).font(bold(18.0)).color(if ok && ready { pal.on } else { pal.ink });
+                let button = egui::Button::new(text).fill(if ok && ready { pal.accent } else { pal.panel2 });
                 let mut one = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(k));
                 one.add_enabled_ui(ready, |ui| {
                     let name = match k {

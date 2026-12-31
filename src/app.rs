@@ -1525,8 +1525,13 @@ impl App {
                 _ => text.chars().take(60).collect(),
             };
             // A phone has room for the source's name only; a hold shows the rest.
-            let name = &off.map_or(name.to_string(), |off| format!("{name} {off}"));
-            let line = if off == Some("off") || ui.ctx().content_rect().width() < 900.0 { format!("{glyph} {name}") } else { format!("{glyph} {name}: {short}") };
+            let narrow = off == Some("off") || ui.ctx().content_rect().width() < 900.0;
+            let line = match off {
+                Some(off) if narrow => format!("{glyph} {name} {off}"),
+                Some(off) => format!("{glyph} {name}: {short}, {off}"),
+                None if narrow => format!("{glyph} {name}"),
+                None => format!("{glyph} {name}: {short}"),
+            };
             let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, OpenView, General.") } else { text };
             let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));

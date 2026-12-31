@@ -33,6 +33,9 @@ fn rig(name: &str) -> Rig {
     std::env::remove_var("OPENVIEW_DEMO");
     let (feeds, sent) = Feeds::probe();
     app.feeds = feeds;
+    // No news is fetched.
+    let e = &mut app.state.chart.events;
+    (e.economic, e.latest, e.notify) = (false, false, false);
     Rig { app, ctx, sent, dir }
 }
 
