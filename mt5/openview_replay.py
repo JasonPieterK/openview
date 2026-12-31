@@ -3,10 +3,15 @@ JSON lines on stdout. Reads the terminal's history and candles; sends nothing to
 
   {"cmd": "list", "days": 30}
   {"cmd": "make", "days": 30, "ids": [1, 2], "out": DIR, "options": {...}}
+  {"cmd": "preview", ...}   the same, for the first trade: a picture of each style, then
+                            a few dozen small frames of the chosen one
 """
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -70,7 +75,8 @@ def candles(mt5, trades, tf, before, after):
     return [(when(int(r["time"])), float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"])) for r in rates]
 
 
-def make(mt5, ask):
+def setup(mt5, ask):
+    """The renderer with the options in it, and the chosen trades."""
     sys.path.insert(0, os.path.join(HERE, "replay"))
     import recap
 
@@ -86,38 +92,102 @@ def make(mt5, ask):
     if not chosen:
         raise ValueError("Those trades are no longer in the history.")
     chosen.sort(key=lambda t: t["entry_time"])
-    together = bool(o.get("combine")) and len(chosen) > 1
-    if together:
-        if len({t["symbol"] for t in chosen}) > 1:
-            raise ValueError("One video holds one symbol. Pick trades of one symbol, or make one video each.")
-        if any(b["entry_time"] < a["exit_time"] - 2 for a, b in zip(chosen, chosen[1:])):
-            raise ValueError("These trades overlap. Make one video each.")
-    groups = [chosen] if together else [[t] for t in chosen]
     plex = os.path.join(HERE, "replay", "IBMPlexSans-%s.ttf")
     recap.OPT.clear()
     recap.OPT.update(o, fallback=plex % "Regular", fallback_bold=plex % "SemiBold", progress=True)
     recap.get_fonts()
-    before, after = int(o.get("before") or 20), int(o.get("after") or 0)
     info = mt5.account_info()
     recap.OPT["balance"] = info.balance if info else 0
-    made = []
-    for n, group in enumerate(groups):
-        say(status="Making video %d of %d" % (n + 1, len(groups)))
-        symbol = mt5.symbol_info(group[0]["symbol"])
-        digits = getattr(symbol, "digits", 2)
-        point = getattr(symbol, "point", 10.0 ** -digits)
-        # A pip: ten points where prices carry a third or fifth decimal, and for gold.
-        recap.OPT["pip"] = point * 10 if digits in (3, 5) or group[0]["symbol"].upper().startswith(("XAU", "GOLD")) else point
-        bars = candles(mt5, group, o.get("tf"), before, after)
-        trades = [dict(t, entry_time=when(t["entry_time"]), exit_time=when(t["exit_time"])) for t in group]
-        for t in trades:
-            for k in ("sl", "tp"):
-                if t[k] is None:
-                    del t[k]
-        T = recap.build(trades, bars, 0, o.get("tf") or None, "trades", o.get("scale") or None, lead=before)
-        T.update(note=o.get("note"), tz="Broker", theme=o.get("theme", "dark"))
-        made.append(recap.render(T, o.get("style", "terminal"), ask["out"], o.get("length") or None))
-    return made
+    return recap, o, chosen
+
+
+def story(mt5, recap, o, trade):
+    """One trade, ready to be drawn."""
+    before, after = int(o.get("before") or 20), int(o.get("after") or 0)
+    symbol = mt5.symbol_info(trade["symbol"])
+    digits = getattr(symbol, "digits", 2)
+    point = getattr(symbol, "point", 10.0 ** -digits)
+    # A pip: ten points where prices carry a third or fifth decimal, and for gold.
+    recap.OPT["pip"] = point * 10 if digits in (3, 5) or trade["symbol"].upper().startswith(("XAU", "GOLD")) else point
+    bars = candles(mt5, [trade], o.get("tf"), before, after)
+    t = dict(trade, entry_time=when(trade["entry_time"]), exit_time=when(trade["exit_time"]))
+    for k in ("sl", "tp"):
+        if t[k] is None:
+            del t[k]
+    T = recap.build([t], bars, 0, o.get("tf") or None, "trades", o.get("scale") or None, lead=before)
+    T.update(note=o.get("note"), tz="Broker", theme=o.get("theme", "dark"))
+    return T
+
+
+def make(mt5, ask):
+    recap, o, chosen = setup(mt5, ask)
+    style, total = o.get("style", "terminal"), len(chosen)
+    together = bool(o.get("combine")) and total > 1
+    out, made = ask["out"], []
+    # Rendered aside and moved over, so that a stopped video leaves no half file behind.
+    with tempfile.TemporaryDirectory() as work:
+        for n, trade in enumerate(chosen):
+            say(status="Making video %d of %d" % (n + 1, total) if total > 1 else "Making the video")
+            recap.OPT_PROGRESS = lambda x, n=n: say(progress=(n + 0.95 * x) / total)
+            # A folder each: two trades of one minute would share a file name.
+            made.append(recap.render(story(mt5, recap, o, trade), style, os.path.join(work, str(n)), o.get("length") or None))
+            say(progress=(n + 1) / total)
+        if together:
+            say(status="Joining %d trades into one video" % total)
+            names = os.path.join(work, "list.txt")
+            with open(names, "w", encoding="utf-8") as f:
+                f.writelines("file '%s'\n" % p.replace("\\", "/").replace("'", "'\\''") for p in made)
+            joined = os.path.join(work, "%d_trades_%s_%s.mp4" % (total, when(chosen[0]["entry_time"]).strftime("%Y%m%d_%H%M"), style))
+            hidden = {"creationflags": 0x08000000} if os.name == "nt" else {}
+            subprocess.run([os.environ.get("FFMPEG") or "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", names,
+                            "-c", "copy", "-movflags", "+faststart", joined], check=True, **hidden)
+            made = [joined]
+        os.makedirs(out, exist_ok=True)
+        kept = []
+        for path in made:
+            to = os.path.join(out, os.path.basename(path))
+            if to in kept:
+                to = "%s_%d.mp4" % (to[:-4], len(kept) + 1)
+            if os.path.exists(to):
+                os.remove(to)
+            shutil.move(path, to)
+            kept.append(to)
+    return kept
+
+
+def preview(mt5, ask, frames=36):
+    recap, o, chosen = setup(mt5, ask)
+    T = story(mt5, recap, o, chosen[0])
+    out, wide = ask["out"], bool(o.get("wide"))
+    size = (480, 270) if wide else (270, 480)
+    chosen_style = o.get("style", "terminal")
+
+    def picture(style, ss, s, name):
+        im = recap.STYLES[style](recap.view(T, s["k"], s["nd"]), s).reduce(1).resize((1080, 1920), recap.Image.BOX)
+        path = os.path.join(out, name)
+        recap.finish(im).resize(size, recap.Image.LANCZOS).save(path + ".part", "PNG", compress_level=1)
+        os.replace(path + ".part", path)
+        return path
+
+    def timeline(style):
+        ss = recap.frames(T, o.get("length") or None)
+        for s in ss:
+            s["n"] = len(ss) - 1
+        if style == "terminal":
+            recap.mt5_ticks(T, ss)
+        return ss
+
+    ss = timeline(chosen_style)
+    step = max(1, len(ss) // frames)
+    picks = ss[::step][: frames - 1] + [ss[-1]]
+    for n, s in enumerate(picks):
+        say(frame=picture(chosen_style, ss, s, "frame%02d.png" % n))
+        # The other styles' pictures, once there is something to look at.
+        if n == 0:
+            for style in recap.STYLES:
+                other = timeline(style)
+                say(thumb=[style, picture(style, other, other[-1], "thumb_%s.png" % style)])
+    return []
 
 
 def main():
@@ -130,6 +200,8 @@ def main():
         try:
             if ask.get("cmd") == "list":
                 say(trades=closed(mt5, ask.get("days", 30)))
+            elif ask.get("cmd") == "preview":
+                say(done=preview(mt5, ask))
             else:
                 say(done=make(mt5, ask))
         finally:

@@ -30,3 +30,11 @@ if __name__ == "__main__":
     made = replay.make(mt5, dict(ids=[1], options=options, out=out))
     assert made and os.path.getsize(made[0]) > 100_000, made
     print("ok", made)
+    # Two trades joined into one file, and the preview's pictures.
+    one = replay.make(mt5, dict(ids=[1, 2], options=dict(options, combine=True, length=6), out=out))
+    assert len(one) == 1 and "2_trades" in one[0] and os.path.getsize(one[0]) > 100_000, one
+    shots = tempfile.mkdtemp()
+    replay.preview(mt5, dict(ids=[1], options=options, out=shots))
+    names = sorted(os.listdir(shots))
+    assert "thumb_ledger.png" in names and sum(n.startswith("frame") for n in names) >= 30, names
+    print("ok", one, shots)
