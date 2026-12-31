@@ -101,6 +101,13 @@ pub struct App {
     /// The settings window, and the page it is on.
     settings: Option<usize>,
     settings_page: usize,
+    /// Everything as it was when the settings window opened, for its Cancel.
+    before: Option<settings_tabs::Before>,
+    template_name: String,
+    /// The toast that stays until it is closed, by when it came.
+    sticky: Option<Instant>,
+    /// Up to when releases were announced.
+    announced: i64,
     drawing_open: bool,
     /// The part of the window being dragged to a new place.
     dragging: Option<dock::Part>,
@@ -160,6 +167,10 @@ pub(super) mod dock;
 mod home;
 #[path = "settings.rs"]
 pub(super) mod settings;
+#[path = "settings_tabs.rs"]
+mod settings_tabs;
+#[path = "chart_info.rs"]
+mod chart_info;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "drawbar.rs"]
@@ -669,6 +680,10 @@ impl App {
             kind_tab: None,
             settings: None,
             settings_page: 0,
+            before: None,
+            template_name: String::new(),
+            sticky: None,
+            announced: chrono::Utc::now().timestamp(),
             drawing_open: false,
             dragging: None,
             dropped: None,
@@ -750,6 +765,7 @@ impl App {
                 }
                 Event::Switched(src) => self.switched(src),
                 Event::Bar(key, bar) => {
+                    chart_info::broker_clock(&key, bar.t);
                     if let Some(bars) = self.bars.get_mut(&key) {
                         merge(bars, bar);
                         self.trim(&key);
@@ -759,8 +775,10 @@ impl App {
                 Event::Quote(symbol, last, change) => {
                     for a in self.state.alerts.iter_mut().filter(|a| a.symbol == symbol) {
                         if a.check(last) {
-                            self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), Instant::now()));
-                            cue::play(Cue::Alert, self.state.sound, self.state.vibrate);
+                            let (now, set) = (Instant::now(), &self.state.chart.alerts);
+                            self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), now));
+                            self.sticky = (!set.hide).then_some(now);
+                            cue::play(Cue::Alert, set.tone, if self.state.sound && set.sound { set.volume } else { 0.0 }, self.state.vibrate);
                             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
                         }
                     }
@@ -833,7 +851,7 @@ impl App {
 
     fn levels_on(&self) -> bool {
         let table = self.state.pivot_table && self.state.layout.panes.iter().take(self.state.layout.count).any(|p| p.studies.iter().any(|s| s.id == "sr" && !s.off));
-        table || self.levels_open
+        table || self.levels_open || crate::canvas::wants_yesterday(&self.state.chart)
     }
 
     /// Yesterday for pane `i`: from hourly candles, since a short chart does not hold a whole day.
@@ -923,6 +941,8 @@ impl App {
         self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
+        // A ratio of price to candles means nothing at another price.
+        p.ratio = None;
         self.views[self.active].reset();
         self.selected = None;
         self.pending.clear();
@@ -2058,6 +2078,7 @@ impl App {
                 for (label, look) in openview::look::builtin() {
                     if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
                         state.look = look;
+                        state.chart.forget_all();
                     }
                 }
             });
@@ -2067,6 +2088,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(label).on_hover_text("Use your saved look").clicked() {
                             state.look = look.clone();
+                            state.chart.forget_all();
                         }
                         if named(ui.add(egui::Button::new(icon::TRASH).min_size(vec2(24.0, 24.0))).on_hover_text("Delete this look"), &format!("Delete the look {label}")).clicked() {
                             gone = Some(label.clone());
@@ -2089,13 +2111,15 @@ impl App {
                 for (id, label) in openview::look::SLOTS {
                     ui.label(label);
                     // Every slot but the accent belongs to the chart.
-                    let now = if id == "accent" { pal } else { theme::chart(light).with(&state.look) }.slot(id);
+                    let now = if id == "accent" { pal } else { crate::canvas::paint(state, light).pal }.slot(id);
                     let mut c = [now.r(), now.g(), now.b()];
                     if named(ui.color_edit_button_srgb(&mut c), label).changed() {
                         state.look.insert(id.to_string(), c);
+                        state.chart.forget(id);
                     }
                     if state.look.contains_key(id) && named(ui.add(egui::Button::new(icon::ARROW_COUNTER_CLOCKWISE).min_size(vec2(24.0, 24.0))).on_hover_text("Back to the theme colour"), &format!("{label}: back to the theme colour")).clicked() {
                         state.look.remove(id);
+                        state.chart.forget(id);
                     }
                     ui.end_row();
                 }
@@ -2165,7 +2189,7 @@ impl App {
         }
         let i = self.active;
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|x| x.consume_key(m, k));
-        if hit(Modifiers::NONE, Key::Escape) {
+        if !egui::Popup::is_any_open(ctx) && hit(Modifiers::NONE, Key::Escape) {
             self.tool = None;
             self.pending.clear();
             self.selected = None;
@@ -2280,7 +2304,10 @@ impl App {
         for &(i, rect) in cells {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
-            let alerts = self.state.alerts.iter().filter(|a| !a.fired && a.symbol == key.0).map(|a| a.price).collect();
+            let past = !self.state.chart.alerts.only_active;
+            let alerts = self.state.alerts.iter().filter(|a| (past || !a.fired) && a.symbol == key.0).map(|a| (a.price, a.above, a.fired)).collect();
+            let info = self.chart_info(&key);
+            let paint = crate::canvas::paint(&self.state, self.styled.0);
             let day = self.pivot_bar(i, &key);
             self.views[i].day = day;
             self.views[i].levels = day.map_or([None; 7], |d| openview::overlays::floor_levels(d).map(Some));
@@ -2294,7 +2321,10 @@ impl App {
             let locks: Vec<(usize, &[Bar])> = Self::locks_of(&pane).into_iter().filter_map(|tf| self.bars.get(&(key.0.clone(), tf)).map(|b| (tf, b.as_slice()))).collect();
             let cx = Ctx {
                 locks,
-                pal: theme::chart(self.styled.0).with(&self.state.look),
+                pal: paint.pal,
+                set: &self.state.chart,
+                paint,
+                info,
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,
                 ticket_at: self.state.docks.ticket,
@@ -2312,7 +2342,6 @@ impl App {
                 smc: &self.state.smc,
                 custom: &self.state.custom,
                 levels: self.state.levels.get(&dkey).copied().unwrap_or_default(),
-                grid: self.state.grid,
                 past_levels: self.state.past_levels,
                 long_levels: self.state.long_levels,
                 table: self.state.pivot_table,
@@ -2322,6 +2351,7 @@ impl App {
                 loading: self.loading.get(&key).copied(),
                 trade: (key.0.src == Source::Mt5 && mt5_ready).then(|| chart::Trade {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
+                    resting: self.trade.resting.iter().filter(|o| o.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
                     step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
@@ -2348,7 +2378,9 @@ impl App {
             cell.set_clip_rect(rect.intersect(ui.clip_rect()));
             let actions = chart::show(&mut cell, rect, &mut pane, &mut self.views[i], cx);
             let path = self.path_of(&pane.symbol).to_string();
-            self.marks.paint(&ui.painter_at(rect), rect.left_top() + vec2(20.0, 16.0), &pane.symbol, &path);
+            if let Some(at) = self.views[i].logo {
+                self.marks.paint(&ui.painter_at(rect), at, &pane.symbol, &path);
+            }
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
             self.ghosts.cell(i, print, shapes);
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
@@ -2389,6 +2421,11 @@ impl App {
                             self.toast = Some((format!("Alert on {} at {}", pane.symbol.name, price(level)), Instant::now()));
                         }
                     }
+                    Action::OpenNews => self.news_open = true,
+                    Action::DrawLevel(p) => {
+                        let t = self.bars.get(&key).and_then(|b| b.last()).map_or(0, |b| b.t);
+                        self.state.drawings.entry(dkey.clone()).or_default().push(openview::draw::Drawing { tool: Tool::HLine, at: vec![Anchor { t, p }], text: String::new(), look: Default::default() });
+                    }
                     Action::OpenSettings => self.settings = Some(settings::HOME),
                     Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {
@@ -2426,7 +2463,8 @@ impl App {
     }
 
     fn cue(&self, cue: Cue) {
-        cue::play(cue, self.state.sound, self.state.vibrate);
+        let set = &self.state.chart.trading;
+        cue::play(cue, set.tone, if self.state.sound && set.sound { set.volume } else { 0.0 }, self.state.vibrate);
     }
 
     fn open_dialogs(&self) -> u32 {
@@ -2652,11 +2690,13 @@ impl eframe::App for App {
         let ui = &mut inside;
         openview::cloud::drawn();
         theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
-        chart::UTC.store(self.state.utc, std::sync::atomic::Ordering::Relaxed);
+        crate::canvas::begin(&self.state);
+        self.news_tick(&ctx);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
         }
-        if self.shown != 0 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        // An open menu or colour choice takes Escape for itself.
+        if self.shown != 0 && !egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.close_dialogs(u32::MAX);
         }
         self.keys(&ctx);
@@ -2725,7 +2765,7 @@ impl eframe::App for App {
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);
-        let text = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(text, _)| text.clone());
+        let text = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8) || self.sticky == Some(*at)).map(|(text, _)| text.clone());
         let offer = self.wiped.as_ref().filter(|w| w.2.elapsed() < Duration::from_secs(6)).map(|w| w.1.len());
         let live = text.is_some() || offer.is_some();
         if live {
@@ -2745,6 +2785,10 @@ impl eframe::App for App {
                     let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
                     if let Some(text) = &self.toast_shown.0 {
                         ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
+                        if self.sticky.is_some() && ui.button(format!("{}  Close", icon::X)).clicked() {
+                            self.sticky = None;
+                            self.toast = None;
+                        }
                     }
                     if let Some(n) = self.toast_shown.1 {
                         ui.horizontal(|ui| {

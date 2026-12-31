@@ -60,7 +60,7 @@ DONE = (10008, 10009, 10010)
 # Not failures: what was asked for is already so. OpenView counts these texts apart.
 UNCHANGED, GONE = "already set", "already closed"
 ALREADY = {10025: UNCHANGED, 10036: GONE}
-ORDERS = ("order", "close", "modify", "pending", "cancel")
+ORDERS = ("order", "close", "modify", "pending", "cancel", "move")
 
 
 def emit(ev, **fields):
@@ -261,19 +261,53 @@ def pending(q):
     info = mt5.symbol_info(symbol)
     if info is None:
         return False, "No price for %s." % symbol
+    return answer(mt5.order_send(pending_request(info, symbol, buy, stop, q["volume"], q["price"], q.get("sl"), q.get("tp"))))
+
+
+def pending_request(info, symbol, buy, stop, volume, price, sl, tp):
     if buy:
         kind = mt5.ORDER_TYPE_BUY_STOP if stop else mt5.ORDER_TYPE_BUY_LIMIT
     else:
         kind = mt5.ORDER_TYPE_SELL_STOP if stop else mt5.ORDER_TYPE_SELL_LIMIT
     request = {
-        "action": mt5.TRADE_ACTION_PENDING, "symbol": symbol, "volume": float(q["volume"]), "type": kind,
-        "price": round(float(q["price"]), info.digits), "magic": MAGIC, "comment": "OpenView",
+        "action": mt5.TRADE_ACTION_PENDING, "symbol": symbol, "volume": float(volume), "type": kind,
+        "price": round(float(price), info.digits), "magic": MAGIC, "comment": "OpenView",
         "type_time": mt5.ORDER_TIME_GTC, "type_filling": mt5.ORDER_FILLING_RETURN,
     }
-    for key in ("sl", "tp"):
-        if q.get(key):
-            request[key] = round(float(q[key]), info.digits)
-    return answer(mt5.order_send(request))
+    for key, level in (("sl", sl), ("tp", tp)):
+        if level:
+            request[key] = round(float(level), info.digits)
+    return request
+
+
+def move(q):
+    """Another price for a waiting order. A limit cannot become a stop order at the broker, so
+    then the new one is checked first, the old one removed and only after that the new one
+    placed: there are never two."""
+    got = mt5.orders_get(ticket=int(q["ticket"]))
+    if not got:
+        return True, GONE
+    o = got[0]
+    buy, stop = o.type in (mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP), bool(q["stop"])
+    info = mt5.symbol_info(o.symbol)
+    if info is None:
+        return False, "No price for %s." % o.symbol
+    price = round(float(q["price"]), info.digits)
+    if stop == (o.type in (mt5.ORDER_TYPE_BUY_STOP, mt5.ORDER_TYPE_SELL_STOP)):
+        request = {"action": mt5.TRADE_ACTION_MODIFY, "order": o.ticket, "symbol": o.symbol, "price": price, "sl": o.sl, "tp": o.tp,
+                   "type_time": getattr(o, "type_time", mt5.ORDER_TIME_GTC)}
+        if getattr(o, "time_expiration", 0):
+            request["expiration"] = o.time_expiration
+        return answer(mt5.order_send(request))
+    request = pending_request(info, o.symbol, buy, stop, o.volume_current, price, o.sl, o.tp)
+    checked = mt5.order_check(request)
+    if checked is None or checked.retcode not in (0,) + DONE:
+        return answer(checked)
+    ok, why = answer(mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket}))
+    if not ok or why == GONE:
+        return ok, why
+    ok, why = answer(mt5.order_send(request))
+    return ok, why if ok else "The old order was removed, but the new one was not placed. " + why
 
 
 def answer(result):
@@ -298,6 +332,8 @@ def trade(q):
         return market(q["symbol"], q["side"] == "buy", q["volume"], sl=q.get("sl", 0), tp=q.get("tp", 0))
     if cmd == "pending":
         return pending(q)
+    if cmd == "move":
+        return move(q)
     if cmd == "cancel":
         if not mt5.orders_get(ticket=int(q["ticket"])):
             return True, GONE

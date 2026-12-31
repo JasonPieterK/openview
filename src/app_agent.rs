@@ -103,7 +103,7 @@ impl App {
         }
     }
 
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         self.views.iter_mut().for_each(|v| v.dirty = true);
     }
 
@@ -195,6 +195,12 @@ impl App {
                 merge_json(&mut all, patch);
                 let mut next: State = serde_json::from_value(all).map_err(|e| format!("not accepted: {e}"))?;
                 next.sanitize();
+                // A colour asked for now is not covered by one from the settings window.
+                for (slot, _) in openview::look::SLOTS {
+                    if next.look.get(slot) != self.state.look.get(slot) {
+                        next.chart.forget(slot);
+                    }
+                }
                 self.state = next;
                 self.refresh();
                 Ok("changed".into())

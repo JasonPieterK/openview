@@ -1,12 +1,15 @@
 //! One chart cell: price pane, indicator panes, axes, crosshair, drawings.
 
-use crate::extras::{self, Tag};
+use crate::canvas::{self, label};
+use crate::extras::{self, Axis, Tag};
 use crate::motion;
+use crate::order_lines;
 use crate::order_pad;
 use crate::trade_lines;
 use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
+use openview::chart_set::ChartSet;
 use openview::core::{Bar, Source};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
@@ -15,15 +18,14 @@ use openview::overlays;
 use openview::smc::Smc;
 use openview::state::{ChartType, Pane};
 
-/// Set from the settings each frame: chart times in UTC.
-pub static UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Seconds the broker's clock is ahead of UTC, as far as its live candles have shown.
+pub static BROKER: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// The narrowest price axis; long prices make it wider.
 const AXIS_W: f32 = 86.0;
 const AXIS_W_NARROW: f32 = 56.0;
 /// From one indicator name to the next on a touch screen.
 const LEGEND_FINGER: f32 = 30.0;
-const TIME_H: f32 = 22.0;
 
 /// The levels a person may type, in the order they are saved.
 const KEYS: [&str; 6] = ["R3", "R2", "R1", "P", "S1", "S2"];
@@ -37,9 +39,9 @@ const NARROW: f32 = 500.0;
 
 /// Per-cell view state that is not saved.
 
-/// Empty bars kept right of the newest one: `ROOM`, but a third of the chart at the most.
-fn room(width: f32, bar_w: f32) -> f32 {
-    (width / bar_w / 3.0).floor().clamp(0.0, ROOM)
+/// Empty bars kept right of the newest one: `want`, but a third of the chart at the most.
+fn room(width: f32, bar_w: f32, want: f32) -> f32 {
+    (width / bar_w / 3.0).floor().clamp(0.0, want)
 }
 
 pub struct View {
@@ -82,11 +84,17 @@ pub struct View {
     waiting: Option<std::time::Instant>,
     /// The source said it has no candles, so the fade-in must start again when some come.
     empty: bool,
+    /// The right margin `auto` was made for.
+    margin: f32,
+    /// Price per pixel up for one candle per pixel across, as last drawn.
+    pub ratio: f64,
+    /// Where the symbol's logo goes.
+    pub logo: Option<Pos2>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, auto: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), levels: [None; 7], day: None, notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None }
+        View { bar_w: 8.0, bar_w_to: 8.0, offset: ROOM, auto: ROOM, anchor: 0.0, fling: 0.0, lifted: 0.0, manual: None, replay: None, pick: false, playing: false, studies: Vec::new(), dirty: true, visible: (0, 0), levels: [None; 7], day: None, notes: Vec::new(), born: std::time::Instant::now(), waiting: None, empty: false, hits: Vec::new(), grab: None, margin: ROOM, ratio: 0.0, logo: None }
     }
 }
 
@@ -166,6 +174,9 @@ pub enum Action {
     OpenSettings,
     Trade(crate::app::trade::Ask),
     ToggleStudy(usize),
+    OpenNews,
+    /// A horizontal line drawn at this price.
+    DrawLevel(f64),
 }
 
 /// What a MetaTrader chart can trade.
@@ -177,6 +188,8 @@ pub struct Trade {
     pub per_unit: f64,
     /// The account's currency, such as USD.
     pub currency: String,
+    /// Limit and stop orders waiting at the broker.
+    pub resting: Vec<openview::mt5::Resting>,
 }
 
 pub struct Ctx<'a> {
@@ -194,7 +207,8 @@ pub struct Ctx<'a> {
     pub pending: &'a mut Vec<Anchor>,
     pub tool: Option<Tool>,
     pub magnet: bool,
-    pub alerts: Vec<f64>,
+    /// Price, whether it waits above, and whether it has gone off.
+    pub alerts: Vec<(f64, bool, bool)>,
     /// How much of the history has arrived, 0 to 1, where the source says.
     pub loading: Option<f32>,
     pub active: bool,
@@ -203,8 +217,9 @@ pub struct Ctx<'a> {
     pub custom: &'a [Custom],
     /// Hand-set key levels; 0 keeps the automatic one.
     pub levels: [f64; 6],
-    /// Draw the grid lines.
-    pub grid: bool,
+    pub set: &'a ChartSet,
+    pub paint: canvas::Paint,
+    pub info: canvas::Info,
     /// Draw the support, resistance and pivot lines of finished periods.
     pub past_levels: bool,
     /// The running period's lines cross the whole chart.
@@ -256,26 +271,6 @@ fn compact(v: f64) -> String {
     } else {
         format!("{v:.*}", if a >= 1.0 { 2 } else { 5 })
     }
-}
-
-/// Local time label for an axis or the crosshair.
-pub fn time_label(t: i64, tf: i64, full: bool) -> String {
-    use chrono::TimeZone;
-    let zone = if UTC.load(std::sync::atomic::Ordering::Relaxed) { chrono::FixedOffset::east_opt(0) } else { chrono::Local.timestamp_opt(t, 0).single().map(|d| *d.offset()) };
-    let Some(d) = zone.and_then(|z| z.timestamp_opt(t, 0).single()) else { return String::new() };
-    let f = if tf < 60 {
-        if full { "%a %d %b  %H:%M:%S" } else { "%H:%M:%S" }
-    } else if tf >= openview::core::MONTH {
-        // A month's candle opens on its first day, a year's in January.
-        if tf >= 12 * openview::core::MONTH { "%Y" } else { "%b %Y" }
-    } else if tf >= 86400 {
-        if full { "%a %d %b %Y" } else { "%d %b %y" }
-    } else if full {
-        "%a %d %b  %H:%M"
-    } else {
-        "%d %b %H:%M"
-    };
-    d.format(f).to_string()
 }
 
 /// Fractional bar index of a time; extrapolates with the timeframe outside the data.
@@ -375,7 +370,7 @@ fn rgba(c: [u8; 4]) -> Color32 {
 }
 
 /// A drawing's words, in its own size, weight, alignment and backing.
-fn label(p: &egui::Painter, at: Pos2, text: &str, look: draw::Look, ink: Color32, right: f32) {
+fn words(p: &egui::Painter, at: Pos2, text: &str, look: draw::Look, ink: Color32, right: f32) {
     let font = if look.bold { bold(look.size) } else { ui_font(look.size) };
     crate::theme::need_glyphs(p.ctx(), text);
     let words = p.layout_no_wrap(text.to_string(), font, ink);
@@ -631,9 +626,10 @@ fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     }
 }
 
-fn tag(painter: &egui::Painter, at: Pos2, text: &str, fill: Color32, ink: Color32) {
-    let galley = painter.layout_no_wrap(text.to_string(), mono(11.0), ink);
-    let r = Rect::from_min_size(pos2(at.x, at.y - 9.0), vec2(galley.size().x + 10.0, 18.0));
+fn tag(painter: &egui::Painter, axis: Axis, y: f32, text: &str, fill: Color32, ink: Color32) {
+    let galley = painter.layout_no_wrap(text.to_string(), mono(axis.size), ink);
+    let high = axis.size + 7.0;
+    let r = axis.place(y - high / 2.0, vec2(galley.size().x + 10.0, high));
     painter.rect_filled(r, 3.0, fill);
     painter.galley(pos2(r.left() + 5.0, r.center().y - galley.size().y / 2.0), galley, ink);
 }
@@ -698,7 +694,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut actions = Vec::new();
     let pal = cx.pal;
     let mut painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, pal.panel);
+    let (set, paint) = (cx.set, cx.paint);
+    canvas::background(&painter, rect, paint.back);
+    view.logo = set.status.logo.then(|| rect.left_top() + vec2(20.0, 16.0));
     let ctx = ui.ctx().clone();
     let id = egui::Id::unique(("chart", cx.index));
     let total = view.replay.unwrap_or(cx.bars.len()).min(cx.bars.len());
@@ -776,10 +774,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let narrow = rect.width() < NARROW;
     let prefix = if narrow { 0 } else { "Ask ".len() };
     let alert = if narrow { 0 } else { "Alert ".len() };
-    let chars = cx.alerts.iter().map(|&a| alert + price(a).len()).chain(bars.last().map(|b| prefix + price(b.c).len())).max().unwrap_or(0);
-    let axis_w = (painter.layout_no_wrap("0".repeat(chars), mono(11.0), pal.mute).size().x + 12.0).max(if narrow { AXIS_W_NARROW } else { AXIS_W });
-    let plot_right = (rect.right() - axis_w).max(rect.left());
-    let width = (plot_right - rect.left()).max(50.0);
+    let chars = cx.alerts.iter().map(|a| alert + label(a.0).len()).chain(bars.last().map(|b| prefix + label(b.c).len())).max().unwrap_or(0);
+    let small = mono(paint.text_size);
+    let axis_w = (painter.layout_no_wrap("0".repeat(chars), small.clone(), pal.mute).size().x + 12.0).max(if narrow { AXIS_W_NARROW } else { AXIS_W });
+    let time_h = (paint.text_size + 10.0).max(22.0);
+    // The price scale stands at the right, or at the left where the person put it.
+    let at_left = set.scales.side == 1;
+    let (plot_left, plot_right) = if at_left { ((rect.left() + axis_w).min(rect.right()), rect.right()) } else { (rect.left(), (rect.right() - axis_w).max(rect.left())) };
+    let width = (plot_right - plot_left).max(50.0);
     // Oscillator panes under the price pane.
     let subs: Vec<usize> = pane
         .studies
@@ -788,16 +790,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         .filter(|(i, s)| *i < view.studies.len() && !s.hidden_on(pane.tf) && custom::info(cx.custom, &s.id).is_some_and(|d| !d.1))
         .map(|(i, _)| i)
         .collect();
-    let avail = rect.height() - TIME_H;
+    let avail = rect.height() - time_h;
     let sub_h = pane_heights(&subs.iter().map(|&i| pane.studies[i].height).collect::<Vec<_>>(), avail);
-    let price_bottom = (rect.bottom() - TIME_H - sub_h.iter().sum::<f32>()).max(rect.top() + 80.0);
+    let price_bottom = (rect.bottom() - time_h - sub_h.iter().sum::<f32>()).max(rect.top() + 80.0);
     // Where each pane starts, and where the last one ends.
     let mut sub_y = vec![price_bottom];
     for h in &sub_h {
         sub_y.push(sub_y[sub_y.len() - 1] + h);
     }
-    let main = Rect::from_min_max(rect.min, pos2(plot_right, price_bottom));
-    let plot = Rect::from_min_max(rect.min, pos2(plot_right, rect.bottom() - TIME_H));
+    let main = Rect::from_min_max(pos2(plot_left, rect.top()), pos2(plot_right, price_bottom));
+    let plot = Rect::from_min_max(pos2(plot_left, rect.top()), pos2(plot_right, rect.bottom() - time_h));
     let resp = ui.interact(plot, ui.scope_id().with(("plot", cx.index)), Sense::click_and_drag());
     // The edge over each pane drags: that pane takes from the one above it, or gives to it.
     let mut edge_lit = None;
@@ -818,12 +820,17 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             ctx.request_repaint();
         }
     }
-    let axis = Rect::from_min_max(pos2(plot_right, rect.top()), pos2(rect.right(), price_bottom));
+    let axis = if at_left { Rect::from_min_max(rect.min, pos2(plot_left, price_bottom)) } else { Rect::from_min_max(pos2(plot_right, rect.top()), pos2(rect.right(), price_bottom)) };
+    let side = Axis { rect: axis, left: at_left, size: paint.text_size, apart: set.scales.apart };
+    let number = |y: f32, text: String| {
+        let (at, align) = side.number(y);
+        painter.text(at, align, text, small.clone(), paint.text);
+    };
     let axis_resp = ui.interact(axis, ui.scope_id().with(("axis", cx.index)), Sense::click_and_drag());
 
     // As on TradingView: the wheel zooms about the right edge, Ctrl+wheel about the
     // pointer, Shift+wheel slides.
-    let time_axis = Rect::from_min_max(pos2(rect.left(), rect.bottom() - TIME_H), pos2(plot_right, rect.bottom()));
+    let time_axis = Rect::from_min_max(pos2(plot_left, rect.bottom() - time_h), pos2(plot_right, rect.bottom()));
     let time_resp = ui.interact(time_axis, ui.scope_id().with(("time", cx.index)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| plot.contains(*p) && resp.contains_pointer());
     let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
@@ -865,11 +872,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         ui.ctx().request_repaint();
     }
     let n = bars.len();
-    if view.offset == view.auto {
+    if view.offset == view.auto || view.margin != set.canvas.margin_right {
         // A narrow chart keeps less room, or it would open on a handful of candles.
-        view.offset = room(width, view.bar_w);
+        view.offset = room(width, view.bar_w, set.canvas.margin_right);
         view.auto = view.offset;
     }
+    view.margin = set.canvas.margin_right;
     view.offset = view.offset.clamp(-(n as f32 - 5.0).max(0.0), (width / view.bar_w - 5.0).max(0.0));
     let bw = view.bar_w;
     let off = view.offset;
@@ -877,7 +885,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let index_at = move |px: f32| n as f32 - 1.0 + off - ((plot_right - px) / bw - 0.5);
     let to = (index_at(plot_right).ceil().max(0.0) as usize + 1).min(n);
     // In a pane with no room for a plot, the left edge can fall after the right one.
-    let from = (index_at(rect.left()).floor().max(0.0) as usize).min(to);
+    let from = (index_at(plot_left).floor().max(0.0) as usize).min(to);
     let half = (bw * 0.35).max(0.5);
     view.visible = (from, to);
 
@@ -911,15 +919,19 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let visible = bars[from..to].iter().flat_map(|b| [b.h, b.l]);
     let (mut lo, mut hi) = range(visible.clone()).unwrap_or((0.0, 1.0));
     // Indicators may widen the scale a little, never flatten the candles.
-    if let Some((a, b)) = range(overlay_values.chain(compare.iter().copied())) {
+    let wide = range(overlay_values.filter(|_| !set.scales.price_only).chain(compare.iter().copied()));
+    if let Some((a, b)) = wide {
         let room = (hi - lo) * 0.3;
         lo = lo.min(a.max(lo - room));
         hi = hi.max(b.min(hi + room));
     }
-    let pad = (hi - lo) * 0.07;
-    let auto = (lo - pad, hi + pad * 1.6);
+    let (above, under) = (f64::from(set.canvas.margin_top) / 100.0, f64::from(set.canvas.margin_bottom) / 100.0);
+    let all = (hi - lo) / (1.0 - above - under).max(0.1);
+    let auto = (lo - all * under, hi + all * above);
     let glide = |k: &str, v: f64| motion::follow(&ctx, id.with((k, &pane.symbol.name, pane.tf)), v, 14.0);
     let (lo, hi) = view.manual.unwrap_or_else(|| (glide("lo", auto.0), glide("hi", auto.1)));
+    let (lo, hi) = pane.ratio.map_or((lo, hi), |r| canvas::locked_span((lo, hi), r, main.height(), bw));
+    view.ratio = (hi - lo) / f64::from(main.height().max(1.0)) * f64::from(bw);
     let scale = Scale { lo, hi, top: main.top(), bottom: main.bottom(), log: pane.log && lo > 0.0 };
 
     // Drag: pan in time and price. A clear vertical move frees the price scale.
@@ -1035,22 +1047,38 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     });
 
     // Grid and price axis.
-    let grid = Stroke::new(1.0, pal.line.gamma_multiply(if cx.grid { 0.55 } else { 0.0 }));
+    let ahead = if pane.symbol.src == Source::Mt5 { BROKER.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
     let base_close = bars[from.min(n - 1)].c;
     for v in scale.ticks((main.height() / 48.0) as usize) {
         let y = scale.y(v);
-        painter.hline(main.x_range(), y, grid);
-        let label = if pane.percent && base_close != 0.0 { format!("{:+.2}%", (v / base_close - 1.0) * 100.0) } else { price(v) };
-        painter.text(pos2(plot_right + 6.0, y), Align2::LEFT_CENTER, label, mono(11.0), pal.mute);
+        paint.horizontal.draw(&painter, pos2(main.left(), y), pos2(main.right(), y));
+        // The money's name has the top of the scale.
+        if set.scales.units != openview::chart_set::Show::Hidden && y < main.top() + 27.0 {
+            continue;
+        }
+        number(y, if pane.percent && base_close != 0.0 { format!("{:+.2}%", (v / base_close - 1.0) * 100.0) } else { label(v) });
     }
-    let every = (96.0 / bw).ceil().max(1.0) as usize;
+    // As far apart as the longest of them needs.
+    let sample = painter.layout_no_wrap(canvas::time_label(bars[n - 1].t - ahead, tf, false), small.clone(), pal.mute).size().x;
+    let every = ((sample + 20.0).max(96.0) / bw).ceil().max(1.0) as usize;
     for i in (from..to).filter(|i| i % every == 0) {
         let px = x(i as f32);
-        if px > rect.left() + 30.0 && px < plot_right - 30.0 {
-            painter.vline(px, plot.y_range(), grid);
-            painter.text(pos2(px, rect.bottom() - TIME_H / 2.0), Align2::CENTER_CENTER, time_label(bars[i].t, tf, false), mono(11.0), pal.mute);
+        if px > plot_left + 30.0 && px < plot_right - 30.0 {
+            paint.vertical.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
+            painter.text(pos2(px, rect.bottom() - time_h / 2.0), Align2::CENTER_CENTER, canvas::time_label(bars[i].t - ahead, tf, false), small.clone(), paint.text);
         }
     }
+    if set.events.breaks && tf < 86_400 {
+        let times: Vec<i64> = bars[from..to].iter().map(|b| b.t - ahead).collect();
+        for i in canvas::day_starts(&times, 0, times.len()) {
+            let px = x((from + i) as f32 - 0.5).round() + 0.5;
+            paint.breaks.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
+        }
+    }
+    // The edges of the two scales.
+    let edge = Stroke::new(1.0, paint.lines);
+    painter.vline(if at_left { plot_left } else { plot_right }, rect.y_range(), edge);
+    painter.hline(rect.x_range(), rect.bottom() - time_h, edge);
 
     let clip = painter.with_clip_rect(main);
     let area = extras::Area { painter: &clip, pal, main };
@@ -1060,8 +1088,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let (mark, mark_in) = show_of("watermark", smc.watermark);
     if mark_in > 0.0 {
         let source = format!("{:?}", pane.symbol.src).replace("Mt5", "MetaTrader 5");
-        let under = if mark.label { source } else { String::new() };
-        extras::watermark(&area, &format!("{}, {}", pane.symbol.name, openview::core::label(pane.tf)), &under, extras::rgb(mark.color), mark_in);
+        let [ticker, interval, name] = set.canvas.mark;
+        let join = |all: [(bool, &str); 2], by: &str| all.iter().filter(|w| w.0 && !w.1.is_empty()).map(|w| w.1).collect::<Vec<_>>().join(by);
+        let title = join([(ticker, &pane.symbol.name), (interval, &openview::core::label(pane.tf))], ", ");
+        let under = join([(name, &cx.info.name), (mark.label, &source)], "  \u{b7}  ");
+        extras::watermark(&area, &title, &under, extras::rgb(mark.color), f32::from(set.canvas.mark_alpha) / 100.0 * mark_in);
     }
     // Zones under the candles. Pivot levels of the running period also give a price tag
     // on the axis, added with the others further down.
@@ -1108,7 +1139,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                         // The names can be switched off in the indicator's inputs; the line stays.
                         let name = if s.params.get(4).is_none_or(|v| *v < 1.5) { name } else { String::new() };
                         lines.push(extras::LevelLine { x: if cx.long_levels { main.left() } else { a }, y, name, ink, diamond, line: Stroke::new(w, line), dash: look.dash });
-                        level_tags.push(Tag { y, text: price(level), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
+                        level_tags.push(Tag { y, text: label(level), name: String::new(), fill: line, ink: if z.label == "P" { Color32::BLACK } else { Color32::WHITE } });
                     }
                 } else {
                     extras::stroked(&clip, vec![pos2(a, y), pos2(b, y)], Stroke::new(look.width.unwrap_or(1.4), line.gamma_multiply(0.7)), look.dash);
@@ -1116,7 +1147,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             } else if z.level {
                 let y = scale.y(z.top);
                 let fill = if z.fill { before } else { None };
-                let text = format!("{}({})", z.label, price(z.top));
+                let text = format!("{}({})", z.label, label(z.top));
                 let show = written.0 != z.start || !((y - written.1).abs() < 13.0);
                 extras::level(&clip, a..=b, y, fill, color, if show { &text } else { "" }, (look.width.unwrap_or(0.0), look.dash));
                 if show {
@@ -1137,6 +1168,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let last = bars[n - 1];
 
     // Price.
+    let rising = |i: usize| if set.symbol.by_previous && i > 0 { bars[i].c >= bars[i - 1].c } else { bars[i].c >= bars[i].o };
     let closes = || (from..to).map(|i| pos2(x(i as f32), scale.y(bars[i].c)));
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
@@ -1151,7 +1183,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let drawn = motion::entered(&ctx, view.born.elapsed().as_secs_f32(), 0.7);
             for i in from..from + ((to.saturating_sub(from)) as f32 * drawn).ceil() as usize {
                 let b = &bars[i];
-                let up = b.c >= b.o;
+                let up = rising(i);
                 let [color, wick, border] = recolor.and_then(|c| c.get(i).copied().flatten()).map_or(pal.candle[usize::from(!up)], |c| [rgba(c); 3]);
                 let cx_ = x(i as f32).round() + 0.5;
                 if pane.kind == ChartType::Bars {
@@ -1162,21 +1194,23 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     continue;
                 }
                 let (top, bottom) = (scale.y(b.o.max(b.c)), scale.y(b.o.min(b.c)));
-                clip.vline(cx_, scale.y(b.h)..=top, Stroke::new(1.0, wick));
-                clip.vline(cx_, bottom..=scale.y(b.l), Stroke::new(1.0, wick));
+                if set.symbol.wick {
+                    clip.vline(cx_, scale.y(b.h)..=top, Stroke::new(1.0, wick));
+                    clip.vline(cx_, bottom..=scale.y(b.l), Stroke::new(1.0, wick));
+                }
                 let body = Rect::from_x_y_ranges(cx_ - half..=cx_ + half, top..=bottom.max(top + 1.0));
-                if pane.kind == ChartType::Hollow && up {
-                    clip.rect_stroke(body, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
-                } else {
+                // A hollow candle is its border: without one the body's colour outlines it.
+                let hollow = pane.kind == ChartType::Hollow && up;
+                if set.symbol.body && !hollow {
                     clip.rect_filled(body, 0.0, color);
-                    if border != color {
-                        clip.rect_stroke(body, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
-                    }
+                }
+                if hollow || set.symbol.border && (border != color || !set.symbol.body) {
+                    clip.rect_stroke(body, 0.0, Stroke::new(1.0, if set.symbol.border { border } else { color }), StrokeKind::Inside);
                 }
             }
         }
         ChartType::Line => {
-            clip.add(Shape::line(closes().collect(), Stroke::new(1.8, pal.accent)));
+            extras::stroked(&clip, closes().collect(), paint.line.stroke, paint.line.dash);
         }
         ChartType::StepLine => {
             let mut pts: Vec<Pos2> = Vec::new();
@@ -1186,7 +1220,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 }
                 pts.push(p);
             }
-            clip.add(Shape::line(pts, Stroke::new(1.6, pal.accent)));
+            extras::stroked(&clip, pts, paint.line.stroke, paint.line.dash);
         }
         ChartType::Area | ChartType::Baseline => {
             let base_value = if pane.kind == ChartType::Baseline { (auto.0 + auto.1) / 2.0 } else { lo };
@@ -1194,10 +1228,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             let pts: Vec<Pos2> = closes().collect();
             for w in pts.windows(2) {
                 let above = pane.kind == ChartType::Area || w[1].y <= base_y;
-                let color = if pane.kind == ChartType::Area { pal.accent } else { pal.candle[usize::from(!above)][0] };
+                let color = if pane.kind == ChartType::Area { paint.line.stroke.color } else { pal.candle[usize::from(!above)][0] };
                 if pane.kind == ChartType::Area {
                     // The theme's gradient across the chart, fading out toward the floor.
-                    let [from, to] = crate::theme::chart_soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 });
+                    let [from, to] = match set.symbol.line.color {
+                        Some(_) => [paint.line.stroke.color; 2],
+                        None => crate::theme::chart_soft(if ui.visuals().dark_mode { 0.0 } else { 1.0 }),
+                    };
                     let at = |p: Pos2| from.lerp_to_gamma(to, ((p.x - main.left()) / main.width()).clamp(0.0, 1.0)).gamma_multiply(0.4);
                     let mut mesh = egui::Mesh::default();
                     for (p, c) in [(w[0], at(w[0])), (w[1], at(w[1])), (pos2(w[1].x, base_y), Color32::TRANSPARENT), (pos2(w[0].x, base_y), Color32::TRANSPARENT)] {
@@ -1209,7 +1246,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 } else {
                     clip.add(Shape::convex_polygon(vec![w[0], w[1], pos2(w[1].x, base_y), pos2(w[0].x, base_y)], color.gamma_multiply(0.14), Stroke::NONE));
                 }
-                clip.line_segment([w[0], w[1]], Stroke::new(1.6, color));
+                clip.line_segment([w[0], w[1]], Stroke::new(paint.line.stroke.width, color));
             }
             if pane.kind == ChartType::Baseline {
                 clip.hline(main.x_range(), base_y, Stroke::new(1.0, pal.mute));
@@ -1217,7 +1254,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
 
-    // Overlay indicators.
+    // Overlay indicators. `ends`: the newest value of each line, for the price scale.
+    let mut ends: Vec<(String, f64, Color32)> = Vec::new();
     let mut ci = 0;
     for (s, o) in pane.studies.iter().zip(&view.studies) {
         if !custom::info(cx.custom, &s.id).is_some_and(|d| d.1) {
@@ -1229,6 +1267,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             if look.hidden {
                 ci += 1;
                 continue;
+            }
+            let ink = look.color.map_or(if cross && j < 2 { pal.cross[j] } else { pal.series[ci % 6] }, extras::rgb);
+            if let Some(v) = p.values[..to.min(p.values.len())].iter().rev().find(|v| v.is_finite()).filter(|_| set.scales.studies.any() && p.style == Style::Line) {
+                ends.push((openview::indicators::short_name(&s.id).unwrap_or(p.name).to_string(), *v, ink));
             }
             // Both lines run on over the gaps a higher timeframe leaves.
             if cross && j < 2 {
@@ -1260,15 +1302,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         series(&clip, &compare, from, to, |i| x(i as f32), scale, pal.series[3], Style::Line, half, 1.4, 0);
     }
 
-    // Alert levels.
-    for level in &cx.alerts {
-        let y = scale.y(*level);
-        if y > main.top() && y < main.bottom() {
-            painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, pal.series[0].gamma_multiply(0.8)));
-            tag(&painter, pos2(plot_right, y), &named_price(rect.width() < NARROW, "Alert", *level), pal.series[0], pal.panel);
-        }
-    }
-
     // The level names, then every price label on the axis, last price included.
     let values: [Option<f64>; 7] = std::array::from_fn(|k| cx.levels.get(k).copied().filter(|v| *v > 0.0).or(view.levels[k]));
     let mut list: Vec<Tag> = Vec::new();
@@ -1278,42 +1311,108 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if let Some(d) = view.day.filter(|_| shown > 0.0) {
         extras::pivot_table(&area, d, values, shown);
     }
+    let across = |pen: canvas::Pen, color: Color32, y: f32| canvas::Pen { stroke: Stroke::new(pen.stroke.width, color), ..pen }.draw(&painter, pos2(plot_left, y), pos2(plot_right, y));
+    let named = |on: bool, name: &str| if on { name.to_string() } else { String::new() };
     let inside = |v: f64| scale.y(v) > main.top() && scale.y(v) < main.bottom();
     if let Some((bid, ask)) = cx.bid_ask.filter(|_| view.replay.is_none()) {
-        for (name, v, fill) in [("Ask", ask, pal.down), ("Bid", bid, pal.accent)] {
+        let l = set.scales.bid_ask;
+        for (name, v, pen) in [("Ask", ask, paint.ask), ("Bid", bid, paint.bid)] {
             if inside(v) {
-                list.push(Tag { y: scale.y(v), text: named_price(narrow, name, v), fill, ink: pal.panel });
+                let (y, fill) = (scale.y(v), pen.stroke.color);
+                if l.line {
+                    across(pen, fill, y);
+                }
+                // Both fit in the scale; a name alone stands in the chart.
+                let text = if l.value { named_price(narrow || !l.name, name, v) } else { String::new() };
+                list.push(Tag { y, text, name: named(l.name && !l.value, name), fill, ink: canvas::ink_on(fill) });
             }
         }
     }
-    let color = pal.candle[usize::from(last.c < last.o)][0];
+    if set.alerts.lines {
+        for &(level, above, fired) in cx.alerts.iter().filter(|a| inside(a.0)) {
+            let (y, fill) = (scale.y(level), paint.alerts[usize::from(!above)].gamma_multiply(if fired { 0.45 } else { 1.0 }));
+            extras::stroked(&painter, vec![pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(1.0, fill), u8::from(fired));
+            list.push(Tag { y, text: named_price(narrow, "Alert", level), name: String::new(), fill, ink: canvas::ink_on(fill) });
+        }
+    }
+    let line = set.scales.previous;
+    if let Some(d) = view.day.filter(|d| line.any() && inside(d.c)) {
+        let (y, fill) = (scale.y(d.c), paint.previous.stroke.color);
+        if line.line {
+            across(paint.previous, fill, y);
+        }
+        list.push(Tag { y, text: named(line.value, &label(d.c)), name: named(line.name, "Previous close"), fill, ink: canvas::ink_on(fill) });
+    }
+    let line = set.scales.high_low;
+    if let Some((low, high)) = range(visible).filter(|_| line.any()) {
+        for (name, v) in [("High", high), ("Low", low)].into_iter().filter(|h| inside(h.1)) {
+            let (y, fill) = (scale.y(v), paint.high_low.stroke.color);
+            if line.line {
+                across(paint.high_low, fill, y);
+            }
+            list.push(Tag { y, text: named(line.value, &label(v)), name: named(line.name, name), fill, ink: canvas::ink_on(fill) });
+        }
+    }
+    let line = set.scales.studies;
+    for (name, v, fill) in ends.into_iter().filter(|e| inside(e.1)) {
+        if line.line {
+            across(canvas::Pen { stroke: Stroke::new(1.0, fill), dash: 2 }, fill.gamma_multiply(0.7), scale.y(v));
+        }
+        list.push(Tag { y: scale.y(v), text: named(line.value, &label(v)), name: named(line.name, &name), fill, ink: canvas::ink_on(fill) });
+    }
+    let color = paint.last.unwrap_or(pal.candle[usize::from(!rising(n - 1))][0]);
     let y = scale.y(last.c);
     if inside(last.c) {
-        painter.line_segment([pos2(rect.left(), y), pos2(plot_right, y)], Stroke::new(1.0, color.gamma_multiply(0.45)));
-        let mut text = price(last.c);
-        if let Some(c) = cx.change {
-            text += &format!("\n{c:+.2}%");
+        let l = set.scales.last;
+        if l.line {
+            across(paint.last_pen, color.gamma_multiply(if l.style.color.is_some() || paint.last.is_some() { 1.0 } else { 0.45 }), y);
+        }
+        let mut lines: Vec<String> = Vec::new();
+        if l.value {
+            let change = cx.change.map(|c| format!("{c:+.2}%"));
+            if set.scales.last_as != 2 || change.is_none() {
+                lines.push(label(last.c));
+            }
+            lines.extend(change.filter(|_| set.scales.last_as != 1));
         }
         // Time left in the forming candle.
-        let (now, ends) = (chrono::Utc::now().timestamp(), openview::core::closes(pane.tf, last.t));
+        let (now, ends) = (chrono::Utc::now().timestamp() + ahead, openview::core::closes(pane.tf, last.t));
         let left = ends - now;
-        if !openview::core::is_ticks(pane.tf) && view.replay.is_none() && left > 0 && left <= ends - last.t {
+        if set.scales.countdown && !openview::core::is_ticks(pane.tf) && view.replay.is_none() && left > 0 && left <= ends - last.t {
             let (h, m, s) = (left / 3600, left / 60 % 60, left % 60);
-            text += &if h >= 48 { format!("\n{}d {}h", h / 24, h % 24) } else if h > 0 { format!("\n{h}:{m:02}:{s:02}") } else { format!("\n{m:02}:{s:02}") };
+            lines.push(if h >= 48 { format!("{}d {}h", h / 24, h % 24) } else if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") });
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
-        list.push(Tag { y, text, fill: color, ink: pal.panel });
+        if l.name || !lines.is_empty() {
+            list.push(Tag { y, text: lines.join("\n"), name: named(l.name, &pane.symbol.name), fill: color, ink: canvas::ink_on(color) });
+        }
     }
     list.extend(level_tags);
-    extras::tags(&painter, plot_right, list, main.top(), main.bottom());
+    let on_axis = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && !main.contains(p) && (axis.x_range().contains(p.x)));
+    let finger = crate::kit::finger();
+    let mut top = main.top();
+    if set.scales.units.now(on_axis, finger) {
+        top += canvas::units(&painter, &paint, axis, &pane.symbol.name);
+    }
+    extras::tags(&painter, side, list, top, main.bottom());
+    if set.scales.modes.now(on_axis, finger) {
+        let corner = Rect::from_x_y_ranges(axis.x_range(), rect.bottom() - time_h..=rect.bottom());
+        let (auto, log) = canvas::modes(ui, pal, corner, id, view.manual.is_none() && pane.ratio.is_none(), pane.log);
+        if auto {
+            // Off a locked or a stretched scale, back to the automatic one; else it stays as it is.
+            let locked = pane.ratio.take().is_some();
+            view.manual = if view.manual.is_none() && !locked { Some((lo, hi)) } else { None };
+        }
+        pane.log ^= log;
+    }
 
     // Choosing where replay starts: what would be hidden is greyed.
     if view.pick {
         if let Some(p) = hover {
             let i = within(index_at(p.x).round(), 1.0, (n - 1) as f32);
             let at = x(i) + bw / 2.0;
-            painter.rect_filled(Rect::from_min_max(pos2(at, rect.top()), pos2(plot_right, rect.bottom() - TIME_H)), 0.0, pal.bg.gamma_multiply(0.72));
-            painter.vline(at, rect.top()..=rect.bottom() - TIME_H, Stroke::new(2.0, pal.accent));
+            painter.rect_filled(Rect::from_min_max(pos2(at, rect.top()), pos2(plot_right, rect.bottom() - time_h)), 0.0, pal.bg.gamma_multiply(0.72));
+            painter.vline(at, rect.top()..=rect.bottom() - time_h, Stroke::new(2.0, pal.accent));
             painter.text(pos2(at, rect.top() + 14.0), Align2::CENTER_CENTER, format!("{}  Replay from here", icon::SCISSORS), ui_font(12.0), pal.ink);
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             if resp.clicked() {
@@ -1326,8 +1425,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     // Open positions: entry, stop and target lines that drag like MetaTrader's.
-    if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none()) {
-        let at = trade_lines::Place { painter: &painter, pal, main: Rect::from_min_max(main.min, pos2(plot_right, main.bottom())), index: cx.index, narrow };
+    if set.trading.marks {
+        canvas::deals(&clip, &cx.info.deals, set.trading.mark_text, |t| x(index_of(bars, tf, t).floor()), |v| scale.y(v));
+    }
+    if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
+        let at = trade_lines::Place { painter: &painter, pal, main, index: cx.index, narrow, set: set.trading, right: plot_right - if set.scales.plus && !at_left { if finger { 34.0 } else { 22.0 } } else { 0.0 } };
+        if let Some(ask) = order_lines::show(ui, &at, t, cx.bid_ask, |v| scale.y(v), |y| scale.value(y)) {
+            actions.push(Action::Trade(ask));
+        }
         if let Some(ask) = trade_lines::show(ui, &at, t, |v| scale.y(v), |y| scale.value(y)) {
             actions.push(Action::Trade(ask));
         }
@@ -1336,8 +1441,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     // Indicator panes.
     let mut readout: Vec<(Rect, Scale)> = Vec::new();
     for (k, &si) in subs.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left(), sub_y[k]), vec2(width, sub_h[k]));
-        painter.hline(rect.x_range(), r.top(), Stroke::new(4.0, if edge_lit == Some(k) { pal.accent } else { pal.bg }));
+        let r = Rect::from_min_size(pos2(plot_left, sub_y[k]), vec2(width, sub_h[k]));
+        painter.hline(rect.x_range(), r.top(), if edge_lit == Some(k) { Stroke::new(4.0, pal.accent) } else { Stroke::new(2.0, paint.separators) });
         let o = &view.studies[si];
         let vals = o.plots.iter().flat_map(|p| p.values.iter().skip(from).take(to.saturating_sub(from)).copied()).chain(o.levels.iter().copied());
         let Some((mut a, mut b)) = range(vals) else { continue };
@@ -1359,7 +1464,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             let ink = look.color.map_or(pal.mute.gamma_multiply(0.8), extras::rgb);
             extras::stroked(&c, vec![pos2(r.left(), s.y(level)), pos2(r.right(), s.y(level))], Stroke::new(look.width.unwrap_or(1.0), ink), look.dash);
-            painter.text(pos2(plot_right + 6.0, s.y(level)), Align2::LEFT_CENTER, compact(level), mono(11.0), pal.mute);
+            number(s.y(level), compact(level));
         }
         paint_art(&c, &o.art, pal.ink, true, &|i| x(i as f32), &|v| s.y(v), half);
         let rsi = pane.studies[si].id == "rsi";
@@ -1384,7 +1489,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
             if pane.studies[si].id == "volume" && p.style == Style::Histogram {
                 for i in from..to.min(p.values.len()) {
-                    let col = pal.candle[usize::from(bars[i].c < bars[i].o)][0];
+                    let col = pal.candle[usize::from(!rising(i))][0];
                     let rr = Rect::from_x_y_ranges(x(i as f32) - half..=x(i as f32) + half, s.y(p.values[i])..=s.y(0.0));
                     c.rect_filled(rr, 0.0, col.gamma_multiply(0.55));
                 }
@@ -1408,9 +1513,36 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             }
         }
         if o.levels.is_empty() {
-            painter.text(pos2(plot_right + 6.0, r.top() + 10.0), Align2::LEFT_CENTER, compact(b), mono(11.0), pal.mute);
+            number(r.top() + 10.0, compact(b));
+        }
+        let l = set.scales.studies;
+        if l.any() {
+            let mut here = Vec::new();
+            for (j, p) in o.plots.iter().enumerate().filter(|(_, p)| p.style == Style::Line) {
+                let look = pane.studies[si].style(j);
+                let fill = look.color.map_or(pal.series[(j + si) % 6], extras::rgb);
+                let Some(v) = p.values[..to.min(p.values.len())].iter().rev().find(|v| v.is_finite()).filter(|_| !look.hidden) else { continue };
+                let y = s.y(*v);
+                if l.line {
+                    extras::stroked(&c, vec![pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, fill.gamma_multiply(0.7)), 2);
+                }
+                here.push(Tag { y, text: if l.value { compact(*v) } else { String::new() }, name: if l.name { p.name.to_string() } else { String::new() }, fill, ink: canvas::ink_on(fill) });
+            }
+            extras::tags(&painter, side, here, r.top(), r.bottom());
         }
         readout.push((r, s));
+    }
+    // The buttons of each pane; what they do waits until this frame is drawn.
+    let mut pane_act: Option<(usize, usize)> = None;
+    let pointer_at = ui.input(|i| i.pointer.hover_pos());
+    for k in 0..subs.len() {
+        let r = Rect::from_min_size(pos2(plot_left, sub_y[k]), vec2(width, sub_h[k]));
+        if set.canvas.pane.now(pointer_at.is_some_and(|p| r.contains(p)), finger) && r.height() >= 26.0 && r.width() > 200.0 {
+            let folded = pane.studies[subs[k]].height.is_some_and(|h| h * avail <= PANE_LEAST + 1.0);
+            if let Some(b) = canvas::pane_buttons(ui, pal, r, id.with(("pane-buttons", k)), (k == 0, k + 1 == subs.len(), folded)) {
+                pane_act = Some((k, b));
+            }
+        }
     }
 
     // Drawings.
@@ -1535,7 +1667,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 Prim::Label(a, t) => {
                     // The words and price of a horizontal line always end at the right edge.
                     let look = if d.tool == Tool::HLine { draw::Look { align: 2, ..look } } else { look };
-                    label(&clip, pos2(a.0, a.1), t, look, ink, plot_right);
+                    words(&clip, pos2(a.0, a.1), t, look, ink, plot_right);
                 }
             }
         }
@@ -1543,7 +1675,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let own = cx.drawings.get(i).filter(|d| !matches!(d.tool, Tool::Text | Tool::HLine | Tool::PriceLabel) && !d.text.is_empty());
         if let (Some(d), Some(a)) = (own, pts.first()) {
             let b = pts.get(1).unwrap_or(a);
-            label(&clip, pos2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), &d.text, look, ink, plot_right);
+            words(&clip, pos2((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0), &d.text, look, ink, plot_right);
         }
         if *selected {
             for p in pts.iter().take(8) {
@@ -1563,55 +1695,38 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if let Some(p) = hover {
         let i = index_at(p.x).round();
         let px = x(i);
-        let st = Stroke::new(1.0, pal.mute.gamma_multiply(0.8));
-        painter.extend(Shape::dashed_line(&[pos2(px, plot.top()), pos2(px, plot.bottom())], st, 4.0, 3.0));
-        painter.extend(Shape::dashed_line(&[pos2(plot.left(), p.y), pos2(plot_right, p.y)], st, 4.0, 3.0));
+        paint.cursor.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
+        paint.cursor.draw(&painter, pos2(plot.left(), p.y), pos2(plot_right, p.y));
         if i >= 0.0 && (i as usize) < n {
             hovered_index = i as usize;
         }
         let value = if p.y <= main.bottom() {
-            Some(price(scale.value(p.y)))
+            Some(label(scale.value(p.y)))
         } else {
             readout.iter().find(|(r, _)| r.contains(p)).map(|(_, s)| compact(s.value(p.y)))
         };
         if let Some(v) = value {
-            tag(&painter, pos2(plot_right, p.y), &v, pal.ink, pal.panel);
+            tag(&painter, side, p.y, &v, pal.ink, pal.panel);
         }
-        let label = time_label(time_of(bars, tf, i), tf, true);
-        let g = painter.layout_no_wrap(label, mono(11.0), pal.panel);
-        let r = Rect::from_center_size(pos2(within(px, rect.left() + 70.0, plot_right - 40.0), rect.bottom() - TIME_H / 2.0), g.size() + vec2(10.0, 4.0));
+        let g = painter.layout_no_wrap(canvas::time_label(time_of(bars, tf, i) - ahead, tf, true), small.clone(), pal.panel);
+        let half = g.size().x / 2.0 + 6.0;
+        let r = Rect::from_center_size(pos2(within(px, plot_left + half, plot_right - half), rect.bottom() - time_h / 2.0), g.size() + vec2(10.0, 4.0));
         painter.rect_filled(r, 3.0, pal.ink);
         painter.galley(r.min + vec2(5.0, 2.0), g, pal.panel);
     }
 
     // Legend.
     let b = bars[hovered_index];
-    let color = pal.candle[usize::from(b.c < b.o)][0];
-    let mut pos = rect.left_top() + vec2(10.0, 8.0);
-    let title = painter.layout_no_wrap(format!("{}  {}", pane.symbol.name, openview::core::label(pane.tf)), bold(14.0), pal.ink);
-    let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
-    let wide = rect.width() > 560.0;
-    let ohlc = if wide { format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c)) } else { format!("C {}  {change:+.2}%", price(b.c)) };
-    let ohlc = painter.layout_no_wrap(ohlc, mono(11.5), color);
+    let color = pal.candle[usize::from(!rising(hovered_index))][0];
+    let mut pos = pos2(plot_left, rect.top()) + vec2(10.0, 8.0);
+    view.logo = set.status.logo.then(|| pos + vec2(10.0, 8.0));
     // A backing, so that zones and level lines do not run through the words.
-    let back = pal.bg.gamma_multiply(0.82);
-    let title_at = pos + vec2(24.0, 0.0);
-    let ohlc_at = if wide { pos2(title_at.x + title.size().x + 12.0, pos.y + 2.0) } else { pos + vec2(0.0, 19.0) };
-    let head = Rect::from_min_size(pos, vec2(24.0 + title.size().x, title.size().y));
-    let line = Rect::from_min_size(ohlc_at, ohlc.size());
-    for r in if wide { vec![head.union(line)] } else { vec![head, line] } {
-        painter.rect_filled(r.expand2(vec2(4.0, 2.0)).intersect(main), 4.0, back);
-    }
-    painter.galley(title_at, title, pal.ink);
-    painter.galley(ohlc_at, ohlc, color);
-    if !wide {
-        pos.y += 17.0;
-    }
-    pos.y += 22.0;
+    let back = paint.back[0].gamma_multiply(if set.status.back { f32::from(set.status.back_alpha) / 100.0 } else { 0.0 });
+    pos.y += status(ui, &painter, &cx, pane, Status { bar: b, before: hovered_index.checked_sub(1).map(|i| bars[i].c), last: last.c, color, back, at: pos, main });
 
     // A grip that moves a block of the chart; it snaps to the edges and the middle.
     // The blocks stay under the title, so they never cover it.
-    let area = [rect.left() + 4.0, pos.y, plot_right - rect.left() - 8.0, price_bottom - pos.y - 4.0];
+    let area = [plot_left + 4.0, pos.y, plot_right - plot_left - 8.0, price_bottom - pos.y - 4.0];
     let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
         let id = ui.scope_id().with((cx.index, "grip", what));
         let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
@@ -1680,7 +1795,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     }
 
     // Rows stand further apart under a finger, and so do their buttons.
-    let finger = crate::kit::finger();
     let step = if finger { LEGEND_FINGER } else { 18.0 };
     let button = if finger { vec2(40.0, LEGEND_FINGER - 1.0) } else { vec2(24.0, 18.0) };
     // Returns (eye, settings, remove); `on` is None for rows without an eye.
@@ -1714,6 +1828,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let over = if finger { picked } else { ui.rect_contains_pointer(row) };
         if over {
             painter.rect_filled(row.expand(2.0), 3.0, pal.panel2);
+        } else {
+            painter.rect_filled(Rect::from_min_size(pos - vec2(3.0, 1.0), vec2(g.size().x + 10.0, 18.0)), 6.0, back);
         }
         if let Some(group) = cover {
             let fade = if on == Some(false) { 0.08 } else { 0.2 };
@@ -1765,8 +1881,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         let (s, o) = (&pane.studies[i], &view.studies[i]);
         let Some((name, overlay)) = custom::info(cx.custom, &s.id) else { continue };
         let values: Vec<String> = o.plots.iter().take(6).filter_map(|p| p.values.get(hovered_index).filter(|v| v.is_finite()).map(|v| compact(*v))).collect();
-        let params = openview::indicators::legend_inputs(&s.id, &s.params);
-        let note = o.art.iter().find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
+        let params = if set.status.inputs { openview::indicators::legend_inputs(&s.id, &s.params) } else { Default::default() };
+        let values = if set.status.study_values { values } else { Vec::new() };
+        let note = o.art.iter().filter(|_| set.status.study_values).find_map(|a| if let Art::Note(n) = a { Some(format!("   {n}")) } else { None }).unwrap_or_default();
         // TradingView's legend: the short title, the inputs, then the values.
         let name = openview::indicators::short_name(&s.id).unwrap_or(name);
         let inputs = if params.is_empty() { String::new() } else { format!(" {}", params.join(" ")) };
@@ -1784,7 +1901,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             pos.y += step;
             at
         } else {
-            let at = pos2(rect.left() + 10.0, sub_y[own_pane[i].unwrap_or(0)] + 4.0);
+            let at = pos2(plot_left + 10.0, sub_y[own_pane[i].unwrap_or(0)] + 4.0);
             at
         };
         // TradingView writes the overlay names in the text colour.
@@ -1805,6 +1922,46 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if left_out > 0 && pos.y + 16.0 <= price_bottom {
         painter.text(pos + vec2(2.0, 1.0), Align2::LEFT_TOP, format!("+{left_out} more"), mono(11.0), pal.mute);
     }
+    // Releases on the time axis, in the bar they fall in or as far ahead as they are.
+    if !cx.info.events.is_empty() || cx.info.latest.is_some() {
+        let breaks = set.events.event_breaks.then_some(plot);
+        let place = |t: i64| x(index_of(bars, tf, t + ahead).floor());
+        if canvas::events(ui, &paint, main, id, &cx.info.events, cx.info.latest.as_ref(), place, x((n - 1) as f32), breaks) {
+            actions.push(Action::OpenNews);
+        }
+    }
+    let nav = canvas::navigation_rect(main);
+    let near = pointer_at.is_some_and(|p| nav.expand2(vec2(120.0, 60.0)).contains(p));
+    if set.canvas.navigation.now(near, finger) && main.width() > 280.0 && main.height() > 170.0 && !view.pick {
+        match canvas::navigation(ui, pal, main, id) {
+            Some(0) => view.zoom(0.8, 0.0),
+            Some(1) => view.zoom(1.25, 0.0),
+            Some(2) => view.offset -= (width / bw / 8.0).max(1.0),
+            Some(3) => view.offset += (width / bw / 8.0).max(1.0),
+            Some(_) => view.home(),
+            None => {}
+        }
+    }
+    if set.scales.plus && !drawing_tool {
+        plus_menu(ui, &cx, pane, id, (main, at_left), hover, |y| scale.value(y), last.c, &mut actions);
+    }
+    if let Some((k, act)) = pane_act {
+        match act {
+            0 | 1 => {
+                let other = if act == 0 { k.checked_sub(1) } else { Some(k + 1) };
+                if let Some(o) = other.and_then(|o| subs.get(o)) {
+                    pane.studies.swap(subs[k], *o);
+                    view.dirty = true;
+                }
+            }
+            2 => {
+                let h = &mut pane.studies[subs[k]].height;
+                *h = if h.is_some_and(|h| h * avail <= PANE_LEAST + 1.0) { None } else { Some(PANE_LEAST / avail.max(1.0)) };
+            }
+            _ => actions.push(Action::RemoveStudy(subs[k])),
+        }
+        ctx.request_repaint();
+    }
     if drawing_tool && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
@@ -1813,7 +1970,127 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
 
 /// "Ask 99.10", or only the price where the axis has no room for the name.
 fn named_price(narrow: bool, name: &str, v: f64) -> String {
-    if narrow { price(v) } else { format!("{name} {}", price(v)) }
+    if narrow { label(v) } else { format!("{name} {}", label(v)) }
+}
+
+/// What the line at the top of the chart tells.
+struct Status {
+    bar: Bar,
+    /// The close before it.
+    before: Option<f64>,
+    last: f64,
+    color: Color32,
+    back: Color32,
+    at: Pos2,
+    main: Rect,
+}
+
+/// Name, market, prices, change and volume, on as many lines as they need. Returns their height.
+fn status(ui: &egui::Ui, painter: &egui::Painter, cx: &Ctx, pane: &Pane, s: Status) -> f32 {
+    let (set, pal, b) = (&cx.set.status, cx.pal, s.bar);
+    let wide = s.main.width() > 480.0;
+    let mut words: Vec<std::sync::Arc<egui::Galley>> = Vec::new();
+    let mut put = |text: String, big: bool, ink: Color32| {
+        crate::theme::need_glyphs(painter.ctx(), &text);
+        words.push(painter.layout_no_wrap(text, if big { bold(14.0) } else { mono(11.5) }, ink));
+    };
+    let frame = openview::core::label(pane.tf);
+    let name = Some(cx.info.name.as_str()).filter(|n| !n.is_empty() && *n != pane.symbol.name);
+    if set.title {
+        let title = match (set.title_as, name) {
+            // A narrow chart has no room for both.
+            (0, Some(name)) if wide => format!("{} \u{b7} {name}", pane.symbol.name),
+            (2, Some(name)) => name.to_string(),
+            _ => pane.symbol.name.clone(),
+        };
+        put(format!("{title}  {frame}"), true, pal.ink);
+    }
+    let title = usize::from(set.title);
+    let open = cx.info.open.filter(|_| set.market);
+    if open.is_some() {
+        // Room for the dot.
+        put("  ".into(), false, pal.ink);
+    }
+    if set.values {
+        put(if wide { format!("O {}  H {}  L {}  C {}", label(b.o), label(b.h), label(b.l), label(b.c)) } else { format!("C {}", label(b.c)) }, false, s.color);
+    }
+    if let Some(before) = s.before.filter(|v| set.change && *v != 0.0) {
+        let percent = (b.c / before - 1.0) * 100.0;
+        put(if wide { format!("{} ({percent:+.2}%)", canvas::difference(b.c - before, b.c)) } else { format!("{percent:+.2}%") }, false, s.color);
+    }
+    if set.volume {
+        put(format!("Vol {}", compact(b.v)), false, s.color);
+    }
+    if let Some(c) = cx.change.filter(|_| set.day_change) {
+        let by = s.last - s.last / (1.0 + c / 100.0);
+        put(if wide { format!("Day {} ({c:+.2}%)", canvas::difference(by, s.last)) } else { format!("Day {c:+.2}%") }, false, if c >= 0.0 { pal.up } else { pal.down });
+    }
+    let first = if set.logo { 24.0 } else { 0.0 };
+    if words.is_empty() {
+        return if set.logo { 22.0 } else { 0.0 };
+    }
+    let sizes: Vec<Vec2> = words.iter().map(|g| g.size()).collect();
+    let (places, high) = canvas::flow(&sizes, first, s.main.right() - s.at.x - 8.0, 12.0, 18.0);
+    let mut line = 0;
+    while line < places.len() {
+        let end = places[line..].iter().position(|p| p.y != places[line].y).map_or(places.len(), |n| line + n);
+        let from = if line == 0 { 0.0 } else { places[line].x };
+        let r = Rect::from_min_max(s.at + vec2(from, places[line].y), s.at + places[end - 1] + vec2(sizes[end - 1].x, 17.0));
+        painter.rect_filled(r.expand2(vec2(4.0, 1.0)), 4.0, s.back);
+        line = end;
+    }
+    for (k, (g, p)) in words.into_iter().zip(places).enumerate() {
+        let at = s.at + p + vec2(0.0, if k == 0 && title == 1 { 0.0 } else { 2.0 });
+        if let Some(open) = open.filter(|_| k == title) {
+            let c = pos2(at.x + 6.0, at.y + 7.0);
+            painter.circle_filled(c, 4.0, if open { pal.up } else { pal.mute });
+            ui.interact(Rect::from_center_size(c, vec2(18.0, 18.0)), ui.scope_id().with((cx.index, "market")), Sense::hover()).on_hover_text(if open { "Market open" } else { "Market closed" });
+            continue;
+        }
+        let ink = pal.ink;
+        painter.galley(at, g, ink);
+    }
+    high + 4.0
+}
+
+/// The plus button beside the price under the pointer, and its menu.
+#[allow(clippy::too_many_arguments)]
+fn plus_menu(ui: &egui::Ui, cx: &Ctx, pane: &Pane, id: egui::Id, (main, at_left): (Rect, bool), hover: Option<Pos2>, value: impl Fn(f32) -> f64, last: f64, actions: &mut Vec<Action>) {
+    let (held, button) = (id.with("plus-price"), id.with("plus"));
+    // The height the button stands at: under the pointer, and still while its menu is open.
+    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| main.contains(*p));
+    let was: Option<Pos2> = ui.data(|d| d.get_temp(held));
+    let menu = egui::Popup::is_id_open(ui.ctx(), button.with("popup"));
+    let over = pointer.filter(|p| was.is_some_and(|w| (p.x - w.x).abs() < 34.0 && (p.y - w.y).abs() < 14.0));
+    let edge = if at_left { main.left() } else { main.right() };
+    let Some(at) = was.filter(|_| menu || over.is_some()).or(hover.map(|p| pos2(edge, p.y))) else { return };
+    ui.data_mut(|d| d.insert_temp(held, at));
+    let res = canvas::plus(ui, cx.pal, at, at_left, button);
+    let level = value(at.y);
+    egui::Popup::menu(&res).id(button.with("popup")).show(|ui| {
+        let item = |ui: &mut egui::Ui, glyph: &str, text: String| ui.button(format!("{glyph}  {text}")).clicked();
+        if item(ui, icon::BELL, format!("Alert at {}", label(level))) {
+            actions.push(Action::AddAlert(level));
+        }
+        if item(ui, icon::MINUS, format!("Horizontal line at {}", label(level))) {
+            actions.push(Action::DrawLevel(level));
+        }
+        if item(ui, icon::COPY, format!("Copy price {}", label(level))) {
+            ui.ctx().copy_text(price(level));
+        }
+        if let Some(t) = &cx.trade {
+            ui.separator();
+            for buy in [true, false] {
+                // Buying above the price, or selling below it, takes a stop order.
+                let now = cx.bid_ask.map_or(last, |(bid, ask)| if buy { ask } else { bid });
+                let stop = (level > now) == buy;
+                let text = format!("{} {} {} at {}", if buy { "Buy" } else { "Sell" }, crate::app::trade::lots(t.volume), if stop { "stop" } else { "limit" }, label(level));
+                if item(ui, if buy { icon::ARROW_UP } else { icon::ARROW_DOWN }, text) {
+                    actions.push(Action::Trade(crate::app::trade::Ask::Pending { symbol: pane.symbol.name.clone(), buy, stop, volume: t.volume, price: level, sl: 0.0, tp: 0.0 }));
+                }
+            }
+        }
+    });
 }
 
 /// How wide a legend row is, with the buttons that show under the pointer.

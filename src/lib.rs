@@ -2,6 +2,7 @@
 extern crate self as openview;
 
 pub mod agent;
+pub mod chart_set;
 pub mod cloud;
 pub mod core;
 pub mod errors;
@@ -25,6 +26,7 @@ pub mod tiles;
 
 mod app;
 mod blur;
+mod canvas;
 mod kit;
 pub mod update;
 mod chart;
@@ -32,6 +34,7 @@ mod cue;
 mod cursor;
 mod extras;
 mod motion;
+mod order_lines;
 mod order_pad;
 mod theme;
 mod trade_lines;

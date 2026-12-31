@@ -3,7 +3,8 @@
 //! opens into a list.
 
 use crate::app::trade::{cash, gain_at, lots, Ask};
-use crate::chart::{price, Trade};
+use crate::canvas::label as price;
+use crate::chart::Trade;
 use crate::theme::{mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, Pos2, Rect, Sense, Stroke};
 use egui_phosphor::regular as icon;
@@ -23,6 +24,20 @@ pub struct Place<'a> {
     pub index: usize,
     /// No room for prices on the tags.
     pub narrow: bool,
+    pub set: openview::chart_set::TradingSet,
+    /// Where the tags end: left of the plus button, when that is on.
+    pub right: f32,
+}
+
+/// What a position has won, as the settings say it: money, percent of the price, or both.
+fn gained(all: &[&Position], total: f64, currency: &str, way: u8) -> String {
+    let volume: f64 = all.iter().map(|p| p.volume).sum();
+    let percent = all.iter().map(|p| (p.now / p.open - 1.0) * if p.buy { 100.0 } else { -100.0 } * p.volume).sum::<f64>() / volume.max(1e-9);
+    match way {
+        1 => format!("{percent:+.2}%"),
+        2 => format!("{} ({percent:+.2}%)", cash(total, currency)),
+        _ => cash(total, currency),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -124,12 +139,12 @@ fn count(all: &[&Position]) -> String {
 }
 
 /// The words on a tag; `moved` is the price it is being dragged to.
-fn words(g: &Group, t: &Trade, narrow: bool, moved: Option<f64>) -> String {
+fn words(g: &Group, t: &Trade, narrow: bool, way: u8, moved: Option<f64>) -> String {
     let result = |v: f64| cash(v, &t.currency);
     if g.kind == Kind::Entry {
         let volume: f64 = g.all.iter().map(|p| p.volume).sum();
         let total: f64 = g.all.iter().map(|p| p.profit + p.swap).sum();
-        return format!("{} {}   {}", count(&g.all), lots(volume), result(total));
+        return format!("{} {}   {}", count(&g.all), lots(volume), gained(&g.all, total, &t.currency, way));
     }
     let many = if g.all.len() > 1 { format!(" ×{}", g.all.len()) } else { String::new() };
     let first = g.kind.value(g.all[0]);
@@ -173,11 +188,12 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
     let is_open = |open: &Option<Open>, g: &Group| g.all.len() > 1 && open.as_ref().is_some_and(|o| o.kind == g.kind && g.all.iter().any(|p| o.tickets.contains(&p.ticket)));
 
     // The lines first, so that no line runs over a tag.
+    let start = if at.set.full { main.left() } else { main.right() - main.width() * 0.3 };
     let mut moved: Vec<Option<(Kind, f64)>> = Vec::new();
     for g in &groups {
         let first = g.all.iter().map(|p| p.ticket).min().unwrap_or(0);
         let same_side = g.all.iter().all(|p| p.buy == g.all[0].buy);
-        let line = Rect::from_x_y_ranges(main.left() + 180.0..=main.right(), g.y - 5.0..=g.y + 5.0);
+        let line = Rect::from_x_y_ranges(start.max(main.left() + 180.0)..=main.right(), g.y - 5.0..=g.y + 5.0);
         // An entry line pulls out a stop or a target, which buys and sells do not share.
         let grip = g.kind != Kind::Entry || same_side;
         let res = ui.interact(line, id.with((g.kind, first)), if grip { Sense::drag() } else { Sense::hover() });
@@ -205,7 +221,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         }
         let lit = res.hovered() || dragging;
         let ink = color(if dragging { becomes } else { g.kind });
-        let across = |y: f32, stroke: Stroke| _ = at.painter.line_segment([pos2(main.left(), y), pos2(main.right(), y)], stroke);
+        let across = |y: f32, stroke: Stroke| _ = at.painter.line_segment([pos2(start, y), pos2(main.right(), y)], stroke);
         if is_open(&open, g) {
             // Opened: each one at its own price.
             for p in &g.all {
@@ -225,19 +241,21 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         .zip(&moved)
         .map(|(g, to)| {
             let text = match to {
-                Some((kind, to)) => words(&Group { kind: *kind, all: g.all.clone(), y: g.y }, t, at.narrow, Some(*to)),
-                None => words(g, t, at.narrow, None),
+                Some((kind, to)) => words(&Group { kind: *kind, all: g.all.clone(), y: g.y }, t, at.narrow, at.set.result, Some(*to)),
+                None => words(g, t, at.narrow, at.set.result, None),
             };
             at.painter.layout_no_wrap(text, mono(11.0), pal.panel)
         })
         .collect();
     let ys: Vec<f32> = groups.iter().map(|g| g.y).collect();
+    let buttons = TAG + if at.set.reverse { TAG + 3.0 } else { 0.0 };
     // The close button is part of a single entry's tag; the others end in line with it.
-    let sizes: Vec<f32> = texts.iter().zip(&groups).map(|(text, g)| text.size().x + 14.0 + TAG + if g.all.len() > 1 { ARROW } else { 0.0 }).collect();
-    let spots = columns(&ys, &sizes, main.right() - 8.0);
+    let sizes: Vec<f32> = texts.iter().zip(&groups).map(|(text, g)| text.size().x + 14.0 + buttons + if g.all.len() > 1 { ARROW } else { 0.0 }).collect();
+    let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| main.contains(*p));
+    let spots = columns(&ys, &sizes, at.right - 8.0);
     let mut list: Option<(usize, Rect)> = None;
     for (k, ((g, text), spot)) in groups.iter().zip(texts).zip(spots).enumerate() {
-        let tag = Rect::from_min_max(spot.min, pos2(spot.right() - TAG - 4.0, spot.bottom()));
+        let tag = Rect::from_min_max(spot.min, pos2(spot.right() - buttons - 4.0, spot.bottom()));
         let first = g.all.iter().map(|p| p.ticket).min().unwrap_or(0);
         let fill = color(moved[k].map_or(g.kind, |m| m.0));
         at.painter.rect_filled(tag, 3.0, fill);
@@ -248,8 +266,15 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             let tip = if is_open(&open, g) { [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 3.0)] } else { [vec2(-2.0, -3.5), vec2(3.0, 0.0), vec2(-2.0, 3.5)] };
             at.painter.add(egui::Shape::convex_polygon(tip.map(|d| c + d).to_vec(), pal.panel, Stroke::NONE));
         }
-        if g.kind == Kind::Entry && g.all.len() == 1 {
-            let close = Rect::from_min_size(pos2(tag.right() + 4.0, tag.top()), vec2(TAG, TAG));
+        let near = pointer.is_some_and(|p| (p.y - tag.center().y).abs() < 14.0);
+        if g.kind == Kind::Entry && g.all.len() == 1 && at.set.controls.now(near, crate::kit::finger()) {
+            let mut close = Rect::from_min_size(pos2(tag.right() + 4.0, tag.top()), vec2(TAG, TAG));
+            if at.set.reverse {
+                if reverse_button(ui, at.painter, pal, close, id.with(("reverse", first)), g.all[0]) {
+                    ask = Some(Ask::Reverse(first));
+                }
+                close = close.translate(vec2(TAG + 3.0, 0.0));
+            }
             if close_button(ui, at.painter, pal, close, id.with(("close", first)), g.all[0]) {
                 ask = Some(Ask::Close(first));
             }
@@ -288,6 +313,14 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         None => _ = d.remove::<Open>(id.with("open")),
     });
     ask
+}
+
+fn reverse_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
+    let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    painter.rect_filled(r, 3.0, if res.hovered() { pal.accent } else { pal.panel2 });
+    painter.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), if res.hovered() { pal.on } else { pal.ink });
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reverse position {} {} {}", count(&[p]), lots(p.volume), p.symbol)));
+    res.on_hover_text("Reverse position").clicked()
 }
 
 fn close_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
@@ -367,7 +400,7 @@ mod tests {
         Position { ticket, buy, open, sl, volume: 0.1, profit: 5.0, ..Position::default() }
     }
     fn trade() -> Trade {
-        Trade { positions: Vec::new(), volume: 0.01, step: 0.01, per_unit: 100.0, currency: "USD".into() }
+        Trade { positions: Vec::new(), volume: 0.01, step: 0.01, per_unit: 100.0, currency: "USD".into(), resting: Vec::new() }
     }
 
     #[test]
@@ -405,7 +438,7 @@ mod tests {
     #[test]
     fn tags_say_count_lots_and_money() {
         let (a, b, c) = (p(1, true, 2000.0, 1990.0), p(2, true, 2001.0, 1990.0), p(3, false, 2000.5, 2010.0));
-        let say = |kind, all: Vec<&Position>, narrow, to| words(&Group { kind, all, y: 0.0 }, &trade(), narrow, to);
+        let say = |kind, all: Vec<&Position>, narrow, to| words(&Group { kind, all, y: 0.0 }, &trade(), narrow, 0, to);
         assert_eq!(say(Kind::Entry, vec![&a], false, None), "Buy 0.1   +$5.00");
         assert_eq!(say(Kind::Entry, vec![&a, &b], false, None), "2 Buy 0.2   +$10.00");
         assert_eq!(say(Kind::Entry, vec![&a, &b, &c], false, None), "3 trades 0.3   +$15.00");
@@ -414,8 +447,11 @@ mod tests {
         assert_eq!(say(Kind::Stop, vec![&a], true, None), "SL -$100.00");
         // Dragged: the money follows the line.
         assert_eq!(say(Kind::Target, vec![&a], false, Some(2010.0)), "TP 2010.00 · +$100.00");
+        let won = Position { now: 2010.0, ..a.clone() };
+        assert_eq!(gained(&[&won], 100.0, "USD", 1), "+0.50%");
+        assert_eq!(gained(&[&won], 100.0, "USD", 2), "+$100.00 (+0.50%)");
         let unknown = Trade { per_unit: 0.0, ..trade() };
-        assert_eq!(words(&Group { kind: Kind::Stop, all: vec![&a], y: 0.0 }, &unknown, true, None), "SL 1990.00");
+        assert_eq!(words(&Group { kind: Kind::Stop, all: vec![&a], y: 0.0 }, &unknown, true, 0, None), "SL 1990.00");
     }
 
     #[test]
