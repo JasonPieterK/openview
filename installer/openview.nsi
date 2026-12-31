@@ -302,6 +302,11 @@ Section "MetaTrader 5 link" SecMt5
   ${EndIf}
   SetOutPath "$INSTDIR\openview-mt5"
   File "..\mt5\openview_mt5.py"
+  ; Replay videos of closed trades.
+  File "..\mt5\openview_replay.py"
+  SetOutPath "$INSTDIR\openview-mt5\replay"
+  File "..\mt5\replay\*.*"
+  SetOutPath "$INSTDIR\openview-mt5"
   File "..\mt5\README.txt"
   SetOutPath "$INSTDIR\openview-mt5\python"
   File /r "..\target\mt5-python\*"

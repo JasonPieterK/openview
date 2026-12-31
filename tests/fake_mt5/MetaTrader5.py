@@ -55,6 +55,12 @@ def _load():
             for k, (ago, profit) in enumerate(_ctl().get("past", [])):
                 _deals.append(NS(ticket=100 + k, position_id=100 + k, symbol="XAUUSD", type=1, entry=1, volume=0.1, price=2000.0,
                                  profit=profit, commission=0.0, swap=0.0, time=int(time.time()) - ago))
+        # Whole closed trades for the videos: how long ago each closed, and what it made.
+        if not _deals:
+            for k, (ago, profit) in enumerate(_ctl().get("pairs", [])):
+                for entry, kind, price, at in ((0, k % 2, 2000.0, ago + 1800), (1, 1 - k % 2, 2000.0 + (profit / 10 if k % 2 == 0 else -profit / 10), ago)):
+                    _deals.append(NS(ticket=200 + 2 * k + entry, position_id=200 + k, symbol="XAUUSD", type=kind, entry=entry, volume=0.1, price=price,
+                                     profit=float(profit) if entry else 0.0, commission=-0.7, swap=0.0, time=int(time.time()) - at))
         return
     _positions[:] = [NS(**p) for p in got["positions"]]
     _deals[:] = [NS(**d) for d in got["deals"]]
@@ -322,3 +328,19 @@ def _order(req):
                              price_open=req["price"], price_current=req["price"], sl=req.get("sl", 0.0),
                              tp=req.get("tp", 0.0), profit=0.0, swap=0.0, time=int(time.time())))
     return NS(retcode=10009, comment="")
+
+
+def history_orders_get(position=None):
+    return []
+
+
+def copy_rates_range(symbol, frame, start, end):
+    """A made-up wave, the same every time."""
+    step = _SECS[frame]
+    first, last = int(start.timestamp()) // step * step, int(min(end.timestamp(), time.time() + step))
+    out = []
+    for k, t in enumerate(range(first, last, step)):
+        o = 2000.0 + 3 * math.sin(k / 9) + math.sin(k / 3)
+        c = 2000.0 + 3 * math.sin((k + 1) / 9) + math.sin((k + 1) / 3)
+        out.append(dict(time=t, open=o, high=max(o, c) + 0.4, low=min(o, c) - 0.4, close=c))
+    return out
