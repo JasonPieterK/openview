@@ -111,6 +111,8 @@ fn print(what: &impl std::hash::Hash) -> u64 {
 
 /// What a press in a row asks for.
 enum Do {
+    /// A video of closed trades, with this position picked.
+    Replay(Option<u64>),
     Ask(Ask),
     Edit(Vec<u64>),
     Bulk(Bulk, Vec<u64>),
@@ -313,6 +315,10 @@ impl App {
             Some(Do::Bulk(kind, tickets)) => self.bulk_or_run(BulkBox::of(kind, tickets, &self.trade.positions)),
             Some(Do::Split(ticket)) => self.trade.split = Some((ticket, Default::default())),
             Some(Do::Show(s)) => self.set_symbol(Symbol::new(Source::Mt5, &s)),
+            Some(Do::Replay(position)) => {
+                let ctx = ui.ctx().clone();
+                self.open_replay(&ctx, position);
+            }
             None => {}
         }
     }
@@ -625,6 +631,9 @@ impl App {
                 mark.value(ui, &mut self.trade.days, days, label);
             }
             mark.end(ui, "closed-days");
+            if cfg!(not(target_os = "android")) && ui.button(format!("{}  Replay video", egui_phosphor::regular::FILM_STRIP)).clicked() {
+                act = Some(Do::Replay(None));
+            }
             ui.add_space(10.0);
             let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
             ui.label(figure(pal, "Total for this period", &openview::convert::both(money(sum), sum, cur), result(pal, sum), 13.5));
@@ -650,6 +659,9 @@ impl App {
                 let digits = usize::from(self.digits(&d.symbol, d.price));
                 let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HIGH));
                 ui.interact(line, egui::Id::unique(("closed-menu", d.ticket)), Sense::click()).context_menu(|ui| {
+                    if cfg!(not(target_os = "android")) && entry(ui, egui_phosphor::regular::FILM_STRIP, "Replay video") {
+                        act = Some(Do::Replay(Some(d.position)));
+                    }
                     if entry(ui, icon::CHART_LINE_UP, "Show on chart") {
                         act = Some(Do::Show(d.symbol.clone()));
                     }

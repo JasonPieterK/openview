@@ -56,6 +56,7 @@ pub struct App {
     switching: accounts::Switching,
     second: second::Second,
     setup: setup::Setup,
+    replay: replay::Replay,
     /// The Pine Script being written, if the editor is open.
     pine: Option<pine_editor::Editor>,
     /// Charts the source has nothing for.
@@ -172,6 +173,8 @@ mod second;
 mod flags;
 #[path = "setup.rs"]
 mod setup;
+#[path = "replay.rs"]
+mod replay;
 #[path = "dock.rs"]
 mod dock;
 #[path = "pill.rs"]
@@ -720,6 +723,7 @@ impl App {
             switching: Default::default(),
             second: Default::default(),
             setup: Default::default(),
+            replay: Default::default(),
             pine: None,
             nodata: HashMap::new(),
             loading: HashMap::new(),
@@ -2687,6 +2691,7 @@ impl App {
             self.trade.has_edit(),
             self.trade.sheet,
             self.switching.open,
+            self.replay.open,
         ]
         .iter()
         .enumerate()
@@ -2695,6 +2700,7 @@ impl App {
 
     fn close_dialogs(&mut self, mask: u32) {
         let on = |i: u32| mask & (1 << i) != 0;
+        self.replay.open &= !on(21);
         if on(0) {
             self.picking = None;
         }
@@ -2990,6 +2996,7 @@ impl eframe::App for App {
         self.account_window(&ctx);
         self.ticket_window(&ctx, pal);
         self.setup_window(&ctx, pal);
+        self.replay_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
         self.accounts_window(&ctx, pal);
         self.stops_window(&ctx, pal);

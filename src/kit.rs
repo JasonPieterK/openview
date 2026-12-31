@@ -112,6 +112,7 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "order" => (icon::RECEIPT, "Order ticket"),
         "stops" => (icon::CROSSHAIR, "Take profit and stop loss"),
         "update" => (icon::DOWNLOAD_SIMPLE, "OpenView"),
+        "replay" => (icon::FILM_STRIP, "Closed trades as a video"),
         _ => (icon::INFO, ""),
     }
 }

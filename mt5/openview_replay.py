@@ -74,6 +74,13 @@ def make(mt5, ask):
     sys.path.insert(0, os.path.join(HERE, "replay"))
     import recap
 
+    try:
+        import imageio_ffmpeg
+
+        os.environ["FFMPEG"] = imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:  # a developer's own ffmpeg
+        pass
+
     o = ask.get("options") or {}
     chosen = [t for t in closed(mt5, ask.get("days", 30)) if t["id"] in set(ask["ids"])]
     if not chosen:

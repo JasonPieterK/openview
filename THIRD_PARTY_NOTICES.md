@@ -30,4 +30,4 @@ Coin marks in `assets/coins/`, resized. CC0 1.0. https://github.com/spothq/crypt
 
 ## In the Windows installer: MetaTrader link
 
-Python (PSF License), the MetaTrader5 package by MetaQuotes (MIT) and NumPy (BSD 3-Clause). Their license files are installed in the `python` folder.
+Python (PSF License), the MetaTrader5 package by MetaQuotes (MIT) and NumPy (BSD 3-Clause). Their license files are installed in the `python` folder. For replay videos: Pillow (MIT-CMU), imageio-ffmpeg (BSD 2-Clause) and the FFmpeg program it carries (GPL, https://ffmpeg.org, run as a separate program). The video script in `replay` is from [tradereport](https://github.com/JasonPieterK/tradereport) (MIT), with Phosphor icons (MIT) and IBM Plex (OFL).
