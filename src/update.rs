@@ -164,7 +164,7 @@ mod tests {
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/release.sh"))
                 .arg("publish")
                 .arg(dir.join("New Setup.exe"))
-                .arg("Faster \"charts\"")
+                .arg("Faster \"charts\"\nNew tags")
                 .envs([("DRY_RUN", "1"), ("APKSIGNER", "/nowhere/apksigner")])
                 .env("TMPDIR", &dir)
                 .env("OPENVIEW_KEYS", &dir)
@@ -181,7 +181,7 @@ mod tests {
         assert!(!out.join("OpenView.apk").exists());
         let (at, key) = (serve(out.clone()), secret.verifying_key());
         let found = look(&at, &key, "0.0.9").unwrap().expect("a newer version");
-        assert_eq!((found.version.as_str(), found.notes.as_str()), (env!("CARGO_PKG_VERSION"), "Faster charts"));
+        assert_eq!((found.version.as_str(), found.notes.as_str()), (env!("CARGO_PKG_VERSION"), "Faster charts\nNew tags"));
         assert!(found.android.is_none());
         assert_eq!(look(&at, &key, env!("CARGO_PKG_VERSION")).unwrap(), None, "not offered to who has it");
         let mut last = 0.0;
