@@ -67,7 +67,7 @@ fn energy(name: &str) -> Option<&'static str> {
 }
 
 /// The line under a symbol when the broker gives none.
-fn describe(s: &Symbol) -> String {
+pub(super) fn describe(s: &Symbol) -> String {
     let n = s.name.as_str();
     if s.src == Source::Binance {
         let b = base(n);

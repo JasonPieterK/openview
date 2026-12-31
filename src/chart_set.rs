@@ -199,7 +199,7 @@ impl Default for ScaleSet {
             bid_ask: Label::new(true, true, false),
             bid: line(0),
             ask: line(0),
-            weekday: false,
+            weekday: true,
             date: 0,
             half_day: false,
         }

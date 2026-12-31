@@ -212,7 +212,14 @@ fn themed(k: u8, dark: bool, chart: bool) -> Palette {
         inks = CHART_INKS[usize::from(!dark)];
     }
     let [up, down, s1, s2, s3, s4, s5, s6] = inks.map(rgb);
-    let base = Palette { candle: [[up; 3], [down; 3]], series: [s1, s2, s3, s4, s5, s6], cross: [s1, s2], ..base };
+    // The first theme's candles on the chart are the person's TradingView ones: body, wick,
+    // border. Its dark wicks would not show on a dark ground, so there they are light.
+    let candle = match (chart && k == 0, dark) {
+        (true, false) => [[0x9575CD, 0x311B92, 0x311B92], [0xF7525F, 0x801922, 0x801922]].map(|c| c.map(rgb)),
+        (true, true) => [[0x9575CD, 0xB8A1E3, 0xB8A1E3], [0xF7525F, 0xFB8A93, 0xFB8A93]].map(|c| c.map(rgb)),
+        _ => [[up; 3], [down; 3]],
+    };
+    let base = Palette { candle, series: [s1, s2, s3, s4, s5, s6], cross: [s1, s2], ..base };
     // (bg, panel, panel2, line, accent, on accent)
     let [bg, panel, panel2, line, accent, on] = match (k, dark) {
         (1, true) => [0x0A0A0A, 0x121212, 0x1C1C1C, 0x2A2A2A, 0xFFD60A, 0x141000],

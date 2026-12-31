@@ -38,13 +38,13 @@ fn coin(ui: &mut egui::Ui, currency: &str) {
 }
 
 /// The clock the chart is set to.
-fn when(e: &Event, utc: bool) -> String {
-    let Some(t) = chrono::DateTime::from_timestamp(e.at(), 0) else { return String::new() };
+fn when(e: &Event) -> String {
+    let Some(t) = crate::canvas::local(e.at()) else { return String::new() };
     let format = if e.all_day() { "%a %d %b" } else { "%a %d %b  %H:%M" };
-    if utc { t.format(format).to_string() } else { t.with_timezone(&chrono::Local).format(format).to_string() }
+    t.format(format).to_string()
 }
 
-fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, tab: news::Tab, utc: bool, now: i64) {
+fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, tab: news::Tab, now: i64) {
     egui::Frame::new().fill(pal.panel2).corner_radius(14).inner_margin(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -53,7 +53,7 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, tab: news::Tab, utc: bool, n
                 ui.spacing_mut().item_spacing.y = 1.0;
                 crate::theme::need_glyphs(ui.ctx(), &e.name);
                 ui.add(egui::Label::new(RichText::new(&e.name).font(bold(13.0))).wrap());
-                let mut line = when(e, utc);
+                let mut line = when(e);
                 let left = e.at() - now;
                 if (0..86_400).contains(&left) && !e.all_day() {
                     line = format!("{line}  ·  in {} h {} m", left / 3600, left % 3600 / 60);
@@ -111,8 +111,18 @@ fn how_to_read(ui: &mut egui::Ui, pal: Palette) {
     });
 }
 
+impl News {
+    /// The releases loaded so far.
+    pub(super) fn with<T>(&self, read: impl FnOnce(&[Event]) -> T) -> Option<T> {
+        match &*self.got.lock().ok()? {
+            Got::List(list) => Some(read(list)),
+            _ => None,
+        }
+    }
+}
+
 impl App {
-    fn refresh_news(&mut self, ctx: &egui::Context) {
+    pub(super) fn refresh_news(&mut self, ctx: &egui::Context) {
         let failed = matches!(self.news.got.lock().as_deref(), Ok(Got::Failed(_)));
         let wait = Duration::from_secs(if failed { 60 } else { 300 });
         if self.news.asked.is_some_and(|t| t.elapsed() < wait) {
@@ -167,7 +177,6 @@ impl App {
             }
         };
         let now = chrono::Utc::now().timestamp();
-        let utc = chart::UTC.load(std::sync::atomic::Ordering::Relaxed);
         let (past, small, tab) = (self.news.past, self.news.small, self.news.tab);
         let symbol = news::TABS.iter().find(|t| t.0 == tab).map_or("", |t| t.1);
         let mut shown: Vec<&Event> = list.iter().filter(|e| e.kind != "holiday" && (small || e.weight() > 1) && (e.at() < now) == past && tab.lists(e)).collect();
@@ -181,7 +190,7 @@ impl App {
                 ui.label(RichText::new(format!("No {symbol} news for these days.")).color(pal.mute));
             }
             for e in shown.iter().take(80) {
-                card(ui, pal, e, tab, utc, now);
+                card(ui, pal, e, tab, now);
             }
             ui.label(RichText::new("Arrows show what usually happens, not what will. Not financial advice. Data: biquote.io").size(12.0).color(pal.mute));
         });

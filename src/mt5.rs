@@ -129,6 +129,8 @@ pub enum Order {
     Pending { symbol: String, buy: bool, stop: bool, volume: f64, price: f64, sl: f64, tp: f64 },
     /// Remove a waiting order.
     Cancel { ticket: u64 },
+    /// Another price for a waiting order; `stop` may turn it from a limit into a stop order.
+    Move { ticket: u64, price: f64, stop: bool },
 }
 
 pub enum Msg {
@@ -152,6 +154,7 @@ fn order_line(id: u64, o: &Order) -> Value {
         Order::Modify { ticket, sl, tp } => json!({"cmd": "modify", "id": id, "ticket": ticket, "sl": sl, "tp": tp}),
         Order::Pending { symbol, buy, stop, volume, price, sl, tp } => json!({"cmd": "pending", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "stop": stop, "volume": volume, "price": price, "sl": sl, "tp": tp}),
         Order::Cancel { ticket } => json!({"cmd": "cancel", "id": id, "ticket": ticket}),
+        Order::Move { ticket, price, stop } => json!({"cmd": "move", "id": id, "ticket": ticket, "price": price, "stop": stop}),
     }
 }
 
@@ -449,6 +452,19 @@ mod tests {
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(5, true, _)));
         let (_, r) = account(&|_, r| !r.is_empty());
         assert_eq!((r[0].buy, r[0].stop, r[0].price, r[0].sl, r[0].magic), (true, false, 1900.0, 1890.0, MAGIC));
+        // Another price keeps the order; across the market it becomes a stop order, never two.
+        tx.send(Msg::Order(51, Order::Move { ticket: r[0].ticket, price: 1910.0, stop: false })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(51, true, _)));
+        let (_, moved) = account(&|_, r| r.len() == 1 && r[0].price == 1910.0);
+        assert_eq!((moved[0].ticket, moved[0].sl, moved[0].tp), (r[0].ticket, 1890.0, 1950.0));
+        tx.send(Msg::Order(52, Order::Move { ticket: r[0].ticket, price: 2050.0, stop: true })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(52, true, _)));
+        let (_, turned) = account(&|_, r| r.len() == 1 && r[0].price == 2050.0);
+        assert_eq!((turned[0].buy, turned[0].stop, turned[0].volume), (true, true, 0.1));
+        // A price the broker would refuse leaves the order as it was.
+        tx.send(Msg::Order(53, Order::Move { ticket: turned[0].ticket, price: 2060.0, stop: false })).unwrap();
+        assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(53, false, _)));
+        let (_, r) = account(&|_, r| r.len() == 1 && r[0].price == 2050.0);
         tx.send(Msg::Order(6, Order::Cancel { ticket: r[0].ticket })).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(6, true, _)));
         account(&|_, r| r.is_empty());

@@ -1,6 +1,6 @@
 //! Painting of the chart extras: zones, Fibonacci, key levels, tags and watermark.
 
-use crate::chart::price;
+use crate::canvas::label as price;
 use crate::theme::{bold, mono, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Shape, Stroke};
 use openview::core::Bar;
@@ -16,25 +16,63 @@ pub struct Area<'a> {
 pub struct Tag {
     pub y: f32,
     pub text: String,
+    /// Written beside the axis, in the chart; empty for none.
+    pub name: String,
     pub fill: Color32,
     pub ink: Color32,
 }
 
+/// The price scale its labels are drawn on.
+#[derive(Clone, Copy)]
+pub struct Axis {
+    pub rect: Rect,
+    /// It stands left of the chart.
+    pub left: bool,
+    pub size: f32,
+    /// Labels that would overlap move apart.
+    pub apart: bool,
+}
+
+impl Axis {
+    /// Where a scale number goes, and by which side.
+    pub fn number(&self, y: f32) -> (egui::Pos2, Align2) {
+        if self.left { (pos2(self.rect.right() - 6.0, y), Align2::RIGHT_CENTER) } else { (pos2(self.rect.left() + 6.0, y), Align2::LEFT_CENTER) }
+    }
+    /// The box of a label `size` large, with its top at `top`.
+    pub fn place(&self, top: f32, size: egui::Vec2) -> Rect {
+        let x = if self.left { self.rect.right() - size.x } else { self.rect.left() };
+        Rect::from_min_size(pos2(x, top), size)
+    }
+}
+
 /// Draw axis labels, pushing apart the ones that would overlap and keeping all of them
 /// between `top` and `bottom`: the price pane's own axis.
-pub fn tags(painter: &egui::Painter, x: f32, mut list: Vec<Tag>, top: f32, bottom: f32) {
+pub fn tags(painter: &egui::Painter, axis: Axis, mut list: Vec<Tag>, top: f32, bottom: f32) {
     list.retain(|t| t.y > top - 9.0 && t.y < bottom + 9.0);
     list.sort_by(|a, b| a.y.total_cmp(&b.y));
     // Two indicators with the same level write it once.
-    list.dedup_by(|a, b| a.text == b.text);
-    let drawn: Vec<_> = list.iter().map(|t| painter.layout_no_wrap(t.text.clone(), mono(11.0), t.ink)).collect();
-    let high: Vec<f32> = drawn.iter().map(|g| (g.size().y + 4.0).max(18.0)).collect();
-    let wanted: Vec<f32> = list.iter().map(|t| t.y - 9.0).collect();
-    for ((t, g), (at, h)) in list.iter().zip(drawn).zip(places(&wanted, &high, top, bottom).into_iter().zip(&high)) {
+    list.dedup_by(|a, b| a.text == b.text && a.name == b.name);
+    let font = mono(axis.size);
+    let drawn: Vec<_> = list.iter().map(|t| painter.layout_no_wrap(t.text.clone(), font.clone(), t.ink)).collect();
+    let row = axis.size + 7.0;
+    let high: Vec<f32> = drawn.iter().map(|g| (g.size().y + 4.0).max(row)).collect();
+    let wanted: Vec<f32> = list.iter().map(|t| t.y - row / 2.0).collect();
+    let at = if axis.apart { places(&wanted, &high, top, bottom) } else { wanted.iter().map(|y| Some(*y)).collect() };
+    for ((t, g), (at, h)) in list.iter().zip(drawn).zip(at.into_iter().zip(&high)) {
         let Some(at) = at else { continue };
-        let r = Rect::from_min_size(pos2(x, at), vec2(g.size().x + 10.0, *h));
-        painter.rect_filled(r, 3.0, t.fill);
-        painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, t.ink);
+        let r = axis.place(at, vec2(g.size().x + 10.0, *h));
+        if !t.text.is_empty() {
+            painter.rect_filled(r, 3.0, t.fill);
+            painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, t.ink);
+        }
+        if !t.name.is_empty() {
+            let g = painter.layout_no_wrap(t.name.clone(), font.clone(), t.ink);
+            let size = vec2(g.size().x + 10.0, row);
+            let x = if axis.left { axis.rect.right() + 2.0 } else { axis.rect.left() - 2.0 - size.x };
+            let r = Rect::from_min_size(pos2(x, at), size);
+            painter.rect_filled(r, 3.0, t.fill);
+            painter.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, t.ink);
+        }
     }
 }
 
@@ -248,9 +286,9 @@ pub fn zone(painter: &egui::Painter, r: Rect, color: Color32, label: &str, line:
     }
 }
 
-pub fn watermark(a: &Area, title: &str, under: &str, ink: Color32, fade: f32) {
+pub fn watermark(a: &Area, title: &str, under: &str, ink: Color32, alpha: f32) {
     let size = (a.main.width() / 11.0).clamp(22.0, 72.0);
-    let color = ink.gamma_multiply(0.16 * fade);
+    let color = ink.gamma_multiply(alpha);
     let c = a.main.center();
     a.painter.text(c, Align2::CENTER_BOTTOM, title, FontId { size, ..bold(size) }, color);
     a.painter.text(c + vec2(0.0, 6.0), Align2::CENTER_TOP, under, bold(size * 0.5), color);

@@ -5,20 +5,28 @@ use crate::kit;
 use crate::theme;
 use openview::update;
 
-pub(super) const ACCOUNT: usize = 6;
-pub(super) const SECURITY: usize = 7;
+use super::settings_tabs::{self, Before, TABS};
 
-const PAGES: [(&str, &str); 9] = [
+/// The first page that is the app's own and not the chart's.
+pub(super) const OWN: usize = TABS.len();
+const DATA: usize = OWN + 2;
+const KEYS_PAGE: usize = OWN + 3;
+pub(super) const ACCOUNT: usize = OWN + 4;
+pub(super) const SECURITY: usize = OWN + 5;
+
+const PAGES: [(&str, &str); 7] = [
     (icon::PALETTE, "Appearance"),
-    (icon::CHART_LINE, "Chart"),
     (icon::LAYOUT, "Layout"),
-    (icon::BRIEFCASE, "Trading"),
     (icon::PLUGS, "Data"),
     (icon::KEYBOARD, "Keys"),
     (icon::USER_CIRCLE, "Account"),
     (icon::SHIELD_CHECK, "Security"),
     (icon::SCALES, "Legal"),
 ];
+
+fn page_of(k: usize) -> (&'static str, &'static str) {
+    TABS.get(k).or_else(|| PAGES.get(k.wrapping_sub(OWN))).copied().unwrap_or(TABS[0])
+}
 
 const KEYS: [(&str, &str); 17] = [
     ("Wheel", "Zoom about the newest candle"),
@@ -40,13 +48,25 @@ const KEYS: [(&str, &str); 17] = [
     ("Alt + Shift + R", "Rectangle"),
 ];
 
-/// The phone's first page: the list of the others. On a wide screen it shows Appearance.
-pub(super) const HOME: usize = 9;
-const DATA: usize = 4;
-const KEYS_PAGE: usize = 5;
+/// The phone's first page: the list of the others. On a wide screen it shows the first tab.
+pub(super) const HOME: usize = OWN + PAGES.len();
+
+/// How the window's footer was left.
+#[derive(PartialEq)]
+enum Left {
+    Stay,
+    Ok,
+    Cancel,
+}
 
 impl App {
     pub(super) fn app_settings_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        // Changes show at once; Cancel goes back to how things were when the window opened.
+        match (&self.settings, &self.before) {
+            (Some(_), None) => self.before = Some(Before::of(&self.state, &self.trade.prefs)),
+            (None, Some(_)) => self.before = None,
+            _ => {}
+        }
         let t = motion::presence(ctx, egui::Id::unique("app-settings-t"), self.settings.is_some());
         self.settings_page = self.settings.unwrap_or(self.settings_page);
         if t <= 0.0 {
@@ -54,45 +74,53 @@ impl App {
         }
         let mut page = self.settings_page;
         let mut open = true;
+        let mut left = Left::Stay;
         dialog(ctx, "Settings", "app-settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let screen = ui.ctx().content_rect().size();
-            // Landscape: with its frame the box is at most 980 by 580 and stays 24 clear of the window.
-            kit::width(ui, (screen.x - 80.0).min(948.0));
-            // The frame and header add 90 to the body.
-            let tall = (screen.y - 48.0).min(580.0) - 90.0;
             if kit::phone(ui.ctx()) {
-                if page == HOME {
-                    self.settings_list(ui, &mut page);
-                    return;
-                }
-                if ui.add(egui::Button::new(format!("{}  All settings", icon::CARET_LEFT)).min_size(vec2(0.0, 44.0))).clicked() {
-                    page = HOME;
-                    return;
-                }
-                ui.label(RichText::new(PAGES[page].1).font(bold(18.0)));
-                self.settings_body(ui, pal, page);
+                // The whole screen, with the buttons at its foot.
+                let tall = (screen.y - if kit::short(ui.ctx()) { 150.0 } else { 200.0 }).max(120.0);
+                egui::ScrollArea::vertical().id_salt(("phone-page", page)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+                    if page == HOME {
+                        self.settings_list(ui, &mut page);
+                        return;
+                    }
+                    if ui.add(egui::Button::new(format!("{}  All settings", icon::CARET_LEFT)).min_size(vec2(0.0, 44.0))).clicked() {
+                        page = HOME;
+                        return;
+                    }
+                    ui.label(RichText::new(page_of(page).1).font(bold(18.0)));
+                    self.settings_body(ui, pal, page);
+                });
+                left = self.settings_foot(ui);
                 return;
             }
-            let shown = page.min(PAGES.len() - 1) % HOME;
-            let shown = if page == HOME { 0 } else { shown };
+            // Landscape: at most 1040 by 660, and 24 clear of the window.
+            kit::width(ui, (screen.x - 80.0).min(1008.0));
+            // The frame, the header and the footer add 140 to the body.
+            let tall = ((screen.y - 48.0).min(660.0) - 140.0).max(120.0);
+            let shown = if page >= HOME { 0 } else { page };
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                ui.allocate_ui_with_layout(vec2(150.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
+                ui.allocate_ui_with_layout(vec2(158.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
                     ui.spacing_mut().button_padding = vec2(10.0, 4.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    // All nine stay in view in a short window.
-                    let high = ((tall - 32.0) / 9.0).min(36.0);
+                    // All of them stay in view in a short window.
+                    let high = ((tall - 44.0) / 8.0).min(38.0);
                     let slot = ui.painter().add(egui::Shape::Noop);
                     let color = ui.visuals().selection.bg_fill;
                     let mut chosen = None;
                     ui.visuals_mut().selection.bg_fill = egui::Color32::TRANSPARENT;
-                    // A touch screen has no keys to list.
-                    for (k, (glyph, name)) in PAGES.iter().enumerate().filter(|p| p.0 != KEYS_PAGE || !kit::finger()) {
-                        let res = ui.add(egui::Button::selectable(shown == k, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
-                        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, shown == k, *name));
-                        if shown == k {
+                    for (k, (glyph, name)) in TABS.iter().copied().chain([(icon::GEAR_SIX, "OpenView")]).enumerate() {
+                        if k == OWN {
+                            ui.separator();
+                        }
+                        let on = k == shown.min(OWN);
+                        let res = ui.add(egui::Button::selectable(on, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
+                        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+                        if on {
                             chosen = Some(res.rect);
                         }
-                        if res.clicked() {
+                        if res.clicked() && !on {
                             page = k;
                         }
                     }
@@ -103,28 +131,65 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(wide, tall), Layout::top_down(Align::LEFT), |ui| {
                     // One size for every page; only this column scrolls.
                     ui.set_min_size(vec2(wide, tall));
-                    ui.add(egui::Label::new(RichText::new(PAGES[shown].1).font(bold(18.0))).selectable(false));
+                    if shown >= OWN {
+                        ui.horizontal_wrapped(|ui| {
+                            // A touch screen has no keys to list.
+                            for (k, (_, name)) in PAGES.iter().enumerate().filter(|p| p.0 + OWN != KEYS_PAGE || !kit::finger()) {
+                                if ui.selectable_label(shown == OWN + k, *name).clicked() {
+                                    page = OWN + k;
+                                }
+                            }
+                        });
+                    }
                     egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui, pal, shown));
                 });
             });
+            left = self.settings_foot(ui);
         });
+        if left == Left::Cancel {
+            if let Some(before) = self.before.take() {
+                before.restore(&mut self.state, &mut self.trade.prefs);
+                self.refresh();
+            }
+        }
         self.settings_page = page;
-        self.settings = (open && self.settings.is_some() && !(self.account_open && self.account.as_ref().is_some_and(|a| a.email.is_none()))).then_some(page);
+        self.settings = (open && left == Left::Stay && self.settings.is_some() && !(self.account_open && self.account.as_ref().is_some_and(|a| a.email.is_none()))).then_some(page);
+    }
+
+    /// Template at the left, Cancel and Ok at the right.
+    fn settings_foot(&mut self, ui: &mut egui::Ui) -> Left {
+        let mut left = Left::Stay;
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let high = if kit::finger() || kit::phone(ui.ctx()) { 44.0 } else { 32.0 };
+            self.template_menu(ui, high);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ink = ui.visuals().text_color();
+                let ground = ui.visuals().panel_fill;
+                if ui.add(egui::Button::new(RichText::new("Ok").font(bold(14.0)).color(ground)).fill(ink).min_size(vec2(64.0, high))).clicked() {
+                    left = Left::Ok;
+                }
+                if ui.add(egui::Button::new("Cancel").stroke(Stroke::new(1.0, ink)).min_size(vec2(78.0, high))).on_hover_text("Back to how it was when this window opened").clicked() {
+                    left = Left::Cancel;
+                }
+            });
+        });
+        left
     }
 
     fn settings_list(&mut self, ui: &mut egui::Ui, page: &mut usize) {
         let look = format!("{}, {}", if self.state.dark { "Dark" } else { "Light" }, theme::FAMILIES[usize::from(self.state.theme) % 4]);
-        let trading = if self.trade.one_click() { "One-click on" } else { "One-click off" };
         let account = self.account.as_ref().and_then(|a| a.email.clone()).unwrap_or_else(|| "Sign in to sync".into());
-        let groups: [(&str, &[(usize, &str)]); 3] = [
-            ("Look and feel", &[(0, &look), (1, "Time, scale, sound"), (2, "What is on screen")]),
-            ("Trading and data", &[(3, trading), (DATA, "Sources and updates")]),
-            ("You", &[(ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (8, "Terms, privacy")]),
+        let chart: Vec<(usize, &str)> = settings_tabs::ABOUT.into_iter().enumerate().collect();
+        let groups: [(&str, &[(usize, &str)]); 2] = [
+            ("Chart", &chart),
+            ("OpenView", &[(OWN, &look), (OWN + 1, "What is on screen"), (DATA, "Sources and updates"), (ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (OWN + 6, "Terms, privacy")]),
         ];
         for (title, rows) in groups {
             kit::group(ui, title, |ui| {
                 for &(k, sub) in rows.iter().filter(|r| r.0 != KEYS_PAGE || !kit::finger()) {
-                    if kit::link(ui, PAGES[k].0, PAGES[k].1, sub) {
+                    let (glyph, name) = page_of(k);
+                    if kit::link(ui, glyph, name, sub) {
                         *page = k;
                     }
                 }
@@ -134,12 +199,10 @@ impl App {
 
     fn settings_body(&mut self, ui: &mut egui::Ui, pal: Palette, page: usize) {
         match page {
-            0 => self.appearance_page(ui, pal),
-            1 => self.chart_page(ui),
-            2 => self.layout_page(ui),
-            3 => self.trading_page(ui, pal),
+            0..OWN => self.chart_tab(ui, pal, page),
+            OWN => self.appearance_page(ui, pal),
             DATA => self.data_page(ui, pal),
-            5 => two(ui, |ui, side| {
+            KEYS_PAGE => two(ui, |ui, side| {
                 kit::card(ui, |ui| {
                     egui::Grid::new(("keys", side)).num_columns(2).striped(true).spacing([16.0, 8.0]).show(ui, |ui| {
                         let half = KEYS.len().div_ceil(2);
@@ -165,6 +228,7 @@ impl App {
                     kit::group(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
                 }
             }),
+            k if k == OWN + 1 => self.layout_page(ui),
             _ => {
                 // About 75 letters to a line. The licence lines are longer, so they scroll sideways.
                 let wide = ui.available_width().min(500.0);
@@ -193,53 +257,7 @@ impl App {
             });
             ui.scope(|ui| {
                 ui.set_max_width(ui.available_width().min(460.0));
-                ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. News comes from biquote.io and is fetched only while News is open.").size(12.0));
-            });
-        });
-    }
-
-    fn chart_page(&mut self, ui: &mut egui::Ui) {
-        two(ui, |ui, side| {
-            if side == 0 {
-                kit::group(ui, "Time", |ui| {
-                    kit::row(ui, icon::GLOBE, "Time zone", "", |ui| {
-                        kit::seg(ui, &mut self.state.utc, &[(true, "UTC"), (false, "This device")]);
-                    });
-                    kit::row(ui, icon::CLOCK, "Opens on", "Timeframe at start", |ui| {
-                        let name = self.state.opening_tf.map_or("Last used", |k| TIMEFRAMES[k.min(12)].0);
-                        egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.state.opening_tf, None, "Last used");
-                            for (k, t) in TIMEFRAMES.iter().enumerate() {
-                                ui.selectable_value(&mut self.state.opening_tf, Some(k), t.0);
-                            }
-                        });
-                    });
-                });
-                kit::group(ui, "On the chart", |ui| {
-                    let mark = &mut self.state.smc.watermark;
-                    kit::toggle(ui, icon::DROP_HALF, "Watermark", "Symbol and timeframe behind the chart", &mut mark.on);
-                    ui.add_enabled_ui(mark.on, |ui| {
-                        kit::row(ui, icon::PALETTE, "Watermark colour", "", |ui| {
-                            kit::name(ui.color_edit_button_srgb(&mut mark.color), "Watermark colour");
-                        });
-                        kit::toggle(ui, icon::TAG, "Name the source", "Where the prices are from", &mut mark.label);
-                    });
-                    kit::toggle(ui, icon::ARROWS_HORIZONTAL, "Levels across the chart", "Support, resistance and pivot; off starts them with their day", &mut self.state.long_levels);
-                    kit::toggle(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Past levels", "Lines of the days before", &mut self.state.past_levels);
-                });
-                return;
-            }
-            kit::group(ui, "Scale", |ui| {
-                let p = &mut self.state.layout.panes[self.active];
-                kit::toggle(ui, icon::CHART_LINE_UP, "Logarithmic", "Equal steps for equal percent", &mut p.log);
-                kit::toggle(ui, icon::PERCENT, "Percent", "Change from the first candle shown", &mut p.percent);
-                kit::toggle(ui, icon::GRID_FOUR, "Grid lines", "", &mut self.state.grid);
-            });
-            kit::group(ui, "Feedback", |ui| {
-                kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "Orders, stops, targets and alerts", &mut self.state.sound);
-                if cfg!(target_os = "android") {
-                    kit::toggle(ui, icon::VIBRATE, "Vibrate", "On taps and alerts", &mut self.state.vibrate);
-                }
+                ui.label(RichText::new("Binance gives crypto with no account, and Bybit takes over when Binance does not answer. MetaTrader 5 gives gold, forex, indices and stocks from your broker: install it, open it and log in once. News comes from biquote.io. It is fetched while News is open or while a setting under Events uses it.").size(12.0));
             });
         });
     }
@@ -247,7 +265,7 @@ impl App {
     fn appearance_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
         // A low window needs the room for the settings themselves.
         if kit::phone(ui.ctx()) || ui.ctx().content_rect().height() >= 640.0 {
-            preview(ui, theme::chart(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look));
+            preview(ui, crate::canvas::paint(&self.state, if self.state.dark { 0.0 } else { 1.0 }).pal);
         }
         two(ui, |ui, side| {
             if side == 0 {
@@ -264,6 +282,10 @@ impl App {
                             if dot(ui, color, on, name) {
                                 self.state.theme = k as u8;
                                 self.state.look.remove("accent");
+                                // The candles come with the theme.
+                                self.state.chart.symbol.body_color = [None; 2];
+                                self.state.chart.symbol.border_color = [None; 2];
+                                self.state.chart.symbol.wick_color = [None; 2];
                             }
                         }
                     });
@@ -301,6 +323,12 @@ impl App {
                 kit::toggle(ui, icon::SPARKLE, "Animations", "Popups slide and fade", &mut self.state.motion);
                 kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
             });
+            kit::group(ui, "Feedback", |ui| {
+                kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "All of them; each kind is under Trading and Alerts", &mut self.state.sound);
+                if cfg!(target_os = "android") {
+                    kit::toggle(ui, icon::VIBRATE, "Vibrate", "On taps and alerts", &mut self.state.vibrate);
+                }
+            });
         });
     }
 
@@ -326,6 +354,15 @@ impl App {
                 kit::row(ui, icon::HOUSE, "Opens on", "", |ui| {
                     kit::seg(ui, &mut self.state.start_home, &[(true, "Home"), (false, "Chart")]);
                 });
+                kit::row(ui, icon::CLOCK, "Timeframe", "At start", |ui| {
+                    let name = self.state.opening_tf.map_or("Last used", |k| TIMEFRAMES[k.min(TIMEFRAMES.len() - 1)].0);
+                    egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.state.opening_tf, None, "Last used");
+                        for (k, t) in TIMEFRAMES.iter().enumerate() {
+                            ui.selectable_value(&mut self.state.opening_tf, Some(k), t.0);
+                        }
+                    });
+                });
             });
             // A phone has no cards to drag.
             if !super::phone::compact(ui.ctx()) {
@@ -337,46 +374,6 @@ impl App {
                     }
                 });
             }
-        });
-    }
-
-    fn trading_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if cfg!(target_os = "android") {
-            ui.label("Trading is on the Windows app only.");
-            return;
-        }
-        two(ui, |ui, side| {
-            if side == 0 {
-                kit::group(ui, "Orders", |ui| {
-                    kit::row(ui, icon::SCALES, "Default volume", "Lots", |ui| {
-                        ui.add(egui::DragValue::new(&mut self.trade.prefs.lots).speed(0.01).range(0.001..=10_000.0).max_decimals(3));
-                    });
-                    let mut one = self.trade.one_click();
-                    ui.add_enabled_ui(self.trade.account.is_some(), |ui| {
-                        if kit::toggle(ui, icon::LIGHTNING, "One-click trading", "No confirmation box", &mut one) {
-                            self.trade.want_one_click(one);
-                            self.settings = None;
-                        }
-                    });
-                });
-                return;
-            }
-            kit::group(ui, "Local agent", |ui| {
-                ui.add_enabled_ui(self.state.agent_control, |ui| {
-                    kit::toggle(ui, icon::ROBOT, "Agent may trade", "Through MetaTrader 5", &mut self.trade.prefs.agent_trade);
-                });
-                if !self.state.agent_control {
-                    ui.label(RichText::new("Switch agent control on under Security first.").size(12.0));
-                }
-                kit::row(ui, icon::GAUGE, "Largest agent order", "Lots", |ui| {
-                    ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
-                });
-                ui.label(RichText::new("With One-click on, the agent's orders go without a confirmation box.").size(12.0));
-            });
-        });
-        ui.scope(|ui| {
-            ui.set_max_width(ui.available_width().min(460.0));
-            ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(12.0));
         });
     }
 }

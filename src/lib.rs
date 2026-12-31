@@ -25,6 +25,7 @@ pub mod tiles;
 
 mod app;
 mod blur;
+mod canvas;
 mod kit;
 pub mod update;
 mod chart;
@@ -32,6 +33,7 @@ mod cue;
 mod cursor;
 mod extras;
 mod motion;
+mod order_lines;
 mod order_pad;
 mod theme;
 mod trade_lines;

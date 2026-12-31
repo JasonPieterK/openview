@@ -7,7 +7,7 @@ import tempfile
 import time
 from types import SimpleNamespace as NS
 
-TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_REMOVE = 1, 5, 6, 8
+TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_MODIFY, TRADE_ACTION_REMOVE = 1, 5, 6, 7, 8
 ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT, ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 2, 3, 4, 5
 ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TIME_GTC = 0, 1, 0
 ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
@@ -139,6 +139,15 @@ def _deal(req, entry, profit):
                      profit=profit, commission=0.0, swap=0.0, time=int(time.time())))
 
 
+def _side_ok(kind, price):
+    """Buy limits and sell stops wait below the price (2000.0 / 2000.5), the others above it."""
+    return price < 2000.25 if kind in (ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_STOP) else price > 2000.25
+
+
+def order_check(req):
+    return NS(retcode=0 if _side_ok(req["type"], req["price"]) else 10015, comment="Invalid price")
+
+
 def order_send(req):
     # The broker's round trip.
     time.sleep(int(os.environ.get("FAKE_DELAY_MS", "0")) / 1000.0)
@@ -160,6 +169,12 @@ def _order(req):
         return NS(retcode=10009, comment="")
     if req["action"] == TRADE_ACTION_REMOVE:
         _orders[:] = [o for o in _orders if o.ticket != req["order"]]
+        return NS(retcode=10009, comment="")
+    if req["action"] == TRADE_ACTION_MODIFY:
+        o = next(o for o in _orders if o.ticket == req["order"])
+        if not _side_ok(o.type, req["price"]):
+            return NS(retcode=10015, comment="Invalid price")
+        o.price_open, o.sl, o.tp = req["price"], req["sl"], req["tp"]
         return NS(retcode=10009, comment="")
     if req["volume"] > 50:
         return NS(retcode=10014, comment="Invalid volume")
