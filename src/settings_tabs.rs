@@ -649,7 +649,7 @@ impl App {
                     tick(ui, 0.0, &mut e.latest, "Latest news");
                     note(ui, 24.0, "The newest release for this symbol, marked at the last candle for a day");
                     tick(ui, 0.0, &mut e.notify, "News notification");
-                    note(ui, 24.0, "A message and the alert sound when a release comes out");
+                    note(ui, 24.0, "A message and the alert sound 15 minutes before a big release for the chart or an open trade, while OpenView is open");
                 });
                 return;
             }

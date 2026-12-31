@@ -2382,7 +2382,7 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         // The first-run card has the keyboard to itself.
-        if ctx.egui_wants_keyboard_input() || !self.state.onboarded {
+        if ctx.egui_wants_keyboard_input() || (!self.state.onboarded && !self.guard.on()) {
             return;
         }
         let i = self.active;

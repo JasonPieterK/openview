@@ -331,12 +331,15 @@ pub struct EventSet {
     pub event_breaks: bool,
     pub event_line: Line,
     pub latest: bool,
+    /// A message before a big release. Named afresh, so that a file from when this was off
+    /// by default gets it on.
+    #[serde(rename = "warn")]
     pub notify: bool,
 }
 
 impl Default for EventSet {
     fn default() -> Self {
-        EventSet { breaks: false, break_line: line(1), economic: true, only_future: true, event_breaks: false, event_line: line(1), latest: true, notify: false }
+        EventSet { breaks: false, break_line: line(1), economic: true, only_future: true, event_breaks: false, event_line: line(1), latest: true, notify: true }
     }
 }
 
