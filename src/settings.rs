@@ -206,11 +206,14 @@ impl App {
                         kit::seg(ui, &mut self.state.utc, &[(true, "UTC"), (false, "This device")]);
                     });
                     kit::row(ui, icon::CLOCK, "Opens on", "Timeframe at start", |ui| {
-                        let name = self.state.opening_tf.map_or("Last used", |k| TIMEFRAMES[k.min(12)].0);
+                        let name = self.state.opening_tf.map_or("Last used".to_string(), openview::core::label);
                         egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.state.opening_tf, None, "Last used");
                             for (k, t) in TIMEFRAMES.iter().enumerate() {
                                 ui.selectable_value(&mut self.state.opening_tf, Some(k), t.0);
+                            }
+                            for k in self.state.custom_tfs.clone() {
+                                ui.selectable_value(&mut self.state.opening_tf, Some(k), openview::core::label(k));
                             }
                         });
                     });

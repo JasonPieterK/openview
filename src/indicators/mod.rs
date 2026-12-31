@@ -234,7 +234,7 @@ pub fn legend_inputs(id: &str, params: &[f64]) -> Vec<String> {
 
 /// The other timeframes (by `core::TIMEFRAMES` index) whose own candles a study uses.
 pub fn needs(id: &str, params: &[f64]) -> Vec<usize> {
-    let at = |secs: i64| crate::core::TIMEFRAMES.iter().position(|t| t.2 == secs);
+    let at = |secs: i64| crate::core::TIMEFRAMES.iter().position(|t| t.1 == secs && secs > 0);
     match id {
         "sr" => structure::pivot_lock(params).into_iter().collect(),
         "smc" => luxalgo_smc::Settings::read(&whole(id, params)).needs().into_iter().filter_map(at).collect(),
@@ -247,7 +247,7 @@ pub fn needs(id: &str, params: &[f64]) -> Vec<usize> {
 pub fn run_with(id: &str, bars: &[Bar], params: &[f64], own: higher::Own) -> Option<Output> {
     Some(match id {
         "sr" => {
-            let secs = structure::pivot_lock(params).map(|k| crate::core::TIMEFRAMES[k].2)?;
+            let secs = structure::pivot_lock(params).map(|k| crate::core::secs(k))?;
             let lock = own.iter().find(|o| o.0 == secs && !o.1.is_empty())?.1;
             sr_locked(bars, lock, params)
         }

@@ -63,6 +63,11 @@ pub fn unpack(v: f64) -> Rgba {
     (v as u32).to_be_bytes()
 }
 
+/// The timeframes an indicator can take its candles from: name and seconds.
+pub fn menu() -> impl Iterator<Item = (&'static str, i64)> {
+    TIMEFRAMES.into_iter().filter(|t| t.1 >= 60)
+}
+
 impl Spec {
     /// The value if it is a sound one, else the nearest sound one or the default.
     pub fn clean(&self, v: Option<f64>) -> f64 {
@@ -72,7 +77,7 @@ impl Spec {
             Kind::Whole(lo, hi) => v.round().clamp(lo, hi),
             Kind::Number(lo, hi, _) => v.clamp(lo, hi),
             Kind::Pick(list) if v >= 0.0 && (v as usize) < list.len() => v.floor(),
-            Kind::Timeframe if v == 0.0 || TIMEFRAMES.iter().any(|t| t.2 as f64 == v) => v,
+            Kind::Timeframe if v == 0.0 || menu().any(|t| t.1 as f64 == v) => v,
             Kind::Colour if (0.0..=f64::from(u32::MAX)).contains(&v) => v.floor(),
             _ => self.default,
         }
@@ -84,7 +89,7 @@ impl Spec {
         match self.kind {
             Kind::Switch => if v > 0.0 { "on" } else { "off" }.into(),
             Kind::Pick(list) => list[v as usize].into(),
-            Kind::Timeframe => TIMEFRAMES.iter().find(|t| t.2 as f64 == v).map_or("Chart", |t| t.0).into(),
+            Kind::Timeframe => menu().find(|t| t.1 as f64 == v).map_or("Chart", |t| t.0).into(),
             Kind::Colour => format!("#{:08X}", v as u32),
             _ => v.to_string(),
         }

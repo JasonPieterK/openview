@@ -322,7 +322,7 @@ impl App {
                     // Only MetaTrader data ever goes up.
                     Offer {
                         bars: self.bars.iter().filter(|(k, _)| k.0.src == Source::Mt5 && a.wanted.charts.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
-                        quotes: self.quotes.iter().filter(|(s, _)| s.src == Source::Mt5).map(|(s, q)| (s.clone(), *q)).collect(),
+                        quotes: self.quotes.iter().filter(|(s, _)| s.src == Source::Mt5 && self.trade.specs.get(&s.name).is_none_or(|x| x.live != Some(false))).map(|(s, q)| (s.clone(), *q)).collect(),
                     }
                 });
                 let _ = a.ask.send(Ask::Tick(cloud::shareable(&self.state), offer));

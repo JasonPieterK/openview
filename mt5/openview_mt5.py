@@ -15,11 +15,17 @@ from datetime import datetime, timedelta, timezone
 import MetaTrader5 as mt5
 
 MAGIC = 560142
-BARS = 1000
 FRAMES = {
-    60: "M1", 180: "M3", 300: "M5", 900: "M15", 1800: "M30", 3600: "H1", 7200: "H2",
-    14400: "H4", 21600: "H6", 43200: "H12", 86400: "D1", 604800: "W1", 2592000: "MN1",
+    60: "M1", 120: "M2", 180: "M3", 240: "M4", 300: "M5", 360: "M6", 600: "M10", 720: "M12", 900: "M15",
+    1200: "M20", 1800: "M30", 3600: "H1", 7200: "H2", 10800: "H3", 14400: "H4", 21600: "H6", 28800: "H8",
+    43200: "H12", 86400: "D1", 604800: "W1", 2592000: "MN1",
 }
+# Seconds without a price, while other markets move, after which a symbol is taken for dead.
+DEAD = 5 * 86400
+# Names of the markets that OpenView keeps on top, whose live variant it has to find.
+TOP = ("XAUUSD", "GOLD", "XAGUSD", "SILVER", "BTCUSD", "BITCOIN", "USOIL", "XTIUSD", "WTI", "USCRUDE", "OILCASH", "CRUDEOIL", "SPOTCRUDE")
+# Price changes sent in one answer at the most, the newest of those asked for.
+TICKS = 60000
 REASONS = {
     10004: "The price moved (requote). Try again.",
     10006: "The broker rejected the order.",
@@ -74,32 +80,65 @@ def terminal_running():
     return "terminal64.exe" in out
 
 
-def symbol_list():
+def last_seen(s):
+    """When a symbol last had a price; 0 when it never did."""
+    if s.time:
+        return s.time
+    # Outside Market Watch the terminal does not say, but the daily candles do.
+    if s.name.upper().lstrip("#.").startswith(TOP):
+        got = mt5.copy_rates_from_pos(s.name, mt5.TIMEFRAME_D1, 0, 1)
+        if got is not None and len(got):
+            # The day's candle opened at midnight; its last price came later that day.
+            return int(got[0]["time"]) + 86400
+    return 0
+
+
+def symbol_list(probe):
+    """Every symbol of the broker, also those that are quoted but not traded."""
+    got = mt5.symbols_get() or []
+    seen = {s.name: probe(s) for s in got}
+    newest = max(seen.values(), default=0)
     out = []
-    for s in mt5.symbols_get() or []:
-        # Only what can actually be quoted and traded.
-        if s.trade_mode == 0:
-            continue
+    for s in got:
+        # Nothing is claimed of a symbol that was not looked into.
+        looked = seen[s.name] or (newest and s.name.upper().lstrip("#.").startswith(TOP))
+        live = newest - seen[s.name] < DEAD if looked else None
         out.append({
             "name": s.name, "path": s.path, "desc": s.description, "digits": s.digits,
             "min": s.volume_min, "max": s.volume_max, "step": s.volume_step,
+            "watch": bool(s.visible), "quote_only": s.trade_mode == 0, "live": live,
         })
     return out
 
 
-def bar(r):
-    return [int(r["time"]), float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]), float(r["tick_volume"])]
+def columns(got, names):
+    """The named columns of what the terminal returned, as plain lists."""
+    if hasattr(got, "dtype"):
+        return [got[n].tolist() for n in names]
+    return [[r[n] for r in got] for n in names]
 
 
 def rates(symbol, seconds, count):
     frame = getattr(mt5, "TIMEFRAME_" + FRAMES.get(seconds, "M15"))
+    names = ("time", "open", "high", "low", "close", "tick_volume")
     got = mt5.copy_rates_from_pos(symbol, frame, 0, count)
-    out = [] if got is None else [bar(r) for r in got]
+    out = [] if got is None or not len(got) else [list(r) for r in zip(*columns(got, names))]
     # Some brokers send no monthly history; the months can be built from days.
     if not out and seconds == 2592000:
         days = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 0, min(count * 31, 20000))
-        out = months([] if days is None else [bar(r) for r in days])[-count:]
+        out = months([] if days is None or not len(days) else list(zip(*columns(days, names))))[-count:]
     return out
+
+
+def changes(got):
+    """Price changes as (milliseconds, price): the bid, as on MetaTrader's own charts."""
+    if got is None or not len(got):
+        return []
+    return [(int(t), b or l) for t, b, l in zip(*columns(got, ("time_msc", "bid", "last"))) if b or l]
+
+
+def when(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc)
 
 
 def months(days):
@@ -276,36 +315,61 @@ def trade(q):
     return answer(result)
 
 
+def who():
+    """The account the terminal is logged in to, or None while it is not."""
+    a = mt5.account_info()
+    return (a.login, a.server) if a is not None and a.login else None
+
+
 class Bridge:
+    """The quick helper: prices, the account and its trades. It never reads a long history."""
+
     def __init__(self):
         self.up = False
+        self.said = None
         self.first = True
-        self.want = {"charts": [], "watch": []}
-        self.loaded = set()
-        self.days = 30
+        self.want = {"charts": [], "front": [], "watch": [], "ticks": []}
         self.next_slow = 0.0
         self.next_day = 0.0
         self.day_closed = 0.0
+        self.reset()
+
+    def reset(self):
+        self.who = None
+        self.lost = 0.0
         self.quotes = {}
+        self.sent = {}  # symbol: the last price change sent, and how many shared its moment
         self.last = {}
         self.clock = 0
+        self.turn = 0
+        self.held = None
+        self.settle = 0.0
+        self.moved = time.monotonic()
+        self.valued = {}
 
     def connect(self):
-        if not self.first and not terminal_running():
+        # Looking for the program is slow, so a login that just changed skips it.
+        if not self.first and not self.lost and not terminal_running():
             return False
         self.first = False
         if not mt5.initialize():
             return False
-        self.loaded.clear()
-        self.last.clear()
-        self.quotes.clear()
-        emit("symbols", list=symbol_list())
+        now = who()
+        if now is None:
+            return False
+        self.reset()
+        self.hello(now)
         return True
 
+    def hello(self, now):
+        """Everything after this line belongs to this account."""
+        self.who = now
+        emit("hello", login=now[0], server=now[1])
+
     def status(self, up, text=""):
-        if up != self.up or not up:
+        if up != self.up or text != self.said:
             emit("status", up=up, text=text)
-        self.up = up
+        self.up, self.said = up, text
 
     def changed(self, kind, value):
         """Emit only what differs from the last time."""
@@ -314,72 +378,110 @@ class Bridge:
             emit(kind, data=value)
 
     def poll(self):
-        if mt5.account_info() is None:
-            mt5.shutdown()
-            self.status(False, str(mt5.last_error()))
+        now = who()
+        if now is None:
+            # Between two logins the terminal has no account for a moment.
+            self.lost = self.lost or time.monotonic()
+            if time.monotonic() - self.lost > 0.5:
+                mt5.shutdown()
+                self.status(False, str(mt5.last_error()))
             return
-        names = {s for s, _ in self.want["charts"]} | set(self.want["watch"])
-        open_now = positions()
-        names |= {p["symbol"] for p in open_now}
+        self.lost = 0.0
+        if now != self.who:
+            self.reset()
+            self.hello(now)
         slow = time.monotonic() >= self.next_slow
-        for name in names:
-            if name not in self.quotes:
-                if not mt5.symbol_select(name, True):
-                    continue
-                self.quotes[name] = (None, None)
+        open_now = positions()
+        front = list(dict.fromkeys(self.want["front"] + self.want["ticks"] + [p["symbol"] for p in open_now]))
+        rest = [n for n in self.want["watch"] if n not in front]
+        # A long Market Watch takes turns, so that it never holds up the charts.
+        if len(rest) > 12 and not slow:
+            part = [rest[(self.turn + i) % len(rest)] for i in range(12)]
+            self.turn = (self.turn + 12) % len(rest)
+            rest = part
+        moved = set()
+        for name in front + rest:
             tick = mt5.symbol_info_tick(name)
-            if tick is None or not tick.bid:
+            if tick is None or not (tick.bid or tick.last):
                 continue
             self.clock = max(self.clock, int(tick.time))
-            key = (tick.bid, tick.ask)
-            if key != self.quotes[name] or slow:
-                self.quotes[name] = key
-                day = rates(name, 86400, 1)
-                opened = day[0][1] if day else 0
-                emit("quote", symbol=name, last=tick.bid, ask=tick.ask,
-                     chg=(tick.bid - opened) / opened * 100 if opened else 0.0)
-                if slow:
-                    emit("value", symbol=name, per_unit=per_unit(name, tick.ask))
+            key = (tick.bid or tick.last, tick.ask or tick.last, getattr(tick, "time_msc", 0))
+            before = self.quotes.get(name)
+            if key == before:
+                continue
+            self.quotes[name] = key
+            moved.add(name)
+            if before is None or key[:2] != before[:2]:
+                emit("quote", symbol=name, last=key[0], ask=key[1])
+            if name in self.want["ticks"]:
+                self.stream(name, tick)
+        if moved:
+            self.moved = time.monotonic()
+        for name in front if slow else moved:
+            if name in self.quotes and (slow or name not in self.valued):
+                worth = per_unit(name, self.quotes[name][1])
+                if self.valued.get(name) != worth:
+                    self.valued[name] = worth
+                    emit("value", symbol=name, per_unit=worth)
         for symbol, seconds in self.want["charts"]:
+            if symbol not in moved and not slow:
+                continue
             key = (symbol, seconds)
-            if key not in self.loaded:
-                mt5.symbol_select(symbol, True)
-                got = rates(symbol, seconds, BARS)
-                if got:
-                    self.loaded.add(key)
-                    emit("bars", symbol=symbol, tf=seconds, bars=got)
-                elif self.last.get(key) != "none":
-                    self.last[key] = "none"
-                    emit("nodata", symbol=symbol, tf=seconds, text=str(mt5.last_error()[1]))
-            else:
-                # The previous candle may have closed since the last read.
-                got = rates(symbol, seconds, 2)
-                if got and self.last.get(key) != got:
-                    self.last[key] = got
-                    for b in got:
-                        emit("bar", symbol=symbol, tf=seconds, bar=b)
-        now = account()
-        if now is not None and self.clock:
-            now["day"] = self.clock // 86400
-            # Reading history is the slow call, so only now and then.
-            if time.monotonic() >= self.next_day or self.last.get("positions") != open_now:
+            # The previous candle may have closed since the last read.
+            got = rates(symbol, seconds, 2)
+            if got and self.last.get(key) != got:
+                self.last[key] = got
+                for b in got:
+                    emit("bar", symbol=symbol, tf=seconds, bar=b)
+        state = account()
+        if state is not None and self.clock:
+            state["day"] = self.clock // 86400
+            # Reading the day's deals is the slow call: every second, and at once after a trade.
+            held = [(p["ticket"], p["volume"]) for p in open_now]
+            if held != self.held:
+                self.held = held
+                self.settle = time.monotonic() + 2
+                self.next_day = 0.0
+            if time.monotonic() >= self.next_day:
                 self.day_closed = today(self.clock)
-                self.next_day = time.monotonic() + 1
-            now["day_closed"] = self.day_closed
-        self.changed("account", now)
+                self.next_day = time.monotonic() + (0.2 if time.monotonic() < self.settle else 1)
+            state["day_closed"] = self.day_closed
+        self.changed("account", state)
         self.changed("positions", open_now)
         self.changed("orders", resting())
         if slow:
-            self.changed("deals", deals(self.days))
             self.next_slow = time.monotonic() + 3
+
+    def stream(self, name, tick):
+        """The price changes since the last ones sent, for tick charts."""
+        now = int(getattr(tick, "time_msc", 0) or tick.time * 1000)
+        # A little overlap at first, so that nothing is lost between the past and now.
+        since, same = self.sent.get(name, (now - 5000, 0))
+        new = [c for c in changes(mt5.copy_ticks_from(name, when(since // 1000), 5000, mt5.COPY_TICKS_ALL)) if c[0] >= since]
+        at_edge = sum(1 for c in new if c[0] == since)
+        new = [c for c in new if c[0] > since] if at_edge <= same else new[same:]
+        if not new:
+            # A broker without tick history still shows its newest price.
+            if now < since or (now == since and same):
+                return
+            new = [(now, tick.bid or tick.last)]
+        edge = new[-1][0]
+        self.sent[name] = (edge, sum(1 for c in new if c[0] == edge) + (same if edge == since else 0))
+        emit("ticks", symbol=name, t=[c[0] for c in new], p=[c[1] for c in new])
+
+    def rest(self):
+        """How long to wait for the next look: long once every market stands still."""
+        if not self.up:
+            return 0.1 if self.lost else 1.0
+        return 0.015 if time.monotonic() - self.moved < 10 else 0.1
 
     def handle(self, q):
         cmd = q.get("cmd")
         if cmd == "want":
-            self.want = {"charts": [tuple(c) for c in q.get("charts", [])], "watch": q.get("watch", [])}
-            self.loaded &= set(self.want["charts"])
-        elif cmd == "history":
-            self.days = max(1, min(int(q.get("days", 30)), 3650))
+            self.want = {"charts": [tuple(c) for c in q.get("charts", [])]}
+            for key in ("front", "watch", "ticks"):
+                self.want[key] = q.get(key, [])
+            self.sent = {n: s for n, s in self.sent.items() if n in self.want["ticks"]}
             self.next_slow = 0.0
         elif cmd in ORDERS:
             try:
@@ -393,6 +495,212 @@ class Bridge:
             self.next_slow = 0.0
         elif cmd == "refresh":
             self.next_slow = 0.0
+
+
+class History:
+    """The slow helper: whole histories, the list of symbols and past deals. Reading those can
+    take the terminal seconds, which must not hold up the prices."""
+
+    def __init__(self):
+        self.up = False
+        self.who = None
+        self.charts = {}  # (symbol, seconds): how a chart's candles are coming along
+        self.opens = []
+        self.selected = set()
+        self.asks = []
+        self.days = 30
+        self.reset()
+
+    def reset(self):
+        self.next_symbols = time.monotonic() + 1.0
+        self.next_deals = 0.0
+        self.deals_until = 0.0
+        self.last_deals = None
+        self.last_symbols = None
+        self.total = -1
+        self.seen = {}
+        self.opened = {}  # symbol: its day and opening price, and when to look again
+        self.selected.clear()
+        for c in self.charts.values():
+            c.update(at=0.0, sent=None, grew=time.monotonic(), wait=0.2, whole=None, told=False)
+
+    def emit(self, ev, **fields):
+        emit(ev, login=self.who[0] if self.who else 0, **fields)
+
+    def handle(self, q):
+        cmd = q.get("cmd")
+        if cmd == "want":
+            old, self.charts = self.charts, {}
+            now = time.monotonic()
+            for symbol, seconds, count, again in q.get("charts", []):
+                c = old.get((symbol, seconds)) or {"count": 0, "at": 0.0, "sent": None, "grew": now, "wait": 0.2, "whole": None, "told": False}
+                if count > c["count"]:
+                    c.update(count=count, at=0.0, grew=now, wait=0.2, whole=None)
+                if again:
+                    c.update(at=0.0, sent=None)
+                self.charts[symbol, seconds] = c
+            self.opens = q.get("opens", [])
+            for name in q.get("select", []):
+                if name not in self.selected:
+                    self.selected.add(name)
+                    mt5.symbol_select(name, True)
+        elif cmd == "ticks":
+            self.asks.append(q)
+        elif cmd == "history":
+            self.days = max(1, min(int(q.get("days", 30)), 3650))
+            self.next_deals = 0.0
+        elif cmd in ("deals", "refresh"):
+            # The deal is written a moment after the trade is gone.
+            self.next_deals = 0.0
+            self.deals_until = time.monotonic() + 3
+        elif cmd == "select":
+            mt5.symbol_select(q["symbol"], bool(q.get("on")))
+            self.next_symbols = 0.0
+        elif cmd == "symbols":
+            self.next_symbols = min(self.next_symbols, time.monotonic() + 0.1)
+        elif cmd == "reset":
+            self.asks.clear()
+            self.reset()
+
+    def look(self):
+        """One piece of work, the most wanted first. False when there was none."""
+        now = time.monotonic()
+        for (symbol, seconds), c in self.charts.items():
+            if now >= c["at"]:
+                self.chart(symbol, seconds, c)
+                return True
+        if self.asks:
+            self.past(self.asks.pop(0))
+            return True
+        for name in self.opens:
+            if now >= self.opened.get(name, (0, 0.0))[1]:
+                day = rates(name, 86400, 1)
+                if day and self.opened.get(name, (None,))[0] != day[0][:2]:
+                    self.emit("open", symbol=name, open=day[0][1])
+                self.opened[name] = (day[0][:2] if day else None, now + 30)
+                return True
+        if now >= self.next_symbols:
+            self.symbols(now)
+            return True
+        if now >= self.next_deals:
+            got = deals(self.days)
+            if got != self.last_deals:
+                self.last_deals = got
+                self.emit("deals", data=got)
+            self.next_deals = time.monotonic() + (0.3 if now < self.deals_until else 30)
+            return True
+        return False
+
+    def chart(self, symbol, seconds, c):
+        """The terminal answers with what it has while it still downloads the rest, so a chart
+        is read again until it is whole or has stopped growing."""
+        got = rates(symbol, seconds, c["count"])
+        now = time.monotonic()
+        # The newest candle moves all the time; the quick helper sends that one.
+        shape = (len(got), got[0][0], hash(tuple(b[0] for b in got)), hash(tuple(b[4] for b in got[:-1]))) if got else None
+        if shape != c["sent"]:
+            c.update(sent=shape, grew=now, wait=0.2)
+            self.emit("bars", symbol=symbol, tf=seconds, bars=got)
+        elif not got and now - c["grew"] > 4 and not c["told"]:
+            c["told"] = True
+            self.emit("nodata", symbol=symbol, tf=seconds, text=str(mt5.last_error()[1]))
+        if len(got) >= c["count"]:
+            # Whole; two more looks fill a hole that the terminal closes late.
+            c["whole"] = c["whole"] or now
+            c["at"] = next((c["whole"] + s for s in (5, 30) if now < c["whole"] + s), float("inf"))
+        elif now - c["grew"] < 120:
+            c["wait"] = min(c["wait"] * 1.5, 5.0)
+            c["at"] = now + c["wait"]
+        else:
+            c["at"] = now + 60
+
+    def past(self, q):
+        """Price changes before a moment, the newest of them if there are too many."""
+        symbol, span = q["symbol"], int(q.get("span", 900))
+        before = q.get("before")
+        new, start = [], 0
+        try:
+            if before is None:
+                tick = mt5.symbol_info_tick(symbol)
+                end = (int(tick.time) if tick is not None and tick.time else int(time.time())) + 2
+            else:
+                end = before / 1000.0
+            start = int(end - span) * 1000
+            got = changes(mt5.copy_ticks_range(symbol, when(end - span), when(end + 1), mt5.COPY_TICKS_ALL))
+            new = [c for c in got if start <= c[0] and (before is None or c[0] < before)]
+            if len(new) > TICKS:
+                new = new[-TICKS:]
+                # Whole moments only, so that the next answer ends where this one begins.
+                edge = new[0][0]
+                new = [c for c in new if c[0] > edge]
+                start = edge + 1
+        except Exception as error:  # An answer must come, or the chart waits for ever.
+            print("ticks: %s" % error, file=sys.stderr)
+        self.emit("past", symbol=symbol, before=before, **{"from": start}, t=[c[0] for c in new], p=[c[1] for c in new])
+
+    def probe(self, s):
+        """`last_seen`, asking the terminal at most every ten minutes."""
+        if s.time:
+            return s.time
+        at, was = self.seen.get(s.name, (0.0, 0))
+        if time.monotonic() >= at:
+            was = last_seen(s)
+            # No price at all may mean that the terminal is still fetching.
+            self.seen[s.name] = (time.monotonic() + (600 if was else 15), was)
+        return was
+
+    def symbols(self, now):
+        listed = symbol_list(self.probe)
+        if listed != self.last_symbols:
+            self.last_symbols = listed
+            self.emit("symbols", list=listed)
+        # Brokers list thousands, so the time this takes sets how often it is done.
+        took = time.monotonic() - now
+        self.next_symbols = time.monotonic() + min(max(5.0, took * 100), 60.0)
+
+    def step(self):
+        """Notice another login, then work. Says how long to wait."""
+        now = who()
+        if now is None:
+            self.up = False
+            return 0.2
+        if now != self.who:
+            self.who = now
+            self.reset()
+        return 0.0 if self.look() else 0.1
+
+
+def history():
+    """Runs `History` until OpenView closes."""
+    lines = queue.Queue()
+    threading.Thread(target=read_stdin, args=(lines,), daemon=True).start()
+    h = History()
+    wait = 0.0
+    while True:
+        try:
+            line = lines.get(timeout=wait) if wait else lines.get_nowait()
+            while True:
+                if line is None:
+                    mt5.shutdown()
+                    return
+                try:
+                    h.handle(json.loads(line))
+                except (ValueError, KeyError, TypeError) as error:
+                    print("bad request: %s" % error, file=sys.stderr)
+                line = lines.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            if not h.up:
+                # The quick helper starts the terminal; this one only joins it.
+                h.up = terminal_running() and bool(mt5.initialize())
+                wait = 0.0 if h.up else 1.0
+                if not h.up:
+                    continue
+            wait = h.step()
+        except Exception as error:  # Keep serving.
+            print("history: %s" % error, file=sys.stderr)
+            h.up, wait = False, 1.0
 
 
 def work():
@@ -430,13 +738,16 @@ def main():
     if "--orders" in sys.argv:
         work()
         return
+    if "--history" in sys.argv:
+        history()
+        return
     lines = queue.Queue()
     threading.Thread(target=read_stdin, args=(lines,), daemon=True).start()
     bridge = Bridge()
     retry = 0.0
     while True:
         try:
-            line = lines.get(timeout=0.015 if bridge.up else 1.0)
+            line = lines.get(timeout=bridge.rest())
             while True:
                 if line is None:
                     mt5.shutdown()
@@ -454,7 +765,8 @@ def main():
                     bridge.status(True)
                 else:
                     bridge.status(False, str(mt5.last_error()))
-                    retry = time.monotonic() + 5
+                    # Right after a login was lost another one is on its way.
+                    retry = time.monotonic() + (0.2 if bridge.lost and time.monotonic() - bridge.lost < 20 else 5)
             if bridge.up:
                 bridge.poll()
         except Exception as error:  # Keep serving; say what broke.

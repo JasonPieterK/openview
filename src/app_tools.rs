@@ -2,7 +2,7 @@
 
 use super::*;
 use openview::agent::Request;
-use openview::core::{Bar, TIMEFRAMES};
+use openview::core::Bar;
 use openview::draw::{Drawing, Tool};
 use openview::feed::Key;
 use serde_json::Value;
@@ -189,7 +189,7 @@ impl App {
     fn agent_candles(&mut self, a: &Value, reply: Reply) {
         let key = self.agent_symbol(a).and_then(|symbol| {
             let tf = match a["timeframe"].as_str() {
-                Some(tf) => TIMEFRAMES.iter().position(|t| t.0 == tf).or_else(|| TIMEFRAMES.iter().position(|t| t.0.eq_ignore_ascii_case(tf))).ok_or("unknown timeframe")?,
+                Some(tf) => openview::core::read_timeframe(tf).ok_or("unknown timeframe")?,
                 None => self.state.layout.panes[self.active].tf,
             };
             Ok((symbol, tf))
@@ -248,7 +248,7 @@ impl App {
                 What::Candles(key, count) => match self.bars.get(key).filter(|b| !b.is_empty()) {
                     Some(bars) => {
                         let source = if key.0.src == Source::Mt5 { "MetaTrader 5" } else { "Binance" };
-                        Some(Ok(format!("{} ({source}) {}{}{}", key.0.name, TIMEFRAMES[key.1].0, rows(bars, *count), swings(bars, 5))))
+                        Some(Ok(format!("{} ({source}) {}{}{}", key.0.name, openview::core::label(key.1), rows(bars, *count), swings(bars, 5))))
                     }
                     None => match self.nodata.get(key) {
                         Some(why) => Some(Err(failed(why))),
@@ -475,7 +475,7 @@ impl App {
         let to = if a["time"] == "now" {
             None
         } else {
-            let t = openview::lines::time(bars, TIMEFRAMES[key.1].2, &a["time"]).ok_or("time is \"YYYY-MM-DD HH:MM\" in UTC, candles back, unix seconds or now")?;
+            let t = openview::lines::time(bars, openview::core::secs(key.1), &a["time"]).ok_or("time is \"YYYY-MM-DD HH:MM\" in UTC, candles back, unix seconds or now")?;
             if t < bars[0].t {
                 return Err(format!("the oldest candle loaded is {}; use a longer timeframe", app_agent::stamp(bars[0].t)));
             }

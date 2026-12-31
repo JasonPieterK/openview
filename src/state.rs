@@ -101,7 +101,7 @@ impl Study {
 #[serde(default)]
 pub struct Pane {
     pub symbol: Symbol,
-    /// Index into `core::TIMEFRAMES`.
+    /// Index into `core::TIMEFRAMES`, or a custom one (see `core::timeframe`).
     pub tf: usize,
     pub kind: ChartType,
     pub studies: Vec<Study>,
@@ -206,6 +206,8 @@ pub struct State {
     pub long_levels: bool,
     /// Timeframe the charts open on; `None` keeps the last one.
     pub opening_tf: Option<usize>,
+    /// Timeframes the person made, in the picker's order.
+    pub custom_tfs: Vec<usize>,
     pub start_home: bool,
     /// The day's move under each price in the watchlist.
     pub watch_change: bool,
@@ -313,6 +315,7 @@ impl Default for State {
             past_levels: false,
             long_levels: true,
             opening_tf: None,
+            custom_tfs: Vec::new(),
             start_home: false,
             watch_change: true,
             check_updates: true,
@@ -374,7 +377,8 @@ impl State {
         crate::upgrade::state(self);
         self.tiles = self.tiles.take().filter(|t| t.valid());
         self.saved_tiles.retain(|_, t| t.valid());
-        self.opening_tf = self.opening_tf.filter(|k| *k < crate::core::TIMEFRAMES.len());
+        self.opening_tf = self.opening_tf.filter(|k| crate::core::known(*k));
+        self.custom_tfs.retain(|k| *k >= crate::core::TIMEFRAMES.len() && crate::core::known(*k));
         let l = &mut self.layout;
         if ![1, 2, 4].contains(&l.count) {
             l.count = 1;
@@ -384,7 +388,10 @@ impl State {
             l.panes.push(p);
         }
         for p in &mut l.panes {
-            p.tf = p.tf.min(crate::core::TIMEFRAMES.len() - 1);
+            // Written by a newer version, or by hand.
+            if !crate::core::known(p.tf) {
+                p.tf = Pane::default().tf;
+            }
             for s in &mut p.studies {
                 s.height = s.height.filter(|h| h.is_finite() && *h > 0.0 && *h < 1.0);
             }
@@ -452,6 +459,16 @@ mod tests {
         assert!(!back.archived("volume") && back.archived("rsi"));
         back.set_archived("rsi", false);
         assert_eq!(back.archive.len(), 1, "back at its start needs no note");
+    }
+
+    #[test]
+    fn old_timeframes_open_as_they_were_and_custom_ones_are_kept() {
+        let seven = crate::core::read_timeframe("7m").unwrap();
+        let text = format!(r#"{{"layout":{{"count":1,"panes":[{{"tf":10}},{{"tf":{seven}}},{{"tf":77}}]}},"opening_tf":12,"custom_tfs":[{seven},5,999999]}}"#);
+        let mut s: State = serde_json::from_str(&text).unwrap();
+        s.sanitize();
+        assert_eq!(s.layout.panes.iter().map(|p| crate::core::label(p.tf)).collect::<Vec<_>>(), ["1D", "7m", "15m"]);
+        assert_eq!((s.opening_tf, s.custom_tfs), (Some(12), vec![seven]));
     }
 
     #[test]

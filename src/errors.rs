@@ -34,6 +34,12 @@ errors! {
     CRASH = "OV-503", "OpenView stopped unexpectedly.", "Start it again. If it repeats, send error.log with a short note of what you did.";
 }
 
+/// Said on an empty tick or second chart. Not a fault: it fills by itself.
+pub const NO_TICKS: &str = "There is no tick history for this market. OpenView records its prices from now on, and this chart fills as they come in.";
+
+/// Said on a phone's tick chart of a MetaTrader market.
+pub const TICKS_ON_PC: &str = "Tick charts of MetaTrader markets show on your PC. Here, try a chart of 1 second or longer.";
+
 impl Fault {
     /// The one shape every surface shows.
     pub fn text(&self, detail: &str) -> String {

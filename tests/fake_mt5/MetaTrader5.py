@@ -1,5 +1,6 @@
 """A pretend MetaTrader 5 for tests. It never talks to a broker."""
 
+import calendar
 import json
 import math
 import os
@@ -11,8 +12,25 @@ TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_REMOVE 
 ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT, ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 2, 3, 4, 5
 ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TIME_GTC = 0, 1, 0
 ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 1, 2
-for _n in "M1 M3 M5 M15 M30 H1 H2 H4 H6 H12 D1 W1 MN1".split():
+COPY_TICKS_ALL = -1
+_SECS = dict(M1=60, M2=120, M3=180, M4=240, M5=300, M6=360, M10=600, M12=720, M15=900, M20=1200, M30=1800, H1=3600,
+             H2=7200, H3=10800, H4=14400, H6=21600, H8=28800, H12=43200, D1=86400, W1=604800, MN1=2592000)
+for _n in _SECS:
     globals()["TIMEFRAME_" + _n] = _n
+
+
+def _ctl():
+    """What a test changes while the helper runs, from the file named in FAKE_CONTROL:
+    login, server, out (logged out), symbols, bars (candles downloaded so far; a list grows by one
+    entry per read), ticks (false: the broker keeps none), slow (seconds each history read takes)."""
+    try:
+        with open(os.environ["FAKE_CONTROL"]) as f:
+            return json.load(f)
+    except (KeyError, OSError, ValueError):
+        return {}
+
+
+_reads = {}
 
 _positions, _deals, _next = [], [], [1000]
 _orders = []
@@ -75,7 +93,10 @@ def last_error():
 
 
 def account_info():
-    return NS(login=1, server="Demo-Server", currency="USD", leverage=100, balance=10000.0, equity=10000.0,
+    c = _ctl()
+    if c.get("out"):
+        return None
+    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=10000.0, equity=10000.0,
               margin=0.0, margin_free=10000.0, profit=0.0, trade_mode=0, trade_allowed=True)
 
 
@@ -83,34 +104,100 @@ def terminal_info():
     return NS(trade_allowed=os.environ.get("FAKE_ALGO", "1") == "1", tradeapi_disabled=False)
 
 
-def _symbol(name, mode=4):
-    return NS(name=name, path="Metals\\" + name, description=name + " test", digits=2, volume_min=0.01,
-              volume_max=50.0, volume_step=0.01, trade_mode=mode, filling_mode=2)
+_selected = set()
+
+
+def _symbol(name, trade_mode=4, path="", visible=True, dead=False, quiet=False):
+    """`dead`: no price for weeks. `quiet`: outside Market Watch the terminal tells no time."""
+    then = int(time.time()) - (30 * 86400 if dead else 0)
+    visible = visible or name in _selected
+    return NS(name=name, path=path or "Metals\\" + name, description=name + " test", digits=2, volume_min=0.01, volume_max=50.0, volume_step=0.01,
+              filling_mode=2, trade_mode=trade_mode, visible=visible, time=0 if quiet and not visible else then, dead=dead)
+
+
+def _all():
+    given = _ctl().get("symbols")
+    return [_symbol(**s) for s in given] if given else [_symbol("XAUUSD"), _symbol("QUOTED", 0)]
 
 
 def symbols_get():
-    return [_symbol("XAUUSD"), _symbol("DEAD", 0)]
+    return _all()
 
 
 def symbol_info(name):
-    return _symbol(name)
+    return next((s for s in _all() if s.name == name), _symbol(name))
 
 
 def symbol_select(name, on):
+    (_selected.add if on else _selected.discard)(name)
     return name != "NOPE"
 
 
+def _price(ms):
+    if not os.environ.get("FAKE_MOVE"):
+        return 2000.0
+    s = ms / 1000.0
+    return round(1995.0 + 6.0 * math.sin(s / 1900.0) + 1.5 * math.sin(s / 71.0) + 0.4 * math.sin(s / 5.3) + 0.11 * (ms // 250 * 7919 % 7 - 3), 2)
+
+
 def symbol_info_tick(name):
-    return NS(bid=2000.0, ask=2000.5, time=int(time.time()))
+    s = symbol_info(name)
+    given = _ctl().get("symbols")
+    if s.dead or (given and all(g["name"] != name for g in given)):
+        return NS(bid=0.0, ask=0.0, last=0.0, time=0, time_msc=0)
+    ms = int(time.time() * 1000) // 250 * 250 if os.environ.get("FAKE_MOVE") else int(time.time()) * 1000
+    p = _price(ms)
+    return NS(bid=p, ask=p + 0.5, last=0.0, time=ms // 1000, time_msc=ms)
+
+
+def _ticks(start, end):
+    """Four price changes a second, weekends included."""
+    if _ctl().get("ticks", True) is False or os.environ.get("FAKE_NO_TICKS"):
+        return []
+    end = min(end, int(time.time() * 1000))
+    return [dict(time=ms // 1000, time_msc=ms, bid=_price(ms), ask=_price(ms) + 0.5, last=0.0) for ms in range(-(-start // 250) * 250, end + 1, 250)]
+
+
+def copy_ticks_from(symbol, start, count, flags):
+    return _ticks(int(start.timestamp() * 1000), int(time.time() * 1000))[:count]
+
+
+def copy_ticks_range(symbol, start, end, flags):
+    return _ticks(int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1)
+
+
+def _open_time(frame, back):
+    now = int(time.time())
+    if frame == "MN1":
+        d = time.gmtime(now)
+        m = d.tm_year * 12 + d.tm_mon - 1 - back
+        return calendar.timegm((m // 12, m % 12 + 1, 1, 0, 0, 0))
+    step = _SECS[frame]
+    return (now // step - back) * step
 
 
 def copy_rates_from_pos(symbol, frame, start, count):
+    c = _ctl()
     if frame == "MN1" and os.environ.get("FAKE_NO_MN"):
         return None
-    now = int(time.time()) // 60 * 60
-    wave = lambda i: 1995.0 + 8.0 * math.sin(i / 23.0) + 3.0 * math.sin(i / 7.0)
-    return [dict(time=now - 60 * (count - 1 - i), open=wave(i - 1), high=max(wave(i - 1), wave(i)) + 0.6 + (i * 37 % 11) * 0.03,
-                 low=min(wave(i - 1), wave(i)) - 0.6 - (i * 53 % 13) * 0.03, close=wave(i), tick_volume=5 + i % 9) for i in range(count)]
+    if count > 10:
+        time.sleep(c.get("slow", 0))
+        have = c.get("bars", 10 ** 6)
+        if isinstance(have, list):
+            # Each read finds a little more of the history downloaded.
+            n = _reads[symbol, frame] = _reads.get((symbol, frame), -1) + 1
+            have = have[min(n, len(have) - 1)]
+        count = min(count, have)
+    if symbol_info(symbol).dead and count <= 10:
+        return [dict(time=int(time.time()) - 30 * 86400, open=1.0, high=1.0, low=1.0, close=1.0, tick_volume=1)]
+    wave = lambda i: _price(i * 1000)
+    out = []
+    for i in range(count):
+        t = _open_time(frame, count - 1 - i)
+        o, now = wave(t), min(t + _SECS[frame], int(time.time()))
+        cl = wave(now)
+        out.append(dict(time=t, open=o, high=max(o, cl) + 0.6 + (i * 37 % 11) * 0.03, low=min(o, cl) - 0.6 - (i * 53 % 13) * 0.03, close=cl, tick_volume=5 + i % 9))
+    return out
 
 
 def order_calc_profit(kind, symbol, volume, open_price, close_price):

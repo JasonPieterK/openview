@@ -268,7 +268,7 @@ impl App {
             self.set_symbol(symbol);
         }
         if let Some(tf) = a["timeframe"].as_str() {
-            let k = TIMEFRAMES.iter().position(|t| t.0 == tf).or_else(|| TIMEFRAMES.iter().position(|t| t.0.eq_ignore_ascii_case(tf))).ok_or("unknown timeframe")?;
+            let k = openview::core::read_timeframe(tf).ok_or("unknown timeframe")?;
             self.state.layout.panes[i].tf = k;
             self.views[i].reset();
         }
@@ -292,7 +292,7 @@ impl App {
         }
         self.views[i].dirty = true;
         let p = &self.state.layout.panes[i];
-        Ok(format!("chart {i}: {} {} {}", p.symbol.name, TIMEFRAMES[p.tf].0, p.kind.name()))
+        Ok(format!("chart {i}: {} {} {}", p.symbol.name, openview::core::label(p.tf), p.kind.name()))
     }
 
     fn agent_indicators(&mut self, a: &Value) -> Result<String, String> {
@@ -345,7 +345,7 @@ impl App {
     /// Loaded candles of the other timeframes a study on chart `i` uses.
     pub(super) fn own_candles(&self, i: usize, s: &Study) -> Vec<(i64, &[Bar])> {
         let p = &self.state.layout.panes[i];
-        openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| Some((TIMEFRAMES[tf].2, self.bars.get(&(p.symbol.clone(), tf))?.as_slice()))).collect()
+        openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| Some((openview::core::secs(tf), self.bars.get(&(p.symbol.clone(), tf))?.as_slice()))).collect()
     }
 
     fn agent_draw(&mut self, a: &Value) -> Result<String, String> {
@@ -358,7 +358,7 @@ impl App {
             "add" => {
                 let name = a["tool"].as_str().ok_or("give tool")?;
                 let tool = Tool::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name) && *t != Tool::Brush).ok_or("unknown tool")?;
-                let step = TIMEFRAMES[key.1].2;
+                let step = openview::core::secs(key.1);
                 if bars.is_empty() {
                     return Err("no candles yet".into());
                 }
@@ -449,7 +449,7 @@ impl App {
             "chart {i} of {}: {} ({source}) {}, {}{}{}\n",
             self.state.layout.count,
             p.symbol.name,
-            TIMEFRAMES[p.tf].0,
+            openview::core::label(p.tf),
             p.kind.name(),
             if p.log { ", log scale" } else { "" },
             if v.replay.is_some() { ", REPLAY" } else { "" },

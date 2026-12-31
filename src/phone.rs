@@ -29,23 +29,7 @@ impl App {
             }
             let tf = self.state.layout.panes[i].tf;
             if !self.home {
-                // All thirteen timeframes at once, three to a row: they fit also on a phone's side.
-                let face = format!("{}  {}", TIMEFRAMES[tf].0, icon::CARET_DOWN);
-                let menu = ui.menu_button(face, |ui| {
-                    egui::Grid::new("tf-phone").spacing([4.0, 4.0]).show(ui, |ui| {
-                        for (k, t) in TIMEFRAMES.iter().enumerate() {
-                            if ui.add(egui::Button::selectable(tf == k, t.0).min_size(vec2(58.0, 44.0))).clicked() {
-                                self.state.layout.panes[i].tf = k;
-                                self.views[i].reset();
-                                ui.close();
-                            }
-                            if k % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                });
-                named(menu.response, &format!("Timeframe, now {}", TIMEFRAMES[tf].0));
+                self.timeframe_menu(ui, i, format!("{}  {}", openview::core::label(tf), icon::CARET_DOWN));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let big = |glyph: &str| egui::Button::new(RichText::new(glyph).size(20.0)).min_size(vec2(44.0, 44.0));
