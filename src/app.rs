@@ -1062,18 +1062,6 @@ impl App {
                 self.query.clear();
             }
             self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
-            let replaying = self.views[i].replay.is_some() || self.views[i].pick;
-            if named(ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there"), "Replay").clicked() {
-                let v = &mut self.views[i];
-                v.pick = !replaying;
-                v.replay = None;
-                v.playing = false;
-                v.dirty = true;
-            }
-            // The phone has this in its own menu.
-            if !cfg!(target_os = "android") {
-                self.every_switch(ui, pal);
-            }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
             const WANTED: [Extra; 3] = [Layouts, Setup, Tags];
@@ -1082,7 +1070,9 @@ impl App {
                 Setup if roomy => 112.0,
                 _ => 42.0,
             });
-            let shown = &WANTED[..fitting(ui.available_width(), &widths)];
+            // The All / Average pair stands beside My setup, and takes its room first.
+            let pair = if cfg!(target_os = "android") { 0.0 } else { 76.0 };
+            let shown = &WANTED[..fitting(ui.available_width() - pair, &widths)];
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
@@ -1090,6 +1080,10 @@ impl App {
                 const ORDER: [Extra; 3] = [Tags, Layouts, Setup];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
+                }
+                // The phone has this in its own menu.
+                if !cfg!(target_os = "android") {
+                    self.every_switch(ui, pal);
                 }
                 if shown.len() < ORDER.len() {
                     let more = ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
