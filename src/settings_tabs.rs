@@ -83,11 +83,45 @@ fn tick_with(ui: &mut egui::Ui, inset: f32, on: &mut bool, name: &str, control: 
     changed
 }
 
+/// Two columns where both have room for a name, a menu and a line's look; else one.
+fn halves(ui: &mut egui::Ui, mut side: impl FnMut(&mut egui::Ui, usize)) {
+    if ui.available_width() >= 800.0 {
+        two(ui, side);
+    } else {
+        side(ui, 0);
+        side(ui, 1);
+    }
+}
+
+/// The side of a colour button; one that shows a line too is 2.2 times as wide.
+fn chip(ui: &egui::Ui) -> f32 {
+    if kit::finger() || kit::phone(ui.ctx()) { 40.0 } else { 30.0 }
+}
+
+/// A menu that leaves `spare` for what stands beside it.
+fn menu(ui: &mut egui::Ui, id: &str, shown: &str, spare: f32, stay: bool, body: impl FnOnce(&mut egui::Ui)) {
+    let most = (ui.available_width() - spare - 8.0).max(60.0);
+    let high = ui.spacing().interact_size.y;
+    ui.allocate_ui_with_layout(vec2(most, high), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_max_width(most);
+        let mut b = egui::ComboBox::from_id_salt(id).width(most.min(136.0)).selected_text(shown).truncate();
+        if stay {
+            b = b.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        }
+        b.show_ui(ui, body);
+    });
+}
+
 /// One of a list.
 fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, now: &mut T, all: &[(T, &str)]) -> bool {
+    pick_beside(ui, id, now, all, 0.0)
+}
+
+fn pick_beside<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, now: &mut T, all: &[(T, &str)], spare: f32) -> bool {
     let was = *now;
     let shown = all.iter().find(|a| a.0 == was).map_or("", |a| a.1);
-    egui::ComboBox::from_id_salt(id).width(136.0).selected_text(shown).truncate().show_ui(ui, |ui| {
+    menu(ui, id, shown, spare, false, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         for (v, name) in all {
             ui.selectable_value(now, *v, *name);
         }
@@ -104,7 +138,8 @@ fn several(ui: &mut egui::Ui, id: &str, all: &mut [(&mut bool, &str)]) -> bool {
         words = "Hidden".into();
     }
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id).width(136.0).selected_text(words).truncate().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+    let spare = chip(ui) * 2.2;
+    menu(ui, id, &words, spare, true, |ui| {
         for (on, name) in all {
             changed |= ui.checkbox(on, *name).changed();
         }
@@ -128,7 +163,7 @@ fn palette() -> Vec<[Color32; 10]> {
 /// A colour, and with `pen` the width and dash of its line, on a button that opens the choice.
 /// `now` is what is drawn while no colour was chosen. True when something changed.
 fn swatch(ui: &mut egui::Ui, name: &str, color: &mut Option<Rgba>, now: Color32, clear: bool, mut pen: Option<(&mut f32, &mut u8)>) -> bool {
-    let side = if kit::finger() || kit::phone(ui.ctx()) { 40.0 } else { 30.0 };
+    let side = chip(ui);
     let (r, res) = ui.allocate_exact_size(vec2(if pen.is_some() { side * 2.2 } else { side }, side), Sense::click());
     let shown = color.map_or(now, |c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
     let faint = if ui.is_enabled() { 1.0 } else { 0.4 };
@@ -244,7 +279,7 @@ fn loudness(ui: &mut egui::Ui, volume: &mut f32) {
 /// The sounds to choose from, and a button to hear the one chosen.
 fn tones(ui: &mut egui::Ui, id: &str, tone: &mut u8, volume: f32, cue: Cue) {
     let all: Vec<(u8, &str)> = TONES.iter().enumerate().map(|(k, n)| (k as u8, *n)).collect();
-    let picked = pick(ui, id, tone, &all);
+    let picked = pick_beside(ui, id, tone, &all, 44.0);
     if named(ui.button(icon::PLAY), "Play this sound").on_hover_text("Play").clicked() || picked {
         cue::play(cue, *tone, volume, false);
     }
@@ -276,7 +311,7 @@ impl App {
     fn symbol_tab(&mut self, ui: &mut egui::Ui) {
         let paint = self.painted();
         let candle = paint.pal.candle;
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let s = &mut self.state.chart.symbol;
             if side == 0 {
                 kit::group(ui, "CANDLES", |ui| {
@@ -317,7 +352,7 @@ impl App {
     }
 
     fn status_tab(&mut self, ui: &mut egui::Ui) {
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let s = &mut self.state.chart.status;
             if side == 0 {
                 kit::group(ui, "INSTRUMENT", |ui| {
@@ -357,7 +392,7 @@ impl App {
     fn scales_tab(&mut self, ui: &mut egui::Ui) {
         let paint = self.painted();
         let ratio = self.views[self.active].ratio;
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let s = &mut self.state.chart.scales;
             if side == 0 {
                 kit::group(ui, "PRICE SCALE", |ui| {
@@ -437,12 +472,13 @@ impl App {
 
     fn canvas_tab(&mut self, ui: &mut egui::Ui) {
         let paint = self.painted();
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let c = &mut self.state.chart.canvas;
             if side == 0 {
                 kit::group(ui, "CHART BASIC STYLES", |ui| {
                     named_line(ui, "Background", |ui| {
-                        pick(ui, "back", &mut c.gradient, &[(false, "Solid"), (true, "Gradient")]);
+                        let spare = (chip(ui) + 8.0) * if c.gradient { 2.0 } else { 1.0 };
+                        pick_beside(ui, "back", &mut c.gradient, &[(false, "Solid"), (true, "Gradient")], spare);
                         swatch(ui, if c.gradient { "Background, top" } else { "Background" }, &mut c.back[0], paint.back[0], false, None);
                         if c.gradient {
                             swatch(ui, "Background, bottom", &mut c.back[1], paint.back[1], false, None);
@@ -505,7 +541,7 @@ impl App {
             ui.label("Trading is on the Windows app only.");
             return;
         }
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let t = &mut self.state.chart.trading;
             if side == 0 {
                 kit::group(ui, "GENERAL", |ui| {
@@ -569,7 +605,7 @@ impl App {
 
     fn alerts_tab(&mut self, ui: &mut egui::Ui) {
         let paint = self.painted();
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let a = &mut self.state.chart.alerts;
             if side == 0 {
                 kit::group(ui, "CHART LINE VISIBILITY", |ui| {
@@ -597,7 +633,7 @@ impl App {
 
     fn events_tab(&mut self, ui: &mut egui::Ui) {
         let paint = self.painted();
-        two(ui, |ui, side| {
+        halves(ui, |ui, side| {
             let e = &mut self.state.chart.events;
             if side == 1 {
                 kit::group(ui, "NEWS", |ui| {
