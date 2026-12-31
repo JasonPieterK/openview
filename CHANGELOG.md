@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- One button for each job: panels keep only their fold arrow (Settings, Layout, takes one off the screen); one Alert button holds new and waiting alerts; light and dark, and your account, are in Settings; the A and L buttons left the price scale (right click it, or Alt+L).
+- Messages are frosted glass like dialogs and menus. Settings, Appearance, Reduce transparency makes all of them solid.
+- Settings is one list: Chart, Trading, App and You, with MetaTrader and Child lock on pages of their own.
 - Home is new: your accounts with their last balance, equity, the last 7 days, what your stops would leave, room to the daily loss limit, the next big release, open trades by symbol and the alerts closest to firing. The watchlist and positions panels stay with the chart.
 - The order ticket now stands beside the chart and the watchlist at the right edge.
 - The All / Average switch moved from the positions panel to the top bar. It now rules both the chart lines and the positions table.

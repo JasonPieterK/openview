@@ -1,6 +1,6 @@
 //! The cards around the charts: drawing tools at the left, the watchlist at the right,
-//! positions along the bottom. Each folds to a strip, closes, and opens again from the
-//! top bar. `openview::tiles` works out the sizes.
+//! positions along the bottom. Each folds to a strip with its arrow; Settings, Layout,
+//! takes one off the screen. `openview::tiles` works out the sizes.
 
 use super::*;
 use openview::tiles::{Card, Seam, CARDS};
@@ -22,7 +22,7 @@ fn head_button(ui: &mut egui::Ui, pal: Palette, size: egui::Vec2, glyph: &str, t
     }).inner.on_hover_text(tip), tip).clicked()
 }
 
-fn head_size() -> egui::Vec2 {
+pub(super) fn head_size() -> egui::Vec2 {
     if kit::finger() { vec2(44.0, 44.0) } else { vec2(24.0, 24.0) }
 }
 
@@ -51,69 +51,7 @@ impl App {
         }
     }
 
-    fn close_card(&mut self, card: Card, shown: bool) {
-        match card {
-            Card::Tools => {
-                self.state.show_tools = shown;
-                // No tool stays picked with its button out of sight.
-                self.tool = None;
-                self.pending.clear();
-            }
-            Card::Watch => self.state.show_watch = shown,
-            Card::Trade => self.trade.prefs.panel = shown,
-            Card::Order => (self.trade.prefs.order, self.trade.prefs.seen) = (shown, true),
-            _ => {}
-        }
-    }
-
-    /// Open a closed or folded card, or close an open one.
-    pub(super) fn flip(&mut self, card: Card) {
-        let folded = self.folded(card).is_some_and(std::mem::take);
-        let shown = self.card_shown(card);
-        self.close_card(card, folded || !shown);
-    }
-
-    /// The top bar's button for a card, or its row in the "more" menu.
-    pub(super) fn panel_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, menu: bool) {
-        let (glyph, name) = match card {
-            Card::Watch => (icon::SIDEBAR_SIMPLE, "Watchlist"),
-            Card::Trade => (icon::BRIEFCASE, "Positions and history"),
-            Card::Order => (icon::RECEIPT, "Order ticket"),
-            _ => (icon::PENCIL_RULER, "Drawing tools"),
-        };
-        if matches!(card, Card::Trade | Card::Order) && cfg!(target_os = "android") {
-            return;
-        }
-        let on = self.card_shown(card);
-        let hit = if menu {
-            ui.button(format!("{glyph}  {} {}", if on { "Hide" } else { "Show" }, name.to_lowercase())).clicked()
-        } else {
-            let color = pal.mute.gamma_multiply(0.7).lerp_to_gamma(pal.ink, motion::lit(ui, on));
-            let b = egui::Button::new(RichText::new(glyph).size(18.0).color(color)).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
-            named(ui.add(b).on_hover_text(format!("{}: {}", name, if on { "press to close" } else { "press to open" })), name).clicked()
-        };
-        if hit {
-            self.flip(card);
-        }
-    }
-
-    /// Fold (or unfold) and close, from left to right.
-    pub(super) fn head_buttons(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
-        self.fold_button(ui, pal, card, head_size());
-        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
-            self.close_card(card, false);
-        }
-    }
-
-    /// The same two where a line is laid out from its right end.
-    pub(super) fn head_buttons_back(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
-        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
-            self.close_card(card, false);
-        }
-        self.fold_button(ui, pal, card, head_size());
-    }
-
-    fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
+    pub(super) fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
         let Some(folded) = self.folded(card) else { return };
         let (away, back) = match card {
             Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
@@ -127,16 +65,13 @@ impl App {
     /// The drawing tools' own fold and close buttons, at the start of the strip.
     pub(super) fn tools_head(&mut self, ui: &mut egui::Ui, pal: Palette, flat: bool) {
         if flat || kit::finger() {
-            return self.head_buttons(ui, pal, Card::Tools);
+            return self.fold_button(ui, pal, Card::Tools, head_size());
         }
         let size = vec2(17.0, 20.0);
         ui.allocate_ui(vec2(36.0, 20.0), |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 self.fold_button(ui, pal, Card::Tools, size);
-                if head_button(ui, pal, size, icon::X, "Close. Its button in the top bar opens it again") {
-                    self.close_card(Card::Tools, false);
-                }
             });
         });
     }
@@ -276,7 +211,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.head_buttons_back(ui, pal, card);
+                        self.fold_button(ui, pal, card, head_size());
                         if head_button(ui, pal, head_size(), icon::PLUS, "Add symbol") {
                             self.picking = Some(Picking::Watch);
                             self.query.clear();

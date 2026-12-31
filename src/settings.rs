@@ -16,8 +16,18 @@ const KEYS_PAGE: usize = OWN + 4;
 pub(super) const ACCOUNT: usize = OWN + 5;
 pub(super) const SECURITY: usize = OWN + 6;
 const LEGAL: usize = OWN + 7;
+pub(super) const METATRADER: usize = OWN + 8;
+const LOCK: usize = OWN + 9;
 
-const PAGES: [(&str, &str); 8] = [
+/// The list at the left, and the phone's first page.
+const GROUPS: [(&str, &[usize]); 4] = [
+    ("Chart", &[0, 1, 2, 3, 6]),
+    ("Trading", &[4, 5, METATRADER, LOCK]),
+    ("App", &[OWN, LOOK, LAYOUT, DATA, KEYS_PAGE]),
+    ("You", &[ACCOUNT, SECURITY, LEGAL]),
+];
+
+const PAGES: [(&str, &str); 10] = [
     (icon::GEAR_SIX, "General"),
     (icon::PALETTE, "Appearance"),
     (icon::LAYOUT, "Layout"),
@@ -26,6 +36,8 @@ const PAGES: [(&str, &str); 8] = [
     (icon::USER_CIRCLE, "Account"),
     (icon::SHIELD_CHECK, "Security"),
     (icon::SCALES, "Legal"),
+    (icon::CHART_LINE_UP, "MetaTrader"),
+    (icon::LOCK_SIMPLE, "Child lock"),
 ];
 
 fn page_of(k: usize) -> (&'static str, &'static str) {
@@ -108,44 +120,35 @@ impl App {
             let shown = if page >= HOME { 0 } else { page };
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                 ui.allocate_ui_with_layout(vec2(158.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
-                    ui.spacing_mut().button_padding = vec2(10.0, 4.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    // All of them stay in view in a short window.
-                    let high = ((tall - 44.0) / 8.0).min(38.0);
-                    let mut mark = motion::Choice::new(ui);
-                    for (k, (glyph, name)) in TABS.iter().copied().chain([(icon::GEAR_SIX, "OpenView")]).enumerate() {
-                        if k == OWN {
-                            ui.separator();
+                    ui.spacing_mut().button_padding = vec2(10.0, 1.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().interact_size.y = 20.0;
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    egui::ScrollArea::vertical().id_salt("settings-list").max_height(tall).auto_shrink([false, false]).show(ui, |ui| {
+                        let mut mark = motion::Choice::new(ui);
+                        for (title, pages) in GROUPS {
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(title).size(11.0).color(pal.mute));
+                            // A touch screen has no keys to list.
+                            for &k in pages.iter().filter(|&&k| k != KEYS_PAGE || !kit::finger()) {
+                                let (glyph, name) = page_of(k);
+                                let on = k == shown;
+                                let res = ui.add(egui::Button::selectable(on, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, 22.0)));
+                                res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+                                mark.saw(&res, on);
+                                if res.clicked() && !on {
+                                    page = k;
+                                }
+                            }
                         }
-                        let on = k == shown.min(OWN);
-                        let res = ui.add(egui::Button::selectable(on, format!("{glyph}   {name}")).right_text("").min_size(vec2(0.0, high)));
-                        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-                        mark.saw(&res, on);
-                        if res.clicked() && !on {
-                            page = k;
-                        }
-                    }
-                    mark.end(ui, "settings-tab");
+                        mark.end(ui, "settings-tab");
+                    });
                 });
                 ui.add_space(10.0);
                 let wide = ui.available_width();
                 ui.allocate_ui_with_layout(vec2(wide, tall), Layout::top_down(Align::LEFT), |ui| {
                     // One size for every page; only this column scrolls.
                     ui.set_min_size(vec2(wide, tall));
-                    if shown >= OWN {
-                        ui.horizontal_wrapped(|ui| {
-                            let mut mark = motion::Choice::new(ui);
-                            // A touch screen has no keys to list.
-                            for (k, (_, name)) in PAGES.iter().enumerate().filter(|p| p.0 + OWN != KEYS_PAGE || !kit::finger()) {
-                                let res = ui.selectable_label(shown == OWN + k, *name);
-                                mark.saw(&res, shown == OWN + k);
-                                if res.clicked() {
-                                    page = OWN + k;
-                                }
-                            }
-                            mark.end(ui, "settings-own");
-                        });
-                    }
                     egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| motion::page(ui, "settings-page", shown, |ui| self.settings_body(ui, pal, shown)));
                 });
             });
@@ -185,14 +188,22 @@ impl App {
     fn settings_list(&mut self, ui: &mut egui::Ui, page: &mut usize) {
         let look = format!("{}, {}", if self.state.dark { "Dark" } else { "Light" }, theme::FAMILIES[usize::from(self.state.theme) % 4]);
         let account = self.account.as_ref().and_then(|a| a.email.clone()).unwrap_or_else(|| "Sign in to sync".into());
-        let chart: Vec<(usize, &str)> = settings_tabs::ABOUT.into_iter().enumerate().collect();
-        let groups: [(&str, &[(usize, &str)]); 2] = [
-            ("Chart", &chart),
-            ("OpenView", &[(OWN, "MetaTrader 5, child lock"), (LOOK, &look), (LAYOUT, "What is on screen"), (DATA, "Sources and updates"), (ACCOUNT, &account), (SECURITY, "Password, two-step, agent"), (KEYS_PAGE, "Keyboard and mouse"), (LEGAL, "Terms, privacy")]),
-        ];
-        for (title, rows) in groups {
+        for (title, pages) in GROUPS {
             kit::group(ui, title, |ui| {
-                for &(k, sub) in rows.iter().filter(|r| r.0 != KEYS_PAGE || !kit::finger()) {
+                for &k in pages.iter().filter(|&&k| k != KEYS_PAGE || !kit::finger()) {
+                    let sub = match k {
+                        0..OWN => settings_tabs::ABOUT[k],
+                        OWN => "Second currency, updates",
+                        LOOK => &look,
+                        LAYOUT => "What is on screen",
+                        DATA => "Sources",
+                        KEYS_PAGE => "Keyboard and mouse",
+                        ACCOUNT => &account,
+                        SECURITY => "Password, two-step, agent",
+                        LEGAL => "Terms, privacy",
+                        METATRADER => "Charts, trading, account",
+                        _ => "PIN and what it holds",
+                    };
                     let (glyph, name) = page_of(k);
                     if kit::link(ui, glyph, name, sub) {
                         *page = k;
@@ -205,7 +216,15 @@ impl App {
     fn settings_body(&mut self, ui: &mut egui::Ui, pal: Palette, page: usize) {
         match page {
             0..OWN => self.chart_tab(ui, pal, page),
-            OWN => self.general_page(ui),
+            OWN => two(ui, |ui, side| {
+                if side == 0 {
+                    self.currency_group(ui);
+                } else {
+                    self.update_settings(ui);
+                }
+            }),
+            METATRADER => self.metatrader_page(ui),
+            LOCK => self.lock_page(ui),
             LOOK => self.appearance_page(ui, pal),
             DATA => self.data_page(ui, pal),
             KEYS_PAGE => two(ui, |ui, side| {
@@ -249,7 +268,6 @@ impl App {
     fn data_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
         two(ui, |ui, side| {
             if side == 1 {
-                self.update_settings(ui);
                 return;
             }
             kit::group(ui, "Sources", |ui| {
@@ -359,7 +377,9 @@ impl App {
                 });
             });
             kit::group(ui, "Glass", |ui| {
-                kit::toggle(ui, icon::DROP_HALF, "Popup blur", "Frosted glass behind popups", &mut self.state.blur);
+                let mut solid = !self.state.blur;
+                kit::toggle(ui, icon::DROP_HALF, "Reduce transparency", "Solid popups and messages, no frosted glass", &mut solid);
+                self.state.blur = !solid;
             });
             kit::group(ui, "Feedback", |ui| {
                 kit::toggle(ui, icon::SPEAKER_HIGH, "Sounds", "All of them; each kind is under Trading and Alerts", &mut self.state.sound);
@@ -375,6 +395,11 @@ impl App {
             if side == 0 {
                 kit::group(ui, "Show", |ui| {
                     kit::toggle(ui, icon::SIDEBAR_SIMPLE, "Watchlist", "", &mut self.state.show_watch);
+                    if kit::toggle(ui, icon::PENCIL_RULER, "Drawing tools", "", &mut self.state.show_tools) {
+                        // No tool stays picked with its button out of sight.
+                        self.tool = None;
+                        self.pending.clear();
+                    }
                     kit::toggle(ui, icon::PERCENT, "Change in the watchlist", "The day's move under each price", &mut self.state.watch_change);
                     let mut tags = !self.state.hide_tags;
                     kit::toggle(ui, icon::TAG, "Indicator names", "On the chart", &mut tags);
@@ -409,7 +434,7 @@ impl App {
             // A phone has no panels to size.
             if !super::phone::compact(ui.ctx()) {
                 kit::group(ui, "Panel sizes", |ui| {
-                    ui.label("Drag the line between two panels to size them. The arrows fold a panel, the cross closes it, and its button in the top bar opens it again.");
+                    ui.label("Drag the line between two panels to size them. The arrows fold a panel to a strip; the switches above take one off the screen.");
                     if kit::secondary(ui, true, &format!("{}  Usual sizes", icon::ARROW_COUNTER_CLOCKWISE)) {
                         self.state.docks = Default::default();
                         self.state.folded = Default::default();

@@ -309,24 +309,6 @@ pub fn pane_buttons(ui: &egui::Ui, pal: Palette, pane: Rect, id: egui::Id, (firs
     hit
 }
 
-/// A and L in the corner under the price scale: (A, L) pressed.
-pub fn modes(ui: &egui::Ui, pal: Palette, corner: Rect, id: egui::Id, auto: bool, log: bool) -> (bool, bool) {
-    let mut out = [false; 2];
-    let w = (corner.width() / 2.0).min(30.0);
-    for (k, (word, name, on)) in [("A", "Automatic price scale", auto), ("L", "Logarithmic price scale", log)].into_iter().enumerate() {
-        let r = Rect::from_center_size(pos2(corner.center().x + (k as f32 - 0.5) * w, corner.center().y), vec2(w - 3.0, corner.height() - 3.0));
-        let res = ui.interact(r, id.with(("mode", k)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let (lit, over) = (crate::motion::presence(ui.ctx(), res.id, on), crate::motion::hover(&res));
-        if lit.max(over) > 0.0 {
-            ui.painter().rect_filled(r, 4.0, pal.panel2.gamma_multiply(over).lerp_to_gamma(pal.accent.gamma_multiply(0.22), lit));
-        }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, word, bold(12.0), if on { pal.accent } else { pal.mute });
-        res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-        out[k] = res.on_hover_text(name).clicked();
-    }
-    (out[0], out[1])
-}
-
 /// The money and unit at the top of the price scale.
 pub fn units(p: &egui::Painter, paint: &Paint, axis: Rect, symbol: &str) -> f32 {
     let (money, per) = chart_set::unit(symbol);

@@ -212,7 +212,7 @@ impl App {
         ui.spacing_mut().button_padding = vec2(8.0, 3.0);
         let high = if kit::finger() { 44.0 } else { 28.0 };
         ui.allocate_ui_with_layout(vec2(ui.available_width(), high), Layout::right_to_left(Align::Center), |ui| {
-            self.head_buttons_back(ui, pal, openview::tiles::Card::Trade);
+            self.fold_button(ui, pal, openview::tiles::Card::Trade, crate::app::dock::head_size());
             self.many_menu(ui, pal);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 self.trade_tabs(ui, pal);

@@ -170,8 +170,8 @@ pub enum By {
     Rule,
 }
 
-pub const TRADING_OFF: &str = "Trading is off. Turn it on in Settings, OpenView, General.";
-pub const CHARTS_OFF: &str = "MT5 charts are off. Turn them on in Settings, OpenView, General.";
+pub const TRADING_OFF: &str = "Trading is off. Turn it on in Settings, MetaTrader.";
+pub const CHARTS_OFF: &str = "MT5 charts are off. Turn them on in Settings, MetaTrader.";
 pub const LOCKED: &str = "OpenView is locked. Unlock it with the PIN first.";
 
 /// What every order has to pass on its way out.

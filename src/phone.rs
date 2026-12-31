@@ -69,10 +69,6 @@ impl App {
                             self.colours_open = true;
                             ui.close();
                         }
-                        if item(ui, &if self.state.dark { format!("{}  Light mode", icon::SUN) } else { format!("{}  Dark mode", icon::MOON) }) {
-                            self.state.dark = !self.state.dark;
-                            ui.close();
-                        }
                         if !cfg!(target_os = "android") && item(ui, &format!("{}  {}", icon::RECEIPT, "Order ticket")) {
                             self.trade.sheet = true;
                             ui.close();
@@ -89,10 +85,6 @@ impl App {
                         let layers = &mut self.state.chart.trading.all_lines;
                         if item(ui, &format!("{}  Layered trades: {}", icon::STACK, if *layers { "all" } else { "average" })) {
                             *layers = !*layers;
-                            ui.close();
-                        }
-                        if item(ui, &format!("{}  {}", icon::USER_CIRCLE, "Account")) {
-                            self.account_open = true;
                             ui.close();
                         }
                     });

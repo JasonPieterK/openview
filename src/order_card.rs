@@ -159,7 +159,7 @@ impl App {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), if kit::finger() || sheet { 44.0 } else { 26.0 }), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if !sheet {
-                self.head_buttons_back(ui, pal, Card::Order);
+                self.fold_button(ui, pal, Card::Order, crate::app::dock::head_size());
             } else if named(ui.add(egui::Button::new(RichText::new(icon::X).size(16.0)).frame_when_inactive(false).min_size(vec2(44.0, 44.0))), "Close").clicked() {
                 self.trade.sheet = false;
             }
