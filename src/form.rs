@@ -170,7 +170,7 @@ pub fn halves(ui: &mut Ui, pal: Palette, id: egui::Id, now: usize, names: [&str;
         let res = ui.interact(at, id.with(k), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if k == now {
             let at = crate::motion::mark(ui, id, k, at, r.min);
-            ui.painter().set(slot, egui::epaint::RectShape::filled(at, 3.0, pal.line));
+            ui.painter().set(slot, crate::motion::ground(at, 3.0, pal.line));
         }
         let lit = if k == now { 1.0 } else { crate::motion::hover(&res) };
         let ink = pal.mute.lerp_to_gamma(pal.ink, lit);

@@ -242,8 +242,13 @@ impl Choice {
         let Some((key, rect)) = self.chosen else { return };
         let at = slid(ui.ctx(), Id::unique(("choice", id)), key, rect.translate(-self.origin)).translate(self.origin);
         let radius = ui.visuals().widgets.inactive.corner_radius;
-        ui.painter().set(self.slot, egui::epaint::RectShape::filled(at, radius, self.color));
+        ui.painter().set(self.slot, ground(at, radius, self.color));
     }
+}
+
+/// A mark under a button; in a list of its own, so that `Stage` does not take it for the button.
+pub fn ground(at: Rect, radius: impl Into<egui::CornerRadius>, color: Color32) -> Shape {
+    Shape::Vec(vec![egui::epaint::RectShape::filled(at, radius, color).into()])
 }
 
 /// The line under the chosen tab, or any other mark whose place the caller paints.
@@ -597,8 +602,9 @@ pub fn slide(res: &egui::Response, by: egui::Vec2) {
 
 /// How a button is painted now, and where that is going.
 struct Touch {
-    /// Its colour without the pointer.
+    /// Its colour and edge without the pointer.
     rest: Color32,
+    edge: egui::Stroke,
     from: Color32,
     to: Color32,
     shown: Color32,
@@ -634,7 +640,7 @@ pub struct Stage {
     /// The last press, for what grows out of it.
     pressed: Option<(egui::Pos2, f64)>,
     /// The grounds of everything as high as a button, last frame.
-    grounds: Vec<(LayerId, Rect, Color32)>,
+    grounds: Vec<(LayerId, Rect, Color32, egui::Stroke)>,
 }
 
 /// Sizes a button can have.
@@ -648,7 +654,12 @@ fn same(a: Rect, b: Rect) -> bool {
 
 impl Stage {
     /// Remember a cell's picture; a new fingerprint sends the old picture away.
-    pub fn cell(&mut self, index: usize, print: u64, shapes: Vec<ClippedShape>) {
+    pub fn cell(&mut self, index: usize, print: u64, mut shapes: Vec<ClippedShape>) {
+        // Not its ground: half clear, that would dim what is the same in both pictures.
+        shapes.retain(|s| {
+            let r = s.shape.visual_bounding_rect();
+            !(matches!(s.shape, Shape::Rect(_) | Shape::Mesh(_)) && r.width() > s.clip_rect.width() * 0.6 && r.height() > s.clip_rect.height() * 0.6)
+        });
         if let Some((old, before)) = self.cells.insert(index, (print, shapes)) {
             if old != print && !before.is_empty() {
                 self.fading.push((before, Instant::now()));
@@ -717,8 +728,9 @@ impl Stage {
             };
             // Before the pointer came: as it was painted in the frame before.
             let touch = self.touches.entry(id).or_insert_with(|| {
-                let rest = self.grounds.iter().find(|g| g.0 == res.layer_id && same(g.1, res.rect)).map_or(Color32::TRANSPARENT, |g| g.2);
-                Touch { rest, from: rest, to: rest, shown: rest, since: f64::MIN, down: (false, 0.0, f64::MIN, 0.0) }
+                let rest = self.grounds.iter().find(|g| g.0 == res.layer_id && same(g.1, res.rect)).map_or((Color32::TRANSPARENT, egui::Stroke::NONE), |g| (g.2, g.3));
+                let (rest, edge) = rest;
+                Touch { rest, edge, from: rest, to: rest, shown: rest, since: f64::MIN, down: (false, 0.0, f64::MIN, 0.0) }
             });
             let button = !res.sense.senses_drag();
             // One with a colour of its own answers too, though egui paints it the same.
@@ -739,12 +751,18 @@ impl Stage {
             let (shown, pressed) = (touch.shown, press.3);
             let busy = t < 1.0 || pressed != f32::from(u8::from(down));
             moving |= busy;
-            if shown != painted || pressed > 0.0 {
+            // egui rings a pressed button as it rings the keyboard's; a press shows by itself.
+            let ring = button && (down || res.clicked()) && !res.has_focus();
+            let edge = touch.edge;
+            if shown != painted || pressed > 0.0 || ring {
                 ctx.graphics_mut(|g| {
                     let list = g.entry(res.layer_id);
                     list.mutate_shape(ShapeIdx(at), |s| {
                         if let Shape::Rect(r) = &mut s.shape {
                             r.fill = shown;
+                            if ring {
+                                r.stroke = edge;
+                            }
                         }
                     });
                     if pressed > 0.0 {
@@ -767,7 +785,7 @@ impl Stage {
             for layer in layers {
                 let Some(list) = g.get(layer) else { continue };
                 self.grounds.extend(list.all_entries().filter_map(|s| match &s.shape {
-                    Shape::Rect(r) if like_a_button(r.rect) => Some((layer, r.rect, r.fill)),
+                    Shape::Rect(r) if like_a_button(r.rect) => Some((layer, r.rect, r.fill, r.stroke)),
                     _ => None,
                 }));
             }
@@ -899,7 +917,8 @@ mod tests {
         (0..count)
             .map(|k| {
                 let input = egui::RawInput { time: Some(1.0 + k as f64 * 0.01), predicted_dt: 0.01, screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
-                let out = ctx.run_ui(input, |ui| each(ui, k));
+                let mut out = ctx.run_ui(input, |ui| each(ui, k));
+                out.textures_delta.clear();
                 out.viewport_output.values().any(|v| v.repaint_delay.is_zero())
             })
             .collect()

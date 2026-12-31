@@ -178,7 +178,7 @@ impl App {
         };
         // How far each is folded, and so how thick it is on the way: between its strip and
         // the size it has unfolded.
-        let folds = CARDS.map(|c| (c, motion::presence(ui.ctx(), egui::Id::unique(("fold", format!("{c:?}"))), shut(c))));
+        let folds = CARDS.map(|c| (c, motion::presence(ui.ctx(), egui::Id::unique(("fold", format!("{c:?}").as_str())), shut(c))));
         let fold = move |card| folds.iter().find(|f| f.0 == card).map_or(0.0, |f| f.1);
         let going = move |card| fold(card) > 0.0 && fold(card) < 1.0;
         let size = |spots: &[openview::tiles::Spot], card| spots.iter().find(|s| s.on == card).map(|s| [s.area[2] - s.area[0], s.area[3] - s.area[1]]);
@@ -229,7 +229,8 @@ impl App {
             };
             let mut card = ui.new_child(egui::UiBuilder::new().id_salt(("card-ui", format!("{:?}", spot.on))).max_rect(inside.shrink(margin)));
             card.set_clip_rect(rect.intersect(ui.clip_rect()));
-            if going(spot.on) {
+            // The positions keep their head as they fold.
+            if going(spot.on) && spot.on != Card::Trade {
                 let t = fold(spot.on);
                 card.multiply_opacity(0.2 + 0.8 * if shut(spot.on) { t } else { 1.0 - t });
             }

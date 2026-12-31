@@ -540,7 +540,8 @@ fn dialog_open(ctx: &egui::Context, id: &str, on: bool) -> Option<f32> {
             blur::paint(ctx, rect, ctx.global_style().visuals.window_corner_radius.nw, from.opacity(t));
         }
         // The picture behind it is kept until it has gone.
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("dialog-fading"), ctx.cumulative_pass_nr()));
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("dialog-fading"), pass));
     }
     None
 }

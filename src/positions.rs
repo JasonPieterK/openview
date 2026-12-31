@@ -210,7 +210,8 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.account_line(ui, pal, account.as_ref()));
             });
         });
-        if self.state.folded.trade {
+        // While it folds, the table is covered and not gone at once.
+        if self.state.folded.trade && motion::presence(ui.ctx(), egui::Id::unique(("fold", "Trade")), true) >= 1.0 {
             return;
         }
         if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
@@ -219,7 +220,11 @@ impl App {
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
             });
         }
-        let turn = motion::Page::start(ui, "trade-tab", self.trade.tab as usize);
+        let turn = motion::Page::start(ui, "trade-tab", match self.trade.tab {
+            Tab::Open => usize::from(self.trade.prefs.every),
+            Tab::Pending => 2,
+            Tab::Closed => 3,
+        });
         let act = match self.trade.tab {
             Tab::Open => self.open_table(ui, pal, account.as_ref()),
             Tab::Pending => self.pending_table(ui, pal),
