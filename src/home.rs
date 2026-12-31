@@ -121,7 +121,7 @@ impl App {
                                 let grow = motion::follow(ui.ctx(), res.id, change.abs() / top, 8.0) as f32;
                                 let p = ui.painter();
                                 let bar = Rect::from_min_size(rect.min + vec2(0.0, 2.0), vec2(rect.width() * grow, rect.height() - 4.0));
-                                p.rect_filled(bar, 8.0, color.gamma_multiply(if res.hovered() { 0.28 } else { 0.15 }));
+                                p.rect_filled(bar, 8.0, color.gamma_multiply(0.15 + 0.13 * motion::hover(&res)));
                                 let glyph = if change >= 0.0 { icon::TREND_UP } else { icon::TREND_DOWN };
                                 self.marks.paint(p, rect.left_center() + vec2(16.0, 0.0), s, &path);
                                 let named = p.text(rect.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, format!("{glyph}  {}", s.name), bold(13.0), pal.ink);

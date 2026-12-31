@@ -196,7 +196,7 @@ pub struct Choice {
     slot: ShapeIdx,
     origin: egui::Vec2,
     color: Color32,
-    count: usize,
+    seen: Vec<Rect>,
     chosen: Option<(usize, Rect)>,
 }
 
@@ -209,7 +209,7 @@ impl Choice {
         let origin = ui.cursor().min.to_vec2();
         let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
         let origin = if backwards { vec2(ui.cursor().right(), origin.y) } else { origin };
-        Choice { slot, origin, color, count: 0, chosen: None }
+        Choice { slot, origin, color, seen: Vec::new(), chosen: None }
     }
 
     pub fn color(&mut self, color: Color32) {
@@ -219,9 +219,9 @@ impl Choice {
     /// Call for every choice, in the same order each frame.
     pub fn saw(&mut self, res: &egui::Response, on: bool) {
         if on {
-            self.chosen = Some((self.count, res.rect));
+            self.chosen = Some((self.seen.len(), res.rect));
         }
-        self.count += 1;
+        self.seen.push(res.rect);
     }
 
     /// `selectable_value` in this row.
@@ -243,6 +243,26 @@ impl Choice {
         let at = slid(ui.ctx(), Id::unique(("choice", id)), key, rect.translate(-self.origin)).translate(self.origin);
         let radius = ui.visuals().widgets.inactive.corner_radius;
         ui.painter().set(self.slot, ground(at, radius, self.color));
+        // Over a solid mark the words have another colour: they change as it passes them.
+        if at == rect || self.color.a() < 200 {
+            return;
+        }
+        let (plain, on) = (ui.visuals().widgets.inactive.fg_stroke.color, ui.visuals().selection.stroke.color);
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(ui.layer_id());
+            for k in self.slot.0 + 1..list.next_idx().0 {
+                list.mutate_shape(ShapeIdx(k), |s| {
+                    if let Shape::Text(text) = &mut s.shape {
+                        let words = text.visual_bounding_rect();
+                        if self.seen.iter().any(|r| r.contains(words.center())) {
+                            let under = words.intersect(at);
+                            let part = if under.is_positive() { under.width() / words.width().max(1.0) } else { 0.0 };
+                            text.override_text_color = Some(plain.lerp_to_gamma(on, part.clamp(0.0, 1.0)));
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 

@@ -1568,8 +1568,16 @@ impl App {
             let mut remove = None;
             let high = ui.ctx().content_rect().height() - 100.0;
             egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
+                let key = |a: &Alert| {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (&a.symbol, a.price.to_bits(), a.above).hash(&mut h);
+                    h.finish()
+                };
+                let tall = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                let moves = motion::Rows::new(ui, "alerts", &self.state.alerts.iter().map(key).collect::<Vec<_>>(), tall);
                 for (i, a) in self.state.alerts.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    moves.show(ui, key(a), |ui| ui.horizontal(|ui| {
                         let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
                         let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
                         self.marks.inline(ui, &a.symbol, path);
@@ -1578,8 +1586,9 @@ impl App {
                         if ui.add(bin).on_hover_text("Delete this alert").clicked() {
                             remove = Some(i);
                         }
-                    });
+                    }));
                 }
+                moves.end(ui);
             });
             if let Some(i) = remove {
                 self.state.alerts.remove(i);
