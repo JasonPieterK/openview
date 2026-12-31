@@ -119,6 +119,21 @@ enum Do {
 }
 
 impl App {
+    /// The top bar's pair: every trade on its own, or each side's average. It rules the
+    /// chart's lines and the table of open positions alike.
+    pub(in crate::app) fn every_switch(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        egui::Frame::new().stroke(Stroke::new(1.0, pal.line)).corner_radius(6).inner_margin(2).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let every = &mut self.state.chart.trading.all_lines;
+            if sheets(ui, pal, 2, !*every, "Average: one line and one row for each symbol and side") {
+                *every = false;
+            }
+            if sheets(ui, pal, 4, *every, "All: every trade on its own") {
+                *every = true;
+            }
+        });
+    }
+
     /// Open, Pending, Closed, each with its count and the chosen one underlined.
     fn trade_tabs(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let start = ui.cursor().min;
@@ -182,9 +197,7 @@ impl App {
         let tip = if locked { "More. The daily loss limit was reached: no new trades today" } else if armed { "More. Auto close is on" } else { "More: actions on many positions" };
         named(res.on_hover_text(tip), "Actions on many positions");
         if guards {
-            self.trade.guards = true;
-            let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
-            self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
+            self.edit_guards();
         }
         if let Some(kind) = bulk {
             self.open_bulk(kind);
@@ -201,18 +214,6 @@ impl App {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), high), Layout::right_to_left(Align::Center), |ui| {
             self.head_buttons_back(ui, pal, openview::tiles::Card::Trade);
             self.many_menu(ui, pal);
-            if self.trade.tab == Tab::Open {
-                egui::Frame::new().stroke(Stroke::new(1.0, pal.line)).corner_radius(6).inner_margin(2).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // From the right: the pile, then the single sheet.
-                    if sheets(ui, pal, 4, self.trade.prefs.every, "Every trade") {
-                        self.trade.prefs.every = true;
-                    }
-                    if sheets(ui, pal, 2, !self.trade.prefs.every, "One row for each symbol and side") {
-                        self.trade.prefs.every = false;
-                    }
-                });
-            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 self.trade_tabs(ui, pal);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.account_line(ui, pal, account.as_ref()));
@@ -228,8 +229,19 @@ impl App {
                 ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
             });
         }
+        if self.trade.held {
+            egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}  Trading is locked", icon::LOCK_SIMPLE)).font(bold(12.0)).color(AMBER));
+                    if ui.small_button("Unlock").clicked() {
+                        self.ask_unlock();
+                    }
+                });
+            });
+        }
         let turn = motion::Page::start(ui, "trade-tab", match self.trade.tab {
-            Tab::Open => usize::from(self.trade.prefs.every),
+            Tab::Open => usize::from(self.state.chart.trading.all_lines),
             Tab::Pending => 2,
             Tab::Closed => 3,
         });
@@ -273,6 +285,9 @@ impl App {
             ui.add_space(6.0);
             let res = ui.toggle_value(&mut on, RichText::new(text).size(12.0)).on_hover_text("On: every button acts on one press, with no confirmation box. You read a warning first. It switches off when the MetaTrader account changes.");
             if res.changed() {
+                if on {
+                    self.ask_unlock();
+                }
                 self.trade.want_one_click(on);
             }
         }
@@ -314,7 +329,7 @@ impl App {
             ui.label(RichText::new("No open positions. Pick a MetaTrader symbol and press Buy or Sell.").color(pal.mute));
             return None;
         }
-        let every = self.trade.prefs.every;
+        let every = self.state.chart.trading.all_lines;
         let rows: Vec<Group> = if every { self.trade.positions.iter().map(|p| sides::joined(&[p])).collect() } else { sides::groups(&self.trade.positions) };
         let currency = account.map_or("", |a| a.currency.as_str());
         // What matters least goes first where there is little width; symbol, side, profit and

@@ -20,8 +20,7 @@ pub fn short(ctx: &egui::Context) -> bool {
     ctx.viewport_rect().height() < SHORT
 }
 
-/// Popups that change what the chart shows, or list much, sit at the right of a large
-/// screen, so that the chart stays in sight. Questions and small forms stay in the middle.
+/// Popups that list much or change what the chart shows are laid out wide on a large screen.
 pub fn beside(ctx: &egui::Context, id: &str) -> bool {
     matches!(id, "news" | "indicators" | "settings" | "fib" | "colours" | "levels" | "drawing" | "pine") && free(ctx).width() >= SIDE && !short(ctx)
 }
@@ -71,6 +70,23 @@ fn lowest(tops: impl Iterator<Item = f32>) -> usize {
 /// A touch screen: things to press are made for a finger.
 pub fn finger() -> bool {
     cfg!(target_os = "android")
+}
+
+/// Whether the screen was last used by touch, not with a mouse. Until either is used, a phone
+/// counts as touched and a PC as not.
+pub fn by_touch(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("by-touch");
+    let now = ctx.input(|i| {
+        // A finger moves the pointer too, so touch is looked for first.
+        if i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. })) {
+            Some(true)
+        } else {
+            i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. })).then_some(false)
+        }
+    });
+    let touched = now.or_else(|| ctx.data(|d| d.get_temp(id))).unwrap_or_else(finger);
+    ctx.data_mut(|d| d.insert_temp(id, touched));
+    touched
 }
 
 /// The icon and the line under the title, by popup.

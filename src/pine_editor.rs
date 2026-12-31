@@ -14,9 +14,10 @@ pub(super) struct Editor {
 impl App {
     pub(super) fn add_script(&mut self, name: &str) {
         let id = format!("custom:{name}");
-        let studies = &mut self.state.layout.panes[self.active].studies;
-        studies.push(Study::new(&id, Vec::new()));
-        self.views[self.active].dirty = true;
+        let custom = &self.state.custom;
+        let script = custom.iter().find(|c| c.name == name).and_then(|c| c.pine.as_deref());
+        let inputs = script.is_some_and(|src| openview::pine::check(src, &openview::custom::libraries(custom)).is_ok_and(|m| !m.inputs.is_empty()));
+        self.add_study(Study::new(&id, Vec::new()), inputs);
     }
 
     pub(super) fn delete_script(&mut self, name: &str) {
@@ -66,7 +67,7 @@ impl App {
         let Some(mut editor) = self.pine.take() else { return };
         let mut open = true;
         let mut save = false;
-        dialog(ctx, "Pine Script", "pine", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Pine Script", "pine", t, &mut open, |ui| {
             kit::width(ui, 720.0);
             ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));

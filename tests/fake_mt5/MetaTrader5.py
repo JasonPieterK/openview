@@ -50,6 +50,11 @@ def _load():
                 _positions.append(NS(**dict(dict(ticket=5000 + k, symbol="XAUUSD", type=0, volume=0.1, price_open=2000.0, price_current=2000.0, sl=0.0, tp=0.0,
                                                  profit=0.0, swap=0.0, time=int(time.time()) - 3600 + k), **s)))
             _next[0] = 5000 + len(seed)
+        # And past deals: how long ago in seconds, and what each made.
+        if not _deals:
+            for k, (ago, profit) in enumerate(_ctl().get("past", [])):
+                _deals.append(NS(ticket=100 + k, position_id=100 + k, symbol="XAUUSD", type=1, entry=1, volume=0.1, price=2000.0,
+                                 profit=profit, commission=0.0, swap=0.0, time=int(time.time()) - ago))
         return
     _positions[:] = [NS(**p) for p in got["positions"]]
     _deals[:] = [NS(**d) for d in got["deals"]]
@@ -124,12 +129,12 @@ def account_info():
     c = _ctl()
     if c.get("out"):
         return None
-    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
+    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), name=c.get("name", "Demo Account"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
               equity=c.get("balance", 10000.0) + sum(p.profit for p in _positions), margin=0.0, margin_free=c.get("balance", 10000.0), profit=sum(p.profit for p in _positions), trade_mode=0, trade_allowed=True)
 
 
 def terminal_info():
-    return NS(trade_allowed=os.environ.get("FAKE_ALGO", "1") == "1", tradeapi_disabled=False)
+    return NS(trade_allowed=os.environ.get("FAKE_ALGO", "1") == "1", tradeapi_disabled=False, data_path=os.environ.get("FAKE_DATA", ""))
 
 
 _selected = set()

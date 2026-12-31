@@ -1,26 +1,37 @@
 //! Changing the MetaTrader account from inside the app, on this PC or from the phone.
-//! OpenView keeps only account numbers and server names; MetaTrader keeps the passwords.
+//! The list is what the terminal's own journal and OpenView have seen logged in: numbers,
+//! servers and names. MetaTrader keeps the passwords.
 
 use super::*;
 
 /// Accounts remembered, the newest first.
-const KEPT: usize = 12;
+const KEPT: usize = 50;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 pub(crate) struct Known {
     pub login: u64,
     pub server: String,
+    #[serde(default)]
+    pub name: String,
+    /// What it showed when OpenView was last on it, for the dashboard.
+    #[serde(default)]
+    pub balance: f64,
+    #[serde(default)]
+    pub currency: String,
+    #[serde(default)]
+    pub today: f64,
+    /// The day that was, in days since 1970; 0 means never seen.
+    #[serde(default)]
+    pub seen: i64,
 }
 
 #[derive(Default)]
 pub(crate) struct Switching {
     pub open: bool,
-    /// What is typed for another account: number, server, password.
-    typed: [String; 3],
     /// Why the last change was not made.
     error: String,
     /// The terminal has been asked and has not answered.
-    waiting: bool,
+    pub waiting: bool,
     /// PC: the phone's request being done, the last one seen, and the answer for it.
     pub phone: Option<u64>,
     pub asked: u64,
@@ -30,28 +41,49 @@ pub(crate) struct Switching {
     pub pending: Option<(u64, u64, Instant)>,
 }
 
-/// Remember an account the terminal is on.
-pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str) {
-    if login == 0 || all.first().is_some_and(|k| k.login == login && k.server == server) {
+/// Remember an account the terminal is, or has been, on.
+pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str, name: &str) {
+    if login == 0 {
         return;
     }
-    let new = Known { login, server: server.to_string() };
-    if all.contains(&new) {
-        return;
+    if let Some(known) = all.iter_mut().find(|k| k.login == login && k.server == server) {
+        if !name.is_empty() {
+            known.name = name.to_string();
+        }
+    } else if all.len() < KEPT {
+        all.push(Known { login, server: server.to_string(), name: name.to_string(), balance: 0.0, currency: String::new(), today: 0.0, seen: 0 });
     }
-    all.insert(0, new);
-    all.truncate(KEPT);
+}
+
+/// Keep what the account shows now. It changes only when a trade closes or the day turns.
+pub(crate) fn note(all: &mut [Known], a: &openview::mt5::Account, day: i64) {
+    if let Some(k) = all.iter_mut().find(|k| k.login == a.login && k.server == a.server) {
+        (k.balance, k.today, k.seen) = (a.balance, a.day_closed, day);
+        k.currency.clone_from(&a.currency);
+    }
+}
+
+/// The accounts under their servers, both in order: (server, [(number, name)]).
+pub(crate) fn tree(all: &[(u64, String, String)]) -> Vec<(&str, Vec<(u64, &str)>)> {
+    let mut out: std::collections::BTreeMap<&str, Vec<(u64, &str)>> = Default::default();
+    for (login, server, name) in all {
+        out.entry(server).or_default().push((*login, name));
+    }
+    out.values_mut().for_each(|v| v.sort_unstable());
+    out.into_iter().collect()
 }
 
 impl App {
-    /// Ask the terminal for another account. An empty password uses the one it has saved.
-    pub(crate) fn switch_account(&mut self, login: u64, server: &str, password: &str) -> Result<(), &'static str> {
+    /// Ask the terminal for another account it has saved.
+    pub(crate) fn switch_account(&mut self, login: u64, server: &str) -> Result<(), &'static str> {
         if self.trade.busy() {
             return Err("Wait until the orders on their way are answered.");
         }
+        self.ask_unlock();
         // The switches and the lock as they are now.
         self.feeds.guard(self.trade.gate());
-        self.feeds.login(login, server, password)?;
+        // No password goes with it: the terminal uses the one it has saved.
+        self.feeds.login(login, server, "")?;
         self.switching.waiting = true;
         self.switching.error.clear();
         Ok(())
@@ -64,7 +96,6 @@ impl App {
             self.switching.answer = Some((id, ok, why.clone()));
         }
         if ok {
-            self.switching.typed = Default::default();
             self.switching.open = false;
         } else {
             self.switching.error = why.clone();
@@ -94,33 +125,61 @@ impl App {
         self.switching.pc = pc;
     }
 
+    /// The account in use, and all that can be switched to: (number, server, name).
+    pub(super) fn listed_accounts(&self) -> (u64, Vec<(u64, String, String)>) {
+        if cfg!(target_os = "android") {
+            self.switching.pc.as_ref().map_or((0, Vec::new()), |p| {
+                let name = |k: usize| p.names.get(k).cloned().unwrap_or_default();
+                (p.login, p.accounts.iter().enumerate().map(|(k, a)| (a.0, a.1.clone(), name(k))).collect())
+            })
+        } else {
+            (self.trade.account.as_ref().map_or(0, |a| a.login), self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone(), k.name.clone())).collect())
+        }
+    }
+
+    /// Somebody pressed another account.
+    pub(super) fn pick_account(&mut self, login: u64, server: &str) {
+        if self.guard.on() {
+            self.ask_unlock();
+        } else if cfg!(target_os = "android") {
+            let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
+            self.switching.pending = Some((id, login, Instant::now()));
+        } else if let Err(why) = self.switch_account(login, server) {
+            self.switching.error = why.into();
+            self.toast = Some((why.into(), Instant::now()));
+        }
+    }
+
     pub(super) fn accounts_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(t) = dialog_open(ctx, "accounts", self.switching.open) else { return };
         let phone = cfg!(target_os = "android");
-        let (now, accounts) = if phone {
-            self.switching.pc.as_ref().map_or((0, Vec::new()), |p| (p.login, p.accounts.clone()))
-        } else {
-            (self.trade.account.as_ref().map_or(0, |a| a.login), self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone())).collect())
-        };
+        let (now, accounts) = self.listed_accounts();
         let waiting = self.switching.waiting || self.switching.pending.is_some();
-        let (mut open, mut go, mut forget) = (true, None, None);
-        dialog(ctx, "MetaTrader account", "accounts", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        let (mut open, mut go) = (true, None);
+        dialog(ctx, "MetaTrader account", "accounts", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             if accounts.is_empty() {
-                let why = if phone { "On the PC: sign in to OpenView, then switch on Send prices to my phone and Phone can switch account." } else { "Accounts show here once MetaTrader 5 has been on them." };
+                let why = if phone { "On the PC: sign in to OpenView, then switch on Send prices to my phone and Phone can switch account." } else { "Accounts show here once MetaTrader 5 has logged in to them." };
                 ui.label(RichText::new(why).color(pal.mute));
             }
-            for (login, server) in &accounts {
-                ui.horizontal(|ui| {
-                    let text = format!("{login}  ·  {server}");
-                    if ui.add_enabled(!waiting && *login != now, egui::Button::new(text).selected(*login == now).min_size(vec2(260.0, 44.0))).clicked() {
-                        go = Some((*login, server.clone(), String::new()));
-                    }
-                    if !phone && *login != now && named(ui.button(icon::TRASH), &format!("Forget account {login}")).on_hover_text("Take it off this list").clicked() {
-                        forget = Some(*login);
-                    }
-                });
-            }
+            egui::ScrollArea::vertical().max_height(kit::rest(ui) - 40.0).show(ui, |ui| {
+                for (server, logins) in tree(&accounts) {
+                    let here = logins.iter().any(|a| a.0 == now);
+                    let head = RichText::new(format!("{}  {server}", icon::HARD_DRIVES));
+                    let head = if here { head.font(bold(13.0)) } else { head.color(pal.mute) };
+                    egui::CollapsingHeader::new(head).id_salt(server).default_open(true).show(ui, |ui| {
+                        for (login, name) in logins {
+                            let text = if name.is_empty() { format!("{}  {login}", icon::USER) } else { format!("{}  {login}: {name}", icon::USER) };
+                            let mine = login == now;
+                            let text = if mine { RichText::new(text).font(bold(13.0)) } else { RichText::new(text) };
+                            let row = egui::Button::new(text).selected(mine).frame_when_inactive(mine).min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 28.0 })).right_text("");
+                            if ui.add_enabled(!waiting, row).clicked() && !mine {
+                                go = Some((login, server.to_string()));
+                            }
+                        }
+                    });
+                }
+            });
             if waiting {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -130,30 +189,9 @@ impl App {
             if !self.switching.error.is_empty() {
                 ui.label(RichText::new(&self.switching.error).color(pal.down).size(12.0));
             }
-            if !phone {
-                ui.separator();
-                ui.label(RichText::new("Another account").font(bold(13.0)));
-                let [login, server, password] = &mut self.switching.typed;
-                ui.add(egui::TextEdit::singleline(login).hint_text("Account number"));
-                ui.add(egui::TextEdit::singleline(server).hint_text("Server, such as Broker-Demo"));
-                ui.add(egui::TextEdit::singleline(password).hint_text("Password (empty: MetaTrader's saved one)").password(true));
-                let number = login.trim().parse::<u64>().ok();
-                if ui.add_enabled(!waiting && number.is_some() && !server.trim().is_empty(), egui::Button::new("Log in")).clicked() {
-                    go = number.map(|n| (n, server.trim().to_string(), std::mem::take(password)));
-                }
-                ui.label(RichText::new("The password goes to MetaTrader on this PC and is not saved by OpenView. MetaTrader may turn Algo Trading off after a change.").color(pal.mute).size(12.0));
-            }
         });
-        if let Some(login) = forget {
-            self.trade.prefs.accounts.retain(|k| k.login != login);
-        }
-        if let Some((login, server, password)) = go {
-            if phone {
-                let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64);
-                self.switching.pending = Some((id, login, Instant::now()));
-            } else if let Err(why) = self.switch_account(login, &server, &password) {
-                self.switching.error = why.into();
-            }
+        if let Some((login, server)) = go {
+            self.pick_account(login, &server);
         }
         self.switching.open &= open;
     }
@@ -166,13 +204,19 @@ mod tests {
     #[test]
     fn remembers_accounts_once_and_only_so_many() {
         let mut all = Vec::new();
-        for login in [1, 2, 1, 0] {
-            remember(&mut all, login, "A");
+        for (login, name) in [(2, ""), (1, ""), (2, "Demo Account"), (0, "")] {
+            remember(&mut all, login, "B", name);
         }
-        assert_eq!(all.iter().map(|k| k.login).collect::<Vec<_>>(), [2, 1]);
-        for login in 3..40 {
-            remember(&mut all, login, "A");
+        assert_eq!(all.iter().map(|k| (k.login, k.name.as_str())).collect::<Vec<_>>(), [(2, "Demo Account"), (1, "")]);
+        for login in 3..90 {
+            remember(&mut all, login, "A", "");
         }
         assert_eq!(all.len(), KEPT);
+    }
+
+    #[test]
+    fn the_tree_groups_by_server() {
+        let all = [(9, "B".to_string(), String::new()), (3, "A".to_string(), "x".to_string()), (1, "B".to_string(), String::new())];
+        assert_eq!(tree(&all), [("A", vec![(3, "x")]), ("B", vec![(1, ""), (9, "")])]);
     }
 }

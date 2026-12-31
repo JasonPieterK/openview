@@ -226,6 +226,33 @@ fn the_last_gate_holds_by_itself() {
 }
 
 #[test]
+fn locked_for_trading_only_the_charts_stay_in_use_and_no_order_goes() {
+    let mut r = rig("lock-trading");
+    r.fresh();
+    r.frame(vec![]);
+    let ctx = r.ctx.clone();
+    r.app.press_lock(&ctx);
+    r.pin("482139");
+    r.pin("482139");
+    r.app.guard.set_trading_only(true);
+    r.app.press_lock(&ctx);
+    r.frame(vec![]);
+    assert!(r.app.guard.on() && !r.app.guard.full() && !r.app.guard.covers());
+    // The charts take keys; orders, the account and an agent's trading do not go.
+    r.key(egui::Key::T, egui::Modifiers::ALT);
+    assert_eq!(r.app.tool, Some(Tool::Trend));
+    assert!(r.app.trade.held && r.app.trade.blocked() == Some(openview::mt5::LOCKED));
+    assert!(r.app.switch_account(7, "Demo").is_err());
+    assert!(r.app.guard.asking(), "what is locked asks for the PIN");
+    assert!(r.app.guard.refuses("trade").is_some() && r.app.guard.refuses("set_chart").is_none());
+    r.pin("482139");
+    assert!(!r.app.guard.on());
+    assert_eq!(r.orders(), 0);
+    // The choice stays with a new PIN.
+    assert!(openview::lock::Lock::load(&r.app.path).trading_only());
+}
+
+#[test]
 fn locked_it_shows_the_charts_and_takes_nothing_but_the_pin() {
     let mut r = rig("lock");
     r.fresh();
@@ -233,12 +260,12 @@ fn locked_it_shows_the_charts_and_takes_nothing_but_the_pin() {
     let ctx = r.ctx.clone();
     // Before the first PIN the padlock asks for one, twice.
     r.app.press_lock(&ctx);
-    r.pin("4821");
-    r.pin("4822");
+    r.pin("482139");
+    r.pin("482140");
     assert!(!r.app.guard.on(), "the two were not the same");
-    r.pin("4821");
+    r.pin("482139");
     assert!(!r.app.guard.on());
-    r.pin("4821");
+    r.pin("482139");
     assert!(r.app.guard.on());
     assert!(!r.app.guard.covers() || r.app.typed_tf.is_empty(), "the PIN went to nothing else");
     let before = serde_json::to_string(&r.app.state).unwrap();
@@ -270,9 +297,9 @@ fn locked_it_shows_the_charts_and_takes_nothing_but_the_pin() {
     // Still locked in an app started again.
     assert!(openview::lock::Lock::load(&r.app.path).on());
     // The wrong PIN, then the right one.
-    r.pin("1111");
+    r.pin("111111");
     assert!(r.app.guard.on());
-    r.pin("4821");
+    r.pin("482139");
     assert!(!r.app.guard.on() && !openview::lock::Lock::load(&r.app.path).on());
     r.key(egui::Key::T, egui::Modifiers::ALT);
     assert_eq!(r.app.tool, Some(Tool::Trend), "the app takes keys again");

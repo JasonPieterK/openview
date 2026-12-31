@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 pub struct Account {
     pub login: u64,
     pub server: String,
+    /// The account holder's name, as the terminal shows it.
+    pub name: String,
     pub currency: String,
     pub leverage: u64,
     pub balance: f64,
@@ -432,6 +434,11 @@ impl Mixer {
                 }
                 lines.insert(0, (To::Slow, json!({"cmd": "reset"})));
                 (events, lines)
+            }
+            "seen" => {
+                let one = |a: &Value| Some((a[0].as_u64().filter(|&l| l > 0)?, a[1].as_str().filter(|s| !s.is_empty())?.to_string()));
+                let list: Vec<(u64, String)> = v["accounts"].as_array().into_iter().flatten().filter_map(one).collect();
+                (if list.is_empty() { Vec::new() } else { vec![Event::Seen(list)] }, Vec::new())
             }
             "status" => {
                 let up = v["up"] == true;

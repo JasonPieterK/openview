@@ -299,7 +299,6 @@ impl App {
             self.picking_last = match mode {
                 Picking::Main => "Choose symbol",
                 Picking::Watch => "Add to market watch",
-                Picking::Compare => "Compare with",
             };
         }
         let Some(t) = dialog_open(ctx, "symbols", self.picking.is_some()) else {
@@ -313,7 +312,7 @@ impl App {
         let found = std::mem::take(&mut self.found);
         let title = self.picking_last;
         let mut tab = self.kind_tab;
-        dialog(ctx, title, "symbols", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
+        dialog(ctx, title, "symbols", t, &mut open, |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(540.0));
             let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search, e.g. BTC, gold or EURUSD", icon::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
             if self.picking.is_some() {
@@ -424,7 +423,6 @@ impl App {
                         self.state.watch.push(s);
                     }
                 }
-                Some(Picking::Compare) => self.state.layout.panes[self.active].compare = Some(s),
                 _ => self.set_symbol(s),
             }
             open = false;

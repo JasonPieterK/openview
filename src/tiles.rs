@@ -1,4 +1,4 @@
-//! The window's cards: tools at the left, watchlist and order ticket at the right, positions along the
+//! The window's cards: tools at the left, order ticket and watchlist at the right, positions along the
 //! bottom, charts in the room between. The places are fixed; only their sizes change.
 //! A split shares its room between its children, so no card can ever lie over another.
 
@@ -99,7 +99,7 @@ impl Node {
         let row = |a, b| split(false, vec![(1.0, only(Card::Chart(a))), (1.0, only(Card::Chart(b)))]);
         let charts = split(true, vec![(1.0, row(0, 1)), (1.0, row(2, 3))]);
         // Shares are the pixels of a usual window, so they come out near these sizes.
-        let right = split(false, vec![(1120.0, charts), (270.0, only(Card::Watch)), (270.0, only(Card::Order))]);
+        let right = split(false, vec![(1120.0, charts), (270.0, only(Card::Order)), (270.0, only(Card::Watch))]);
         let above = split(false, vec![(1.0, only(Card::Tools)), (1.0, right)]);
         split(true, vec![(630.0, above), (TRADE_FLAT, only(Card::Trade))])
     }
@@ -119,6 +119,7 @@ impl Node {
         let standard = Node::standard();
         self.drop_old();
         self.add_order();
+        self.order_first();
         if self.like(&standard) && self.valid() { self } else { standard }
     }
 
@@ -155,7 +156,7 @@ impl Node {
         }
     }
 
-    /// A tree from before the order ticket gets it, right of the watchlist.
+    /// A tree from before the order ticket gets it, left of the watchlist.
     fn add_order(&mut self) {
         let mut all = Vec::new();
         self.leaves(&mut all);
@@ -167,8 +168,19 @@ impl Node {
     fn beside_watch(&mut self) {
         let Node::Split { down, kids } = self else { return };
         match kids.iter().position(|k| k.node == only(Card::Watch)) {
-            Some(at) if !*down => kids.insert(at + 1, Kid { share: 270.0, node: only(Card::Order) }),
+            Some(at) if !*down => kids.insert(at, Kid { share: 270.0, node: only(Card::Order) }),
             _ => kids.iter_mut().for_each(|k| k.node.beside_watch()),
+        }
+    }
+
+    /// The watchlist and the ticket once stood the other way round; they change places,
+    /// each keeping its width.
+    fn order_first(&mut self) {
+        let Node::Split { down, kids } = self else { return };
+        let find = |c| kids.iter().position(|k| k.node == only(c));
+        match (find(Card::Watch), find(Card::Order)) {
+            (Some(watch), Some(order)) if !*down && watch < order => kids.swap(watch, order),
+            _ => kids.iter_mut().for_each(|k| k.node.order_first()),
         }
     }
 
@@ -392,15 +404,35 @@ mod tests {
     }
 
     #[test]
-    fn the_order_ticket_stands_at_the_right_edge() {
+    fn the_order_ticket_stands_beside_the_chart() {
         let with = |c: Card| if matches!(c, Card::Chart(1..)) { 0.0 } else { 1.0 };
         for wide in [1280.0, 1600.0, 2560.0] {
             let window = [0.0, 0.0, wide, 820.0];
-            let [l, _, r, _] = at(&Node::standard(), window, &with, &strips, Card::Order);
-            assert_eq!((l, r), (wide - 276.0, wide));
             let [l, _, r, _] = at(&Node::standard(), window, &with, &strips, Card::Watch);
-            assert!(r - l >= 200.0 && r == wide - 276.0 - GAP);
+            assert!(r - l >= 200.0 && (r - wide).abs() < 0.01);
+            let [ol, _, or, _] = at(&Node::standard(), window, &with, &strips, Card::Order);
+            assert!((or - (l - GAP)).abs() < 0.01 && (or - ol - 276.0).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn a_saved_arrangement_changes_places_and_keeps_its_widths() {
+        let mut was = Node::standard();
+        fn back(n: &mut Node) {
+            let Node::Split { kids, .. } = n else { return };
+            match kids.iter().position(|k| k.node == only(Card::Order)) {
+                Some(at) => {
+                    kids.swap(at, at + 1);
+                    kids[at].share = 333.0;
+                }
+                None => kids.iter_mut().for_each(|k| back(&mut k.node)),
+            }
+        }
+        back(&mut was);
+        assert!(was != Node::standard());
+        let now = was.settled();
+        assert!(now.like(&Node::standard()));
+        assert!(serde_json::to_string(&now).unwrap().contains("333"));
     }
 
     #[test]

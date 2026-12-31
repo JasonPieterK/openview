@@ -1096,7 +1096,7 @@ pub static ALL: &[Indicator] = &[
     // Timeframe: 1 Auto, 2 Daily, 3 Weekly, 4 Monthly, 5 Yearly, 6 1H, 7 4H (see
     // `structure::PIVOT_LOCKS`). The chart swaps in the locked timeframe's own candles where it
     // has them (`pivots_locked`); here the chart's candles are grouped instead.
-    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0), ("Show names", 1.0)], |b, p| {
+    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0), ("Show names", 1.0), ("Names side", 1.0), ("Names size", 1.0)], |b, p| {
         let every = match n(p[0]) { k @ 2..=7 => k - 1, _ => 0 };
         // Rounding: 1 to cents like a hand-kept sheet, 2 none (TradingView).
         structure::pivots_chart(b, every, n(p[1]), n(p[2]), p[3] < 1.5)

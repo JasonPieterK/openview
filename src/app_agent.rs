@@ -292,9 +292,6 @@ impl App {
         if let Some(v) = a["percent"].as_bool() {
             p.percent = v;
         }
-        if let Some(c) = a["compare"].as_str() {
-            p.compare = (!c.is_empty()).then(|| Symbol::new(source.unwrap_or_else(|| source_of(c)), c));
-        }
         if let Some(n) = a["bars"].as_f64() {
             let v = &mut self.views[i];
             let width = (v.visible.1 - v.visible.0) as f32 * v.bar_w;
@@ -544,14 +541,14 @@ impl App {
         let mut undo = false;
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "OpenView.exe".into());
         let command = format!("claude mcp add openview -- \"{exe}\" --mcp");
-        dialog(ctx, "Agent control", "agent", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Agent control", "agent", t, &mut open, |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
                 kit::card(ui, |ui| kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control));
                 help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
             if !cfg!(target_os = "android") {
-                ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                ui.add_enabled(self.state.agent_control && !self.trade.held, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
                     .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
                 ui.horizontal(|ui| {
                     ui.label("Largest order it may send (lots)");

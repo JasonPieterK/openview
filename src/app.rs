@@ -15,6 +15,7 @@ use openview::indicators::inputs::{Kind as Kinds, Spec};
 use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
 use openview::tiles::Card;
+use openview::watch::{Line, Spot};
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -24,7 +25,6 @@ use std::time::{Duration, Instant};
 enum Picking {
     Main,
     Watch,
-    Compare,
 }
 
 pub struct App {
@@ -122,6 +122,8 @@ pub struct App {
     indicators_open: bool,
     category: &'static str,
     editing: Option<usize>,
+    /// The indicator whose inputs are being asked before it is added: its chart and place.
+    adding: Option<(usize, usize)>,
     editing_tab: usize,
     alert_open: bool,
     alert_price: String,
@@ -136,7 +138,7 @@ pub struct App {
     /// Which dialogs were open last frame.
     shown: u32,
     /// Theme blend and motion flag last applied to the style.
-    styled: (f32, bool, String),
+    styled: (f32, String),
     /// Last tick per symbol: when and in which direction.
     ticks: HashMap<Symbol, (Instant, bool)>,
     /// When each symbol's first price came in, to tell a price that stands still.
@@ -281,11 +283,8 @@ enum Extra {
     Tools,
     Theme,
     Tags,
-    Ticket,
     Layouts,
     Setup,
-    Percent,
-    Log,
 }
 
 /// How many of the top bar's extras fit beside the gear, most wanted first. Once one
@@ -557,14 +556,12 @@ fn dialog_open(ctx: &egui::Context, id: &str, on: bool) -> Option<f32> {
 fn dialog_from(ctx: &egui::Context, id: &str) -> motion::From {
     if kit::phone(ctx) {
         motion::From::Below
-    } else if kit::beside(ctx, id) {
-        motion::From::Right
     } else {
         motion::From::Point(ctx.data(|d| d.get_temp(egui::Id::unique((id, "origin")))).unwrap_or(ctx.content_rect().center()))
     }
 }
 
-fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
+fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let phone = kit::phone(ctx);
     let short = kit::short(ctx);
     let mut frame = egui::Frame::window(&ctx.global_style()).inner_margin(if short { 10 } else { 16 });
@@ -582,28 +579,29 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         frame.corner_radius.sw = 0;
         frame.corner_radius.se = 0;
     }
-    if blur::ready(ctx) && blur_on(ctx) {
-        frame.fill = frame.fill.gamma_multiply(theme::GLASS);
-    }
+    // A little of the window shows through; with nothing blurred behind it, only a very little.
+    frame.fill = frame.fill.gamma_multiply(if blur::ready(ctx) && blur_on(ctx) { theme::GLASS } else { 0.94 });
     let clear = from.opacity(t);
     let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect();
-    let free = kit::free(ctx);
-    let side = kit::beside(ctx, id);
     let (anchor, at) = if phone {
         (Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
     } else if short {
         // A low screen gives the box all of its height.
         (Align2::CENTER_TOP, vec2(0.0, 4.0))
-    } else if side {
-        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0, free.top() - screen.top() + 8.0))
     } else {
-        (anchor, vec2(0.0, y))
+        (Align2::CENTER_CENTER, vec2(0.0, 0.0))
     };
+    // Where the person dragged it to, from where it would be; a phone's sheet stays put.
+    let moved_id = egui::Id::unique((id, "moved"));
+    let mut moved: egui::Vec2 = if phone { egui::Vec2::ZERO } else { ctx.data(|d| d.get_temp(moved_id)).unwrap_or_default() };
+    let last = ctx.memory(|m| m.area_rect(egui::Id::unique(id)));
+    let bounds = screen;
+    let at = at + moved;
     let screen = screen.size();
     // The frame and the header take the rest.
-    let high = if side { free.height() - 110.0 } else { screen.y - if short { 90.0 } else { 130.0 } };
+    let high = screen.y - if short { 90.0 } else { 130.0 };
     kit::set_room(ctx, high);
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
@@ -616,6 +614,15 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .anchor(anchor, at)
         .show(ctx, |ui| {
             ui.set_opacity(clear);
+            // The strip along the top drags it. Laid down first, so the buttons on it stay buttons.
+            if let Some(rect) = last.filter(|_| !phone) {
+                let strip = Rect::from_min_size(rect.min, vec2(rect.width(), if title.is_empty() { 40.0 } else { 64.0 }));
+                let res = ui.interact(strip, moved_id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+                if res.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    moved += res.drag_delta();
+                }
+            }
             if phone {
                 ui.set_width(screen.x - 32.0);
             }
@@ -636,6 +643,12 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             });
         });
     if let Some(window) = shown {
+        // Never dragged off the screen: what would stick out is given back.
+        let r = window.response.rect;
+        let back = |low: f32, high: f32| if low < 0.0 { -low } else if high < 0.0 { high } else { 0.0 };
+        moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
+        moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
+        ctx.data_mut(|d| d.insert_temp(moved_id, moved));
         let by = motion::opened(ctx, window.response.layer_id, window.response.rect, from, t);
         if blur_on(ctx) {
             blur::paint(ctx, by * window.response.rect, radius, clear);
@@ -660,7 +673,7 @@ impl App {
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
-        theme::apply(&cc.egui_ctx, light, state.motion, &state.look, state.compact, state.corners);
+        theme::apply(&cc.egui_ctx, light, true, &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let trade = trade::Trading::load(&path);
         let pace = std::sync::Arc::new(crate::pace::Pace::new());
@@ -747,6 +760,7 @@ impl App {
             indicators_open: false,
             category: "All",
             editing: None,
+            adding: None,
             editing_tab: 0,
             alert_open: false,
             alert_price: String::new(),
@@ -757,7 +771,7 @@ impl App {
             speed: 1.0,
             last_deal: None,
             shown: 0,
-            styled: (-1.0, false, String::new()),
+            styled: (-1.0, String::new()),
             ticks: HashMap::new(),
             first_quote: HashMap::new(),
             toast_shown: (None, None),
@@ -867,9 +881,15 @@ impl App {
                 }
                 Event::Specs(list) => self.specs(list),
                 Event::Login(ok, why) => self.logged_in(ok, why),
+                Event::Seen(list) => {
+                    for (login, server) in list {
+                        accounts::remember(&mut self.trade.prefs.accounts, login, &server, "");
+                    }
+                }
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
-                    accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server);
+                    accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
+                    accounts::note(&mut self.trade.prefs.accounts, &a, chrono::Utc::now().timestamp() / 86_400);
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -933,7 +953,7 @@ impl App {
     fn wishes(&mut self) {
         let mut charts: Vec<Key> = Vec::new();
         for p in self.state.layout.panes.iter().take(self.state.layout.count) {
-            for s in std::iter::once(&p.symbol).chain(p.compare.as_ref()) {
+            for s in std::iter::once(&p.symbol) {
                 let key = (s.clone(), p.tf);
                 if !charts.contains(&key) {
                     charts.push(key);
@@ -980,14 +1000,6 @@ impl App {
         for k in self.agent_charts() {
             if !charts.contains(k) {
                 charts.push(k.clone());
-            }
-        }
-        if self.home {
-            for s in self.home_symbols() {
-                let key = (s, home::SPARK_TF);
-                if !charts.contains(&key) {
-                    charts.push(key);
-                }
             }
         }
         // Recent series stay cached: a fast switch away and back may not reload them.
@@ -1041,8 +1053,6 @@ impl App {
                     if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                         self.settings = self.settings.is_none().then_some(self.settings_page);
                     }
-                    self.panel_button(ui, pal, Card::Watch, false);
-                    self.panel_button(ui, pal, Card::Trade, false);
                     let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                     if tool_button(ui, pal, glyph, tip, false) {
                         self.state.dark = !self.state.dark;
@@ -1091,10 +1101,6 @@ impl App {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            if named(ui.button(label(icon::GIT_DIFF, "Compare")).on_hover_text("Compare"), "Compare").clicked() {
-                self.picking = Some(Picking::Compare);
-                self.query.clear();
-            }
             if named(ui.button(label(icon::BELL, "Alert")).on_hover_text("Price alert"), "Price alert").clicked() {
                 self.alert_open = true;
                 let key = self.key(i);
@@ -1108,13 +1114,16 @@ impl App {
                 v.playing = false;
                 v.dirty = true;
             }
+            // The phone has this in its own menu.
+            if !cfg!(target_os = "android") {
+                self.every_switch(ui, pal);
+            }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 11] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            const WANTED: [Extra; 8] = [Watchlist, Positions, Order, Tools, Theme, Layouts, Setup, Tags];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
-                Percent => 36.0,
                 _ => 42.0,
             });
             let shown = &WANTED[..fitting(ui.available_width(), &widths)];
@@ -1122,7 +1131,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 11] = [Order, Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                const ORDER: [Extra; 8] = [Order, Watchlist, Positions, Tools, Theme, Tags, Layouts, Setup];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1132,13 +1141,7 @@ impl App {
                             self.top_extra(ui, pal, e, true, roomy);
                         }
                     });
-                    let p = &self.state.layout.panes[self.active];
-                    let hides = p.log && !shown.contains(&Log) || p.percent && !shown.contains(&Percent);
-                    if hides {
-                        ui.painter().circle_filled(more.response.rect.right_top() + vec2(-5.0, 5.0), 3.0, pal.accent);
-                    }
-                    let tip = if hides { "More. A percent or logarithmic scale is on." } else { "More" };
-                    named(more.response.on_hover_text(tip), tip);
+                    named(more.response.on_hover_text("More"), "More");
                 }
             });
         });
@@ -1146,7 +1149,6 @@ impl App {
 
     /// One of the top bar's extras: a button in the bar, or a row in the "more" menu.
     fn top_extra(&mut self, ui: &mut egui::Ui, pal: Palette, extra: Extra, menu: bool, roomy: bool) {
-        let i = self.active;
         let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
         let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
         match extra {
@@ -1164,11 +1166,6 @@ impl App {
                 let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
                 self.state.hide_tags ^= hit;
             }
-            Extra::Ticket => {
-                let hidden = self.state.hide_ticket;
-                let hit = if menu { item(ui, icon::ARROWS_DOWN_UP, &format!("{} buy and sell", verb(hidden))) } else { tool_button(ui, pal, icon::ARROWS_DOWN_UP, "Hide or show the chart's buy and sell buttons", !hidden) };
-                self.state.hide_ticket ^= hit;
-            }
             Extra::Layouts => {
                 let face = if menu { RichText::new(format!("{}  Layouts", icon::LAYOUT)) } else { RichText::new(icon::LAYOUT).size(18.0) };
                 let res = ui.menu_button(face, |ui| self.layouts_menu(ui)).response;
@@ -1179,16 +1176,6 @@ impl App {
                 let res = ui.menu_button(face, |ui| self.setup_menu(ui)).response;
                 named(res.on_hover_text("My setup, structure and zones"), "My setup");
             }
-            Extra::Percent => {
-                let p = &mut self.state.layout.panes[i];
-                let face = if menu { "%  Percent scale" } else { "%" };
-                named(ui.toggle_value(&mut p.percent, face).on_hover_text("Percent scale"), "Percent scale");
-            }
-            Extra::Log => {
-                let p = &mut self.state.layout.panes[i];
-                let face = if menu { "Logarithmic scale" } else { "Log" };
-                named(ui.toggle_value(&mut p.log, face).on_hover_text("Logarithmic scale"), "Logarithmic scale");
-            }
         }
     }
 
@@ -1198,7 +1185,6 @@ impl App {
                 self.set_count(n);
             }
         }
-        motion::check(ui, &mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
@@ -1342,12 +1328,74 @@ impl App {
         self.top.clone()
     }
 
-    /// The market watch as listed: gold, bitcoin and US oil, then the rest in the person's order.
+    /// The pinned symbols: the person's own, or gold, bitcoin and US oil.
+    pub(super) fn pins(&self) -> Vec<Symbol> {
+        self.state.pins.clone().unwrap_or_else(|| self.locked())
+    }
+
+    /// All the watchlist holds, the three that are always watched with it.
+    fn watched(&self) -> Vec<Symbol> {
+        let mut all = self.locked();
+        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !all.contains(s)).cloned().collect();
+        all.extend(rest);
+        all
+    }
+
+    fn watch_lines(&self) -> Vec<Line> {
+        openview::watch::lines(&self.watched(), &self.pins(), &self.state.folders)
+    }
+
+    /// The market watch as listed, without the folders' heads and what a shut one hides.
     pub(super) fn watch_rows(&self) -> Vec<Symbol> {
-        let mut rows = self.locked();
-        let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
-        rows.extend(rest);
-        rows
+        self.watch_lines().into_iter().filter_map(|l| if let Line::Row(s, _) = l { Some(s) } else { None }).collect()
+    }
+
+    fn pin(&mut self, s: &Symbol) {
+        let mut pins = self.pins();
+        match pins.iter().position(|p| p == s) {
+            Some(at) => _ = pins.remove(at),
+            None => pins.push(s.clone()),
+        }
+        self.state.pins = Some(pins);
+    }
+
+    fn move_watched(&mut self, held: &Symbol, spot: &Spot) {
+        // The three are not in the person's own list until they are moved.
+        if !self.state.watch.contains(held) {
+            self.state.watch.push(held.clone());
+        }
+        let before = self.pins();
+        let mut pins = before.clone();
+        openview::watch::drop(held, spot, &mut self.state.watch, &mut pins, &mut self.state.folders);
+        if pins != before {
+            self.state.pins = Some(pins);
+        }
+    }
+
+    /// A folder's head: its name, pressed to open or shut; renamed or deleted from its menu.
+    fn folder_head(&mut self, ui: &mut egui::Ui, pal: Palette, k: usize, held: bool) -> Rect {
+        let Some(f) = self.state.folders.get(k) else { return Rect::NOTHING };
+        let (name, shut, count) = (f.name.clone(), f.shut, f.symbols.len());
+        let tall = if kit::finger() { 40.0 } else { 26.0 };
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::click());
+        if held && ui.rect_contains_pointer(r) {
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+        }
+        let caret = if shut { icon::CARET_RIGHT } else { icon::CARET_DOWN };
+        ui.painter().text(r.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{caret}  {}  {name}", icon::FOLDER), bold(12.0), pal.ink);
+        ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), theme::ui_font(11.5), pal.mute);
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folder {name}")));
+        if res.clicked() {
+            self.state.folders[k].shut = !shut;
+        }
+        res.context_menu(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.state.folders[k].name).desired_width(140.0));
+            if ui.button(format!("{}  Delete folder", icon::TRASH)).on_hover_text("Its symbols stay in the list").clicked() {
+                self.state.folders.remove(k);
+                ui.close();
+            }
+        });
+        r
     }
 
     /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
@@ -1366,33 +1414,50 @@ impl App {
     fn watchlist(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let mut pick = None;
         let mut remove = None;
-        let mut moved: Option<(Symbol, Symbol)> = None;
+        let mut moved: Option<Spot> = None;
+        let mut pinned = None;
+        let mut into = None;
         let current = self.state.layout.panes[self.active].symbol.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let locked = self.locked();
-            let rows = self.watch_rows();
-            let shown: Vec<bool> = rows.iter().map(|s| self.available(s)).collect();
-            let paths: Vec<String> = rows.iter().map(|s| self.path_of(s).to_string()).collect();
-            for (i, s) in rows.iter().enumerate() {
-                // Bitcoin is locked before its first price arrives.
-                if !shown[i] {
+            let pins = self.pins();
+            let lines = self.watch_lines();
+            let last_pin = lines.iter().take_while(|l| matches!(l, Line::Row(s, None) if pins.contains(s))).count().checked_sub(1);
+            let top = ui.cursor().top();
+            for (i, line) in lines.iter().enumerate() {
+                let (s, folder) = match line {
+                    Line::Row(s, folder) => (s, *folder),
+                    Line::Head(k) => {
+                        let holding = ui.ctx().data(|d| d.get_temp::<Symbol>(egui::Id::unique("watch-drag"))).is_some();
+                        let r = self.folder_head(ui, pal, *k, holding);
+                        if holding && ui.rect_contains_pointer(r) {
+                            into = Some(*k);
+                        }
+                        continue;
+                    }
+                };
+                // Bitcoin is watched before its first price arrives.
+                if !self.available(s) {
                     continue;
                 }
+                let path = self.path_of(s).to_string();
+                let is_pinned = pins.contains(s);
+                let indent = if folder.is_some() { 14.0 } else { 0.0 };
                 let closing = self.leaving.as_ref().filter(|l| l.0 == *s).map_or(0.0, |l| motion::entered(ui.ctx(), l.1.elapsed().as_secs_f32(), motion::CLOSE));
                 if closing >= 1.0 {
                     remove = Some(s.clone());
                 }
                 let tall = if kit::finger() { 44.0 } else { 38.0 };
                 let (slot, res) = ui.allocate_exact_size(vec2(ui.available_width(), tall * (1.0 - closing)), Sense::click_and_drag());
-                let fixed = locked.contains(s);
-                if res.drag_started() && !fixed {
+                if res.drag_started() {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-drag"), s.clone()));
                 }
                 let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
                 if let Some(held) = &held {
                     // The row under the pointer is where the held one goes.
-                    if held != s && !fixed && ui.rect_contains_pointer(slot) {
-                        moved = Some((held.clone(), s.clone()));
+                    if held != s && ui.rect_contains_pointer(slot) {
+                        // Above the middle of the very first row is the top: that pins.
+                        let first = slot.top() <= top + 1.0 && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.y < slot.center().y);
+                        moved = Some(if first { Spot::Top } else { Spot::Before(s.clone()) });
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
@@ -1404,7 +1469,7 @@ impl App {
                 let at = motion::follow(ui.ctx(), egui::Id::unique(("watch-y", s)), target.into(), if me { 30.0 } else { 14.0 }) as f32;
                 let lift = motion::presence(ui.ctx(), egui::Id::unique(("watch-lift", s)), me);
                 let grow = 1.0 + 0.05 * lift;
-                let rect = Rect::from_center_size(pos2(slot.center().x, ui.min_rect().top() + at + slot.height() / 2.0), slot.size() * grow);
+                let rect = Rect::from_center_size(pos2(slot.center().x + indent / 2.0, ui.min_rect().top() + at + slot.height() / 2.0), (slot.size() - vec2(indent, 0.0)) * grow);
                 // The held row is painted over its neighbours and may spill a little.
                 let mut p = if lift > 0.0 {
                     ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("watch-held"))).with_clip_rect(ui.clip_rect().expand(10.0))
@@ -1428,7 +1493,7 @@ impl App {
                     let color = if up { pal.up } else { pal.down };
                     p.rect_filled(rect.shrink2(vec2(2.0, 3.0)), 4.0, color.gamma_multiply(0.22 * fade));
                 }
-                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &paths[i]);
+                self.marks.paint(&p, rect.left_center() + vec2(16.0, 0.0), s, &path);
                 // The name and the line under it stop short of the figures at the right.
                 let quote = self.quotes.get(s).copied();
                 let figure = |text: String, size: f32| p.layout_no_wrap(text, mono(size), pal.ink).size().x;
@@ -1442,16 +1507,16 @@ impl App {
                     p.layout_job(job)
                 };
                 p.galley(rect.left_top() + vec2(32.0, 5.0), cut(s.name.clone(), bold(13.0 * grow), pal.ink, last_wide), pal.ink);
-                let closed = self.market_closed(s, &paths[i]);
+                let closed = self.market_closed(s, &path);
                 let note = if closed { "Market closed" } else { src_name(s.src) };
-                let under = if fixed { format!("{}  {note}", icon::LOCK_SIMPLE) } else { note.to_string() };
+                let under = note.to_string();
                 // Amber dark enough to read on a light theme.
                 let amber = if self.state.dark { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) };
                 let color = if closed { amber } else { pal.mute };
                 let under = cut(under, theme::ui_font(11.5 * grow), color, change_wide);
                 p.galley(rect.left_bottom() + vec2(32.0, -4.0 - under.size().y), under, color);
-                // A line under the three that stay on top.
-                if fixed && rows.get(i + 1).is_some_and(|next| !locked.contains(next)) {
+                // A line under the pinned ones.
+                if last_pin == Some(i) && i + 1 < lines.len() {
                     p.hline(rect.x_range().shrink(8.0), rect.bottom(), Stroke::new(1.0, pal.mute.gamma_multiply(0.35)));
                 }
                 match self.quotes.get(s) {
@@ -1468,34 +1533,69 @@ impl App {
                 }
                 if me {
                     p.rect_stroke(rect, 8.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
-                } else if res.hovered() && !fixed {
-                    p.text(rect.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, theme::ui_font(13.0), pal.mute.gamma_multiply(0.6));
                 }
                 res.widget_info(|| {
                     let quote = self.quotes.get(s).map_or_else(|| "no data".to_string(), |&(last, change)| format!("{}, {change:+.2}%", price(last)));
                     let shut = if closed { ", market closed" } else { "" };
                     egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {quote}{shut}", s.name))
                 });
-                if res.clicked() {
+                // The pin: always on a pinned row and under a finger, else under the pointer.
+                let mut on_pin = false;
+                if !me && (is_pinned || kit::finger() || ui.rect_contains_pointer(slot)) {
+                    let side = if kit::finger() { 40.0 } else { 22.0 };
+                    let r = Rect::from_center_size(rect.center() + vec2(8.0, 0.0), vec2(side, side));
+                    let pin = ui.interact(r, egui::Id::unique(("watch-pin", s)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let ink = if is_pinned { pal.accent } else { pal.mute.gamma_multiply(0.7) };
+                    p.text(r.center(), Align2::CENTER_CENTER, icon::PUSH_PIN, theme::ui_font(13.0), ink);
+                    let what = if is_pinned { "Unpin" } else { "Pin to the top" };
+                    pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{what} {}", s.name)));
+                    on_pin = pin.hovered();
+                    if pin.on_hover_text(what).clicked() {
+                        pinned = Some(s.clone());
+                    }
+                }
+                if res.clicked() && !on_pin {
                     pick = Some(s.clone());
                 }
-                if !fixed {
-                    res.context_menu(|ui| {
-                        if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
-                            self.leaving = Some((s.clone(), Instant::now()));
+                res.context_menu(|ui| {
+                    let what = if is_pinned { "Unpin" } else { "Pin to the top" };
+                    if ui.button(format!("{}  {what}", icon::PUSH_PIN)).clicked() {
+                        pinned = Some(s.clone());
+                        ui.close();
+                    }
+                    for (k, f) in self.state.folders.iter().enumerate().filter(|f| Some(f.0) != folder) {
+                        if ui.button(format!("{}  Move to {}", icon::FOLDER, f.name)).clicked() {
+                            into = Some(k);
+                            moved = Some(Spot::Into(k));
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("watch-move"), s.clone()));
+                            ui.close();
                         }
-                    });
-                }
+                    }
+                    if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
+                        self.leaving = Some((s.clone(), Instant::now()));
+                        ui.close();
+                    }
+                });
             }
         });
         if let Some(s) = pick {
             self.set_symbol(s);
         }
-        if let Some((held, over)) = moved {
-            let at = |s: &Symbol| self.state.watch.iter().position(|x| x == s);
-            if let (Some(from), Some(to)) = (at(&held), at(&over)) {
-                let row = self.state.watch.remove(from);
-                self.state.watch.insert(to.min(self.state.watch.len()), row);
+        if let Some(s) = pinned {
+            self.pin(&s);
+        }
+        // Over a row it moves at once; into a folder, when it is let go there or picked from
+        // the menu.
+        let held: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-drag")));
+        let from_menu: Option<Symbol> = ui.ctx().data(|d| d.get_temp(egui::Id::unique("watch-move")));
+        ui.ctx().data_mut(|d| d.remove::<Symbol>(egui::Id::unique("watch-move")));
+        if let (Some(s), Some(spot)) = (from_menu, &moved) {
+            self.move_watched(&s, spot);
+        } else if let Some(s) = held {
+            if let Some(k) = into.filter(|_| ui.input(|i| i.pointer.any_released())) {
+                self.move_watched(&s, &Spot::Into(k));
+            } else if let Some(spot) = moved {
+                self.move_watched(&s, &spot);
             }
         }
         if ui.input(|i| !i.pointer.any_down()) {
@@ -1503,6 +1603,10 @@ impl App {
         }
         if let Some(gone) = remove {
             self.state.watch.retain(|s| *s != gone);
+            if let Some(pins) = &mut self.state.pins {
+                pins.retain(|s| *s != gone);
+            }
+            self.state.folders.iter_mut().for_each(|f| f.symbols.retain(|s| *s != gone));
             if gone.src == Source::Mt5 {
                 // The list mirrors MetaTrader's Market Watch, so it goes there too.
                 self.feeds.select(&gone.name, false);
@@ -1530,17 +1634,28 @@ impl App {
                     self.alerts_menu(ui, waiting);
                     let lock = egui::Button::new(RichText::new(icon::LOCK_SIMPLE).size(15.0)).min_size(vec2(44.0, 0.0));
                     if named(ui.add(lock).on_hover_text("Lock"), "Lock OpenView").clicked() {
-                        self.press_lock(&ctx);
+                        if self.guard.on() {
+                            self.ask_unlock();
+                        } else {
+                            self.press_lock(&ctx);
+                        }
                     }
                     return;
                 }
-                if ui.button(RichText::new(format!("{}  Lock", icon::LOCK_SIMPLE)).size(12.0)).on_hover_text("Child lock: the charts stay live, nothing can be pressed until the PIN is typed").clicked() {
-                    self.press_lock(&ctx);
+                // Shown while only trading is locked, the same button opens it again.
+                let shut = self.guard.on();
+                let (face, tip) = if shut { ("Unlock", "Trading is locked: type the PIN to open it") } else { ("Lock", "Child lock: what it holds is chosen in Settings") };
+                if ui.button(RichText::new(format!("{}  {face}", icon::LOCK_SIMPLE)).size(12.0)).on_hover_text(tip).clicked() {
+                    if shut {
+                        self.ask_unlock();
+                    } else {
+                        self.press_lock(&ctx);
+                    }
                 }
                 if ui.button(RichText::new(format!("{}  Account", icon::USER_CIRCLE)).size(12.0)).on_hover_text("Sign in to keep your devices in step").clicked() {
                     self.account_open = !self.account_open;
                 }
-                if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
+                if !cfg!(target_os = "android") && !self.home && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
                     self.flip(Card::Trade);
                 }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;
@@ -1622,7 +1737,7 @@ impl App {
         let Some(t) = dialog_open(ctx, "indicators", self.indicators_open) else { return };
         let mut open = true;
         let edit: Option<usize> = None;
-        dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
+        dialog(ctx, "Indicators", "indicators", t, &mut open, |ui| {
             let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
             ui.set_width(width);
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
@@ -1769,8 +1884,7 @@ impl App {
                                 let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
                                 // A chart takes any number of indicators.
                                 if ui.add_sized(room, row).clicked() {
-                                    self.state.layout.panes[self.active].studies.push(Study::standard(ind.id));
-                                    self.views[self.active].dirty = true;
+                                    self.add_study(Study::standard(ind.id), !ind.params.is_empty() || openview::indicators::specs(ind.id).is_some());
                                 }
                             });
                         });
@@ -1790,8 +1904,38 @@ impl App {
         }
     }
 
+    /// Puts an indicator on the active chart. One with inputs shows them first, and is on
+    /// the chart only once they are taken.
+    pub(super) fn add_study(&mut self, mut study: Study, ask: bool) {
+        self.views[self.active].dirty = true;
+        let studies = &mut self.state.layout.panes[self.active].studies;
+        if ask {
+            study.off = true;
+            self.adding = Some((self.active, studies.len()));
+            self.editing = Some(studies.len());
+            self.editing_tab = 0;
+            self.indicators_open = false;
+        }
+        studies.push(study);
+    }
+
+    /// Inputs closed without Add: the indicator goes again.
+    fn drop_unadded(&mut self) {
+        let Some((pane, k)) = self.adding.filter(|a| self.editing != Some(a.1) || self.active != a.0) else { return };
+        let studies = &mut self.state.layout.panes[pane].studies;
+        if studies.get(k).is_some_and(|s| s.off) {
+            studies.remove(k);
+            self.views[pane].dirty = true;
+        }
+        self.adding = None;
+        if self.editing == Some(k) {
+            self.editing = None;
+        }
+    }
+
     /// An indicator's Inputs, Style and Visibility, as on TradingView.
     fn settings_window(&mut self, ctx: &egui::Context) {
+        self.drop_unadded();
         let Some(t) = dialog_open(ctx, "settings", self.editing.is_some()) else { return };
         self.editing_last = self.editing.unwrap_or(self.editing_last);
         let i = self.editing_last;
@@ -1821,6 +1965,9 @@ impl App {
             },
         };
         let before = study.clone();
+        let adding = self.adding == Some((self.active, i));
+        let title = if adding { format!("Add {title}") } else { title };
+        let (mut add, mut cancel) = (false, false);
         let tab = &mut self.editing_tab;
         let script = study.id.strip_prefix("custom:").and_then(|n| custom.iter().find(|c| c.name == n)).and_then(|c| c.pine.as_deref());
         // Reading a script's inputs means running it, so do that once per script.
@@ -1832,7 +1979,7 @@ impl App {
                 found
             })
         });
-        dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &title, "settings", t, &mut open, |ui| {
             let specs = def.and_then(|d| openview::indicators::specs(d.id));
             // Long lists of settings take two columns where there is room.
             let columns = if specs.is_some_and(|s| s.len() > 20) && kit::free(ui.ctx()).width() >= 1400.0 { 2 } else { 1 };
@@ -1843,12 +1990,15 @@ impl App {
                 *tab = 0;
             }
             let tabs = [format!("{}  Inputs", icon::SLIDERS_HORIZONTAL), format!("{}  Style", icon::PAINT_BRUSH), format!("{}  Visibility", icon::EYE)];
-            if styled {
-                kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
-            } else {
-                kit::seg(ui, tab, &[(0, &tabs[0]), (2, &tabs[2])]);
+            // Before it is added there are only its inputs.
+            if !adding {
+                if styled {
+                    kit::seg(ui, tab, &[(0, &tabs[0]), (1, &tabs[1]), (2, &tabs[2])]);
+                } else {
+                    kit::seg(ui, tab, &[(0, &tabs[0]), (2, &tabs[2])]);
+                }
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
             let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
             // Under the list: a line and the reset button.
             let tall = kit::rest(ui) - 56.0;
@@ -1889,6 +2039,14 @@ impl App {
                                     egui::ComboBox::from_id_salt(("round", k)).selected_text(at).show_ui(ui, |ui| {
                                         ui.selectable_value(&mut study.params[k], 1.0, "To cents, like a sheet");
                                         ui.selectable_value(&mut study.params[k], 2.0, "None, like TradingView");
+                                    });
+                                } else if def.id == "sr" && (*name == "Names side" || *name == "Names size") {
+                                    let options: &[&str] = if *name == "Names side" { &["Right", "Middle", "Left"] } else { &["Small", "Large"] };
+                                    let at = (study.params[k] as usize).clamp(1, options.len()) - 1;
+                                    egui::ComboBox::from_id_salt(("names", k)).selected_text(options[at]).show_ui(ui, |ui| {
+                                        for (j, t) in options.iter().enumerate() {
+                                            ui.selectable_value(&mut study.params[k], (j + 1) as f64, *t);
+                                        }
                                     });
                                 } else if def.id == "sr" && *name == "Levels" {
                                     ui.add(egui::DragValue::new(&mut study.params[k]).range(1.0..=5.0).speed(0.05).custom_formatter(|v, _| format!("R1–R{0:.0} and S1–S{0:.0}", v)));
@@ -2008,14 +2166,25 @@ impl App {
                 }
             }));
             ui.separator();
-            if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
-                *study = Study { height: study.height, ..Study::standard(&study.id) };
-            }
+            ui.horizontal(|ui| {
+                if adding {
+                    add = ui.button(format!("{}  Add", icon::PLUS)).clicked();
+                    cancel = ui.button("Cancel").clicked();
+                }
+                if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
+                    *study = Study { height: study.height, off: study.off, ..Study::standard(&study.id) };
+                }
+            });
         });
+        if add {
+            study.off = false;
+            self.adding = None;
+            self.views[self.active].dirty = true;
+        }
         if *study != before {
             self.views[self.active].dirty = true;
         }
-        if !open || own_levels {
+        if !open || own_levels || add || cancel {
             self.editing = None;
         }
         if own_levels {
@@ -2030,7 +2199,7 @@ impl App {
         let mut open = true;
         let mut done = false;
         let bad = theme::blend(self.styled.0).with(&self.state.look).down;
-        dialog(ctx, "New alert", "alert", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "New alert", "alert", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             let value = openview::core::parse_price(&self.alert_price).filter(|v| *v > 0.0);
             kit::card(ui, |ui| {
@@ -2065,7 +2234,7 @@ impl App {
         let Some(t) = dialog_open(ctx, "fib", self.fib_open) else { return };
         let mut open = true;
         let smc = &mut self.state.smc;
-        dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Fibonacci drawings", "fib", t, &mut open, |ui| {
             let columns = if kit::beside(ui.ctx(), "fib") { 2 } else { 1 };
             kit::width(ui, if columns == 2 { 1000.0 } else { 520.0 });
             kit::wall(ui, columns, [true, false], |ui, layout| {
@@ -2119,7 +2288,7 @@ impl App {
         let light = self.styled.0;
         let state = &mut self.state;
         let name = &mut self.look_name;
-        dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Colours", "colours", t, &mut open, |ui| {
             kit::width(ui, if kit::beside(ui.ctx(), "colours") { 520.0 } else { 340.0 });
             ui.horizontal_wrapped(|ui| {
                 for (label, look) in openview::look::builtin() {
@@ -2188,7 +2357,7 @@ impl App {
         let mut open = true;
         let mut changed = false;
         let bad = theme::blend(self.styled.0).with(&self.state.look).down;
-        dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &format!("Levels on {}", symbol.name), "levels", t, &mut open, |ui| {
             ui.horizontal(|ui| {
                 self.marks.inline(ui, &symbol, "");
                 ui.label(RichText::new(&symbol.name).font(bold(14.0)));
@@ -2367,7 +2536,6 @@ impl App {
             self.views[i].day = day;
             self.views[i].levels = day.map_or([None; 7], |d| openview::overlays::floor_levels(d).map(Some));
             let mut pane = self.state.layout.panes[i].clone();
-            let compare = pane.compare.clone().and_then(|s| self.bars.get(&(s, pane.tf)));
             let mt5_ready = self.mt5_ready();
             let empty = self.why_empty(key.0.src);
             let drawings = self.state.drawings.entry(dkey.clone()).or_default();
@@ -2382,10 +2550,8 @@ impl App {
                 paint,
                 info,
                 hide_tags: self.state.hide_tags,
-                hide_ticket: cfg!(target_os = "android") || self.state.hide_ticket || !self.trade.prefs.mt5.trading,
-                ticket_at: self.state.docks.ticket,
+                unadded: self.adding.filter(|a| a.0 == i).map(|a| a.1),
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
-                compare: compare.map(Vec::as_slice),
                 drawings,
                 selected: if active { &mut self.selected } else { &mut none_selected },
                 pending: if active { &mut self.pending } else { &mut none_pending },
@@ -2408,12 +2574,12 @@ impl App {
                     positions: self.trade.positions.iter().filter(|p| p.symbol == key.0.name).cloned().collect(),
                     resting: self.trade.resting.iter().filter(|o| o.symbol == key.0.name).cloned().collect(),
                     volume: self.trade.volume_for(&key.0.name),
-                    step: self.trade.specs.get(&key.0.name).map_or(0.01, |s| s.step),
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
                     currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
                     draft: if self.trade.draft.0 == key.0.name { self.trade.draft.1.clone() } else { Vec::new() },
                     // A phone only looks at the PC's trades.
                     read_only: cfg!(target_os = "android"),
+                    busy: self.trade.waiting_stops(),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2422,7 +2588,7 @@ impl App {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 // Dragging a pane's edge is not a change to fade between.
                 let studies = format!("{:?}", pane.studies.iter().map(|s| Study { height: None, ..s.clone() }).collect::<Vec<_>>());
-                (&pane.symbol, pane.tf, pane.kind.name(), studies, &pane.compare, pane.log, pane.percent).hash(&mut h);
+                (&pane.symbol, pane.tf, pane.kind.name(), studies, pane.log, pane.percent).hash(&mut h);
                 (cx.drawings.len(), self.views[i].replay.is_some(), cx.levels.map(f64::to_bits)).hash(&mut h);
                 format!("{:?}", self.state.look).hash(&mut h);
                 format!("{:?}{:?}", cx.smc, cx.custom).hash(&mut h);
@@ -2462,7 +2628,6 @@ impl App {
                         self.active = i;
                         self.editing = Some(k);
                     }
-                    Action::RemoveCompare => pane.compare = None,
                     Action::ToolDone => self.tool = None,
                     Action::ToggleStudy(k) => {
                         if let Some(s) = pane.studies.get_mut(k) {
@@ -2470,7 +2635,6 @@ impl App {
                             self.views[i].dirty = true;
                         }
                     }
-                    Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2484,7 +2648,6 @@ impl App {
                         self.state.drawings.entry(dkey.clone()).or_default().push(openview::draw::Drawing { tool: Tool::HLine, at: vec![Anchor { t, p }], text: String::new(), look: Default::default() });
                     }
                     Action::OpenSettings => self.settings = Some(settings::HOME),
-                    Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {
                         let _ = self.request(ask);
                     }
@@ -2610,6 +2773,7 @@ impl App {
 
     fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let small = phone::compact(ui.ctx());
+        let len = self.bars.get(&self.key(self.active)).map_or(0, Vec::len);
         let v = &mut self.views[self.active];
         ui.horizontal(|ui| {
             // A phone keeps icons only, and one menu for the speed, so all fit.
@@ -2640,13 +2804,17 @@ impl App {
                             let (glyph, text) = if v.playing { (icon::PAUSE, "Pause") } else { (icon::PLAY, "Play") };
                             if named(ui.button(word(glyph, text)), text).clicked() {
                                 v.playing = !v.playing;
+                                if v.playing {
+                                    v.replay = v.replay.map(|n| crate::chart::play_from(n, len));
+                                    v.dirty = true;
+                                }
                             }
                             if named(ui.button(icon::SKIP_BACK).on_hover_text("Back one bar"), "Back one bar").clicked() {
                                 v.replay = v.replay.map(|n| n.saturating_sub(1).max(2));
                                 v.dirty = true;
                             }
                             if named(ui.button(icon::SKIP_FORWARD).on_hover_text("Forward one bar"), "Forward one bar").clicked() {
-                                v.replay = v.replay.map(|n| n + 1);
+                                v.replay = v.replay.map(|n| (n + 1).min(len));
                                 v.dirty = true;
                             }
                             let speeds = [(0.5, "0.5x"), (1.0, "1x"), (3.0, "3x"), (10.0, "10x")];
@@ -2791,11 +2959,11 @@ impl eframe::App for App {
             ctx.set_zoom_factor(zoom);
         }
         let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
-        if (light, self.state.motion, &look) != (self.styled.0, self.styled.1, &self.styled.2) {
-            theme::apply(&ctx, light, self.state.motion, &self.state.look, self.state.compact, self.state.corners);
+        if (light, &look) != (self.styled.0, &self.styled.1) {
+            theme::apply(&ctx, light, true, &self.state.look, self.state.compact, self.state.corners);
             // This frame's page was made with the old style.
             ui.set_style(ctx.global_style());
-            self.styled = (light, self.state.motion, look);
+            self.styled = (light, look);
         }
         let pal = theme::blend(light).with(&self.state.look);
         let frame = |margin: i8| egui::Frame::new().fill(pal.panel).inner_margin(margin);

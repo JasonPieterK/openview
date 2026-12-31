@@ -565,12 +565,11 @@ struct Kept {
     t: f32,
 }
 
-/// How a dialog comes: from the press that opened it, up from the foot, or in from the right.
+/// How a dialog comes: from the press that opened it, or up from the foot.
 #[derive(Clone, Copy, PartialEq)]
 pub enum From {
     Point(egui::Pos2),
     Below,
-    Right,
 }
 
 impl From {
@@ -579,7 +578,6 @@ impl From {
             // No smaller than this, or it would seem to come out of nothing.
             From::Point(p) => about(p, 0.95 + 0.05 * t),
             From::Below => TSTransform::from_translation(vec2(0.0, (1.0 - t) * rect.height())),
-            From::Right => TSTransform::from_translation(vec2((1.0 - t) * 48.0, 0.0)),
         }
     }
 

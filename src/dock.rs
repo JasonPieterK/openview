@@ -33,8 +33,9 @@ impl App {
             Card::Chart(i) if self.home => i == 0,
             Card::Chart(i) => usize::from(i) < self.state.layout.count,
             Card::Tools => self.state.show_tools && !self.home,
-            Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
-            Card::Watch => self.state.show_watch,
+            // The dashboard has its own open trades, so these two stay with the chart.
+            Card::Trade => self.trade.prefs.panel && !self.home && !cfg!(target_os = "android"),
+            Card::Watch => self.state.show_watch && !self.home,
             Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !self.home && !cfg!(target_os = "android"),
             Card::News | Card::Indicators => false,
         }
@@ -279,6 +280,10 @@ impl App {
                         if head_button(ui, pal, head_size(), icon::PLUS, "Add symbol") {
                             self.picking = Some(Picking::Watch);
                             self.query.clear();
+                        }
+                        if head_button(ui, pal, head_size(), icon::FOLDER_PLUS, "New folder. Right click it to rename") {
+                            let name = format!("Folder {}", self.state.folders.len() + 1);
+                            self.state.folders.push(openview::watch::Folder { name, ..Default::default() });
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.add_space(4.0);

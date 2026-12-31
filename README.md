@@ -246,7 +246,7 @@ The indicator list shows the ones that match TradingView first: `sma`, `ema`, `e
 
 ## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Home and settings
 
-A dashboard with your watchlist, little price lines, biggest moves, saved layouts and account summary; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
+A dashboard of your accounts, what is at risk at your stops, room to your daily loss limit, the next big news, open trades and near alerts; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
 
 <p align="center"><img src="assets/screenshots/home.jpg" width="820" alt="Home dashboard"></p>
 
@@ -283,7 +283,6 @@ Old marks can change as new bars confirm swings.
 | Chart types | Candles, hollow, Heikin Ashi, bars, line, step, area, baseline. Log and percent scale |
 | Replay | Step or play through past bars |
 | Price alerts | Set a level. It fires while the app is open |
-| Compare | Lay one symbol over another |
 | Motion | Eased panels, menus, prices and transitions. Can be turned off |
 | Help | Tooltips on controls and a question mark on the harder ones |
 

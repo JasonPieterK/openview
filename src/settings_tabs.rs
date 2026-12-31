@@ -364,11 +364,6 @@ impl App {
                     tick(ui, 0.0, &mut s.change, "Bar change values");
                     tick(ui, 0.0, &mut s.volume, "Volume");
                     tick(ui, 0.0, &mut s.day_change, "Last day change values");
-                    let mut buttons = !self.state.hide_ticket;
-                    if tick(ui, 0.0, &mut buttons, "Buy/sell buttons") {
-                        self.state.hide_ticket = !buttons;
-                    }
-                    note(ui, 0.0, "Displays buy and sell buttons directly on the chart, while MetaTrader is connected");
                 });
                 return;
             }
@@ -526,7 +521,9 @@ impl App {
                 named_line(ui, "Lines", |ui| _ = swatch(ui, "Lines", &mut c.lines, paint.lines, true, None));
             });
             kit::group(ui, "BUTTONS", |ui| {
-                named_line(ui, "Navigation", |ui| shows(ui, "navigation", &mut c.navigation));
+                if crate::kit::by_touch(ui.ctx()) {
+                    named_line(ui, "Navigation", |ui| shows(ui, "navigation", &mut c.navigation));
+                }
                 named_line(ui, "Pane", |ui| shows(ui, "pane", &mut c.pane));
             });
             kit::group(ui, "MARGINS", |ui| {
@@ -542,18 +539,15 @@ impl App {
             ui.label("Trading is on the Windows app only.");
             return;
         }
+        let mut unlock = false;
         halves(ui, |ui, side| {
             let t = &mut self.state.chart.trading;
             if side == 0 {
                 kit::group(ui, "GENERAL", |ui| {
-                    let mut buttons = !self.state.hide_ticket;
-                    if tick(ui, 0.0, &mut buttons, "Buy/sell buttons") {
-                        self.state.hide_ticket = !buttons;
-                    }
-                    note(ui, 24.0, "Displays buy and sell buttons directly on the chart");
                     let mut one = self.trade.one_click();
                     ui.add_enabled_ui(self.trade.account.is_some(), |ui| {
                         if tick(ui, 0.0, &mut one, "One-click trading") {
+                            unlock |= one;
                             self.trade.want_one_click(one);
                             // Its warning opens in place of this window; what was set here stays.
                             if one {
@@ -614,6 +608,9 @@ impl App {
             ui.set_max_width(ui.available_width().min(560.0));
             ui.label(RichText::new(format!("{}  Trading is risky: you can lose money. Try a demo account first. OpenView gives no financial advice.", icon::WARNING)).color(pal.down).size(12.0));
         });
+        if unlock {
+            self.ask_unlock();
+        }
     }
 
     fn alerts_tab(&mut self, ui: &mut egui::Ui) {

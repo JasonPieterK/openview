@@ -45,8 +45,6 @@ pub(super) struct Prefs {
     pub mt5: Switches,
     /// What stops are typed in, in the box that changes them.
     stop_unit: openview::sides::Unit,
-    /// The panel shows every trade, not one row for each symbol and side.
-    every: bool,
     /// The order ticket beside the chart is open. It shows once MetaTrader was ever there.
     pub order: bool,
     pub seen: bool,
@@ -63,7 +61,7 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default(), stop_unit: Default::default(), every: false, order: true, seen: false, ticket: Default::default(), accounts: Vec::new() }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default(), stop_unit: Default::default(), order: true, seen: false, ticket: Default::default(), accounts: Vec::new() }
     }
 }
 
@@ -86,7 +84,6 @@ pub(crate) enum Ask {
     Drop { tickets: Vec<u64>, stop: bool },
     Modify { ticket: u64, sl: f64, tp: f64 },
     /// Chart lines for every trade, or for the average of each side.
-    LineMode,
     /// One stop loss or take profit price for several positions; None keeps each one's own.
     Stops { tickets: Vec<u64>, sl: Option<f64>, tp: Option<f64> },
 }
@@ -535,6 +532,11 @@ impl Trading {
         !self.sent.is_empty() || !self.after.is_empty()
     }
 
+    /// A stop or target is in its box, or on its way.
+    pub fn waiting_stops(&self) -> bool {
+        self.edit.is_some() || !self.sent.is_empty()
+    }
+
     pub fn has_ticket(&self) -> bool {
         self.ticket.is_some()
     }
@@ -599,7 +601,8 @@ impl Trading {
 
     /// Switching it off is at once; switching it on shows the warning first.
     pub fn want_one_click(&mut self, on: bool) {
-        self.ask_one_click = on;
+        // Not while locked, where the gate would refuse what it sends anyway.
+        self.ask_one_click = on && !self.held;
         if !on {
             self.set_one_click(false);
         }
@@ -772,11 +775,10 @@ impl App {
     /// Turn a wish into an order: sent at once with one-click on, else confirmed on screen.
     pub(super) fn request(&mut self, ask: Ask) -> Result<String, String> {
         // Only how the chart looks: nothing goes to the broker.
-        if matches!(ask, Ask::LineMode) {
-            self.state.chart.trading.all_lines ^= true;
-            return Ok(String::new());
-        }
         if let Some(why) = self.trade.blocked() {
+            if why == openview::mt5::LOCKED {
+                self.ask_unlock();
+            }
             let text = openview::errors::ORDER.report(why);
             self.say(text.clone());
             return Err(text);
@@ -849,7 +851,7 @@ impl App {
                 (Order::Close { ticket, volume: 0.0 }, title, p.volume, 0.0, 0.0)
             }
             // Answered above.
-            Ask::LineMode | Ask::Stops { .. } | Ask::Reverse(_) | Ask::CloseMany(_) | Ask::Edit(_) | Ask::Drop { .. } | Ask::Modify { .. } => return Ok(String::new()),
+            Ask::Stops { .. } | Ask::Reverse(_) | Ask::CloseMany(_) | Ask::Edit(_) | Ask::Drop { .. } | Ask::Modify { .. } => return Ok(String::new()),
         };
         if self.trade.one_click() {
             return Ok(self.send_order(order));
@@ -891,7 +893,7 @@ impl App {
         let Some(t) = dialog_open(ctx, "one-click", self.trade.ask_one_click) else { return };
         let demo = self.trade.account.as_ref().is_some_and(|a| a.demo);
         let (mut open, mut yes, mut no) = (true, false, false);
-        dialog(ctx, "Turn on one-click trading?", "one-click", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Turn on one-click trading?", "one-click", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             let (kind, color) = if demo { ("Demo account", pal.mute) } else { ("REAL ACCOUNT: real money", pal.down) };
             ui.vertical_centered(|ui| {
@@ -928,7 +930,7 @@ impl App {
         let per_unit = b.symbol.as_ref().and_then(|s| self.trade.values.get(s)).copied().unwrap_or(0.0);
         let digits = b.symbol.as_ref().and_then(|s| self.trade.specs.get(s)).map_or(0, |s| s.digits);
         let mut stops: Vec<(u64, f64, f64)> = Vec::new();
-        dialog(ctx, &title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &title, "bulk", t, &mut open, |ui| {
             kit::width(ui, 340.0);
             let kind = if account.demo { "Demo account" } else { "REAL ACCOUNT: real money" };
             ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if account.demo { pal.mute } else { pal.down }).font(bold(12.0)));
@@ -1052,6 +1054,9 @@ impl App {
 
     fn send_stops(&mut self, stops: &[(u64, f64, f64)]) {
         if let Some(why) = self.trade.blocked() {
+            if why == openview::mt5::LOCKED {
+                self.ask_unlock();
+            }
             self.say(openview::errors::ORDER.report(why));
             return;
         }
@@ -1064,6 +1069,9 @@ impl App {
 
     fn send_bulk(&mut self, chosen: &[Position], kind: Bulk) {
         if let Some(why) = self.trade.blocked() {
+            if why == openview::mt5::LOCKED {
+                self.ask_unlock();
+            }
             self.say(openview::errors::ORDER.report(why));
             return;
         }
@@ -1104,15 +1112,28 @@ impl App {
         }
     }
 
+    /// The daily loss limit for the account in use; 0 is none.
+    pub(super) fn loss_limit(&self) -> f64 {
+        if self.trade.rules_on() { self.trade.prefs.loss_limit } else { 0.0 }
+    }
+
+    /// Open the window for the daily loss limit and profit target.
+    pub(super) fn edit_guards(&mut self) {
+        let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
+        self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
+        self.trade.guards = true;
+    }
+
     /// Daily loss limit and profit target.
     pub(super) fn guard_window(&mut self, ctx: &egui::Context, pal: Palette) {
         let Some(t) = dialog_open(ctx, "guards", self.trade.guards) else { return };
         let account = self.trade.account.clone().unwrap_or_default();
         let on = self.trade.rules_on();
-        let (loss, target, locked) = (self.trade.prefs.loss_limit, self.trade.prefs.profit_target, self.trade.locked());
+        // Limits that would close trades are not for whoever the lock holds off.
+        let (loss, target, locked) = (self.trade.prefs.loss_limit, self.trade.prefs.profit_target, self.trade.locked() || self.trade.held);
         let typed = &mut self.trade.typed;
         let (mut open, mut set, mut off) = (true, false, false);
-        dialog(ctx, "Auto close", "guards", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Auto close", "guards", t, &mut open, |ui| {
             kit::width(ui, 340.0);
             ui.label(RichText::new(format!("{}  These work only while OpenView is open and connected.", icon::WARNING)).color(pal.down).size(12.0));
             let [first, second] = typed;
@@ -1160,7 +1181,7 @@ impl App {
         let (mut open, mut set, mut off) = (true, false, false);
         let mut levels = Vec::new();
         let currency = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
-        dialog(ctx, &format!("Split take profit on {}", p.symbol), "split", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &format!("Split take profit on {}", p.symbol), "split", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             ui.horizontal(|ui| {
                 let path = self.trade.specs.get(&p.symbol).map_or("", |x| x.path.as_str());
@@ -1240,7 +1261,7 @@ impl App {
         let mut switched = false;
         let risk = &mut self.trade.prefs.risk;
         let marks = &mut self.marks;
-        dialog(ctx, &ticket.title, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &ticket.title, "ticket", t, &mut open, |ui| {
             kit::width(ui, 340.0);
             ui.horizontal(|ui| {
                 marks.inline(ui, &Symbol::new(Source::Mt5, &symbol), &spec.path);
@@ -1544,6 +1565,9 @@ impl App {
         };
         self.agent_may_order()?;
         if let Some(why) = self.trade.blocked() {
+            if why == openview::mt5::LOCKED {
+                self.ask_unlock();
+            }
             return Err(openview::errors::ORDER.report(why));
         }
         let side = match a["side"].as_str() {

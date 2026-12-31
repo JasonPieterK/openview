@@ -39,18 +39,18 @@ fn written(v: f64, to: &str) -> String {
     let text = if whole { text.trim_end_matches(".00") } else { &text };
     let mark = CHOICES.iter().find(|c| c.0 == to).map_or("", |c| c.1);
     let sign = if v < 0.0 && text.bytes().any(|b| b.is_ascii_digit() && b != b'0') { "-" } else { "" };
-    format!("{sign}{mark}{text}")
+    format!("{sign}{} {text}", mark.trim_end())
 }
 
-/// "≈Rp1,625,000" for `v` in `currency`; None when no second currency applies to it.
+/// "≈ Rp 1,625,000" for `v` in `currency`; None when no second currency applies to it.
 pub fn also(v: f64, currency: &str) -> Option<String> {
-    NOW.with(|n| n.borrow().as_ref().filter(|(from, ..)| from == currency && v.is_finite()).map(|(_, to, rate)| format!("≈{}", written(v * rate, to))))
+    NOW.with(|n| n.borrow().as_ref().filter(|(from, ..)| from == currency && v.is_finite()).map(|(_, to, rate)| format!("≈ {}", written(v * rate, to))))
 }
 
 /// `text`, with the second currency after it where one applies.
 pub fn both(text: String, v: f64, currency: &str) -> String {
     match also(v, currency) {
-        Some(more) => format!("{text} {more}"),
+        Some(more) => format!("{text}  {more}"),
         None => text,
     }
 }
@@ -84,10 +84,10 @@ mod tests {
     #[test]
     fn shows_the_second_currency_only_for_the_account_it_was_set_for() {
         set(Some(("USD", "IDR", 16_000.0)));
-        assert_eq!(also(101.5, "USD").as_deref(), Some("≈Rp1,624,000"));
-        assert_eq!(also(-2.0, "USD").as_deref(), Some("≈-Rp32,000"));
+        assert_eq!(also(101.5, "USD").as_deref(), Some("≈ Rp 1,624,000"));
+        assert_eq!(also(-2.0, "USD").as_deref(), Some("≈ -Rp 32,000"));
         assert_eq!(also(1.0, "EUR"), None);
-        assert_eq!(both("+$1.00".into(), 1.0, "USD"), "+$1.00 ≈Rp16,000");
+        assert_eq!(both("+$1.00".into(), 1.0, "USD"), "+$1.00  ≈ Rp 16,000");
         set(Some(("USD", "USD", 1.0)));
         assert_eq!(also(1.0, "USD"), None);
         set(None);
