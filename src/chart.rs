@@ -732,7 +732,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 };
                 // Both lines wrap, so a small chart shows them whole.
                 let waits = why == openview::errors::NO_TICKS || why == openview::errors::TICKS_ON_PC;
-                let (head, note) = if waits { ("No candles here yet".into(), why) } else { (format!("{source} has no candles for this timeframe"), "Try a smaller timeframe.") };
+                let (head, note) = if why == openview::mt5::CHARTS_OFF {
+                    ("MT5 charts are off".into(), "Turn them on in Settings, OpenView, General.")
+                } else if waits { ("No candles here yet".into(), why) } else { (format!("{source} has no candles for this timeframe"), "Try a smaller timeframe.") };
                 let lines = [(head, bold(14.0), pal.ink), (note.to_string(), ui_font(12.0), pal.mute)].map(|(text, font, ink)| {
                     let mut job = egui::text::LayoutJob::simple(text, font, ink, (rect.width() - 24.0).max(60.0));
                     job.halign = egui::Align::Center;

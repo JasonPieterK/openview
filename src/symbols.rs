@@ -549,7 +549,7 @@ impl App {
     /// MetaTrader sends prices only for what is in its Market Watch, so what an alert, the phone
     /// or the top of the watchlist needs is put there.
     pub(super) fn keep_watched(&mut self, charts: &[Key]) {
-        if self.trade.specs.is_empty() {
+        if self.trade.specs.is_empty() || self.dark(Source::Mt5) {
             return;
         }
         let phone = self.account.iter().flat_map(|a| &a.wanted.watch);
