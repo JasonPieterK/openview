@@ -19,7 +19,7 @@ enum Step {
 
 #[derive(Default)]
 pub(super) struct Guard {
-    lock: Lock,
+    pub(super) lock: Lock,
     asking: Option<Step>,
     /// The last one asked for, while its card fades out.
     shown: Option<Step>,
@@ -317,6 +317,7 @@ impl App {
         let waits = if matches!(step, Step::Unlock | Step::Old | Step::Mode) { waits } else { 0 };
         let live = self.guard.asking == Some(step) && waits == 0;
         let (mut cancel, mut reveal) = (false, false);
+        let name = self.state.name.trim().to_string();
         let words = |ui: &mut egui::Ui, guard: &Guard, cancel: &mut bool, reveal: &mut bool| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let (title, sub) = match step {
@@ -324,6 +325,7 @@ impl App {
                 Step::Again => ("Type it again", "The same PIN once more.".to_string()),
                 Step::Old => ("Your PIN now", "Then choose another one.".to_string()),
                 Step::Unlock if guard.lock.trading_only() => ("Trading is locked", "Type the PIN to unlock it.".to_string()),
+                Step::Unlock if !name.is_empty() => ("OpenView is locked", format!("{name}, type the PIN to open it.")),
                 Step::Unlock => ("OpenView is locked", "Type the PIN to open it.".to_string()),
                 Step::Mode => ("Your PIN", "To change what the lock holds.".to_string()),
             };

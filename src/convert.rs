@@ -3,11 +3,202 @@
 
 use std::cell::RefCell;
 
-/// What can be picked, with the sign written before the amount.
-pub const CHOICES: [(&str, &str); 19] = [
-    ("IDR", "Rp"), ("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("JPY", "¥"), ("SGD", "S$"), ("MYR", "RM "), ("AUD", "A$"), ("CNY", "CN¥"), ("THB", "฿"),
-    ("INR", "₹"), ("HKD", "HK$"), ("PHP", "₱"), ("VND", "₫"), ("KRW", "₩"), ("CHF", "CHF "), ("CAD", "C$"), ("AED", "AED "), ("SAR", "SAR "),
+/// Every currency the rate server has, with its name. Metals and crypto are left out.
+pub const CURRENCIES: [(&str, &str); 158] = [
+    ("AED", "United Arab Emirates dirham"),
+    ("AFN", "Afghan afghani"),
+    ("ALL", "Albanian lek"),
+    ("AMD", "Armenian dram"),
+    ("AOA", "Angolan kwanza"),
+    ("ARS", "Argentine peso"),
+    ("AUD", "Australian dollar"),
+    ("AWG", "Aruban florin"),
+    ("AZN", "Azerbaijani manat"),
+    ("BAM", "Bosnia-Herzegovina mark"),
+    ("BBD", "Barbadian dollar"),
+    ("BDT", "Bangladeshi taka"),
+    ("BHD", "Bahraini dinar"),
+    ("BIF", "Burundian franc"),
+    ("BMD", "Bermudian dollar"),
+    ("BND", "Brunei dollar"),
+    ("BOB", "Bolivian boliviano"),
+    ("BRL", "Brazilian real"),
+    ("BSD", "Bahamian dollar"),
+    ("BTN", "Bhutanese ngultrum"),
+    ("BWP", "Botswana pula"),
+    ("BYN", "Belarusian ruble"),
+    ("BZD", "Belize dollar"),
+    ("CAD", "Canadian dollar"),
+    ("CDF", "Congolese franc"),
+    ("CHF", "Swiss franc"),
+    ("CLP", "Chilean peso"),
+    ("CNH", "Chinese yuan (offshore)"),
+    ("CNY", "Chinese yuan"),
+    ("COP", "Colombian peso"),
+    ("CRC", "Costa Rican colon"),
+    ("CUP", "Cuban peso"),
+    ("CVE", "Cape Verdean escudo"),
+    ("CZK", "Czech koruna"),
+    ("DJF", "Djiboutian franc"),
+    ("DKK", "Danish krone"),
+    ("DOP", "Dominican peso"),
+    ("DZD", "Algerian dinar"),
+    ("EGP", "Egyptian pound"),
+    ("ERN", "Eritrean nakfa"),
+    ("ETB", "Ethiopian birr"),
+    ("EUR", "Euro"),
+    ("FJD", "Fijian dollar"),
+    ("FKP", "Falkland pound"),
+    ("GBP", "British pound"),
+    ("GEL", "Georgian lari"),
+    ("GGP", "Guernsey pound"),
+    ("GHS", "Ghanaian cedi"),
+    ("GIP", "Gibraltar pound"),
+    ("GMD", "Gambian dalasi"),
+    ("GNF", "Guinean franc"),
+    ("GTQ", "Guatemalan quetzal"),
+    ("GYD", "Guyanese dollar"),
+    ("HKD", "Hong Kong dollar"),
+    ("HNL", "Honduran lempira"),
+    ("HTG", "Haitian gourde"),
+    ("HUF", "Hungarian forint"),
+    ("IDR", "Indonesian rupiah"),
+    ("ILS", "Israeli shekel"),
+    ("IMP", "Isle of Man pound"),
+    ("INR", "Indian rupee"),
+    ("IQD", "Iraqi dinar"),
+    ("IRR", "Iranian rial"),
+    ("ISK", "Icelandic krona"),
+    ("JEP", "Jersey pound"),
+    ("JMD", "Jamaican dollar"),
+    ("JOD", "Jordanian dinar"),
+    ("JPY", "Japanese yen"),
+    ("KES", "Kenyan shilling"),
+    ("KGS", "Kyrgyzstani som"),
+    ("KHR", "Cambodian riel"),
+    ("KMF", "Comorian franc"),
+    ("KPW", "North Korean won"),
+    ("KRW", "South Korean won"),
+    ("KWD", "Kuwaiti dinar"),
+    ("KYD", "Cayman Islands dollar"),
+    ("KZT", "Kazakhstani tenge"),
+    ("LAK", "Lao kip"),
+    ("LBP", "Lebanese pound"),
+    ("LKR", "Sri Lankan rupee"),
+    ("LRD", "Liberian dollar"),
+    ("LSL", "Lesotho loti"),
+    ("LYD", "Libyan dinar"),
+    ("MAD", "Moroccan dirham"),
+    ("MDL", "Moldovan leu"),
+    ("MGA", "Malagasy ariary"),
+    ("MKD", "Macedonian denar"),
+    ("MMK", "Myanmar kyat"),
+    ("MNT", "Mongolian togrog"),
+    ("MOP", "Macanese pataca"),
+    ("MRU", "Mauritanian ouguiya"),
+    ("MUR", "Mauritian rupee"),
+    ("MVR", "Maldivian rufiyaa"),
+    ("MWK", "Malawian kwacha"),
+    ("MXN", "Mexican peso"),
+    ("MYR", "Malaysian ringgit"),
+    ("MZN", "Mozambican metical"),
+    ("NAD", "Namibian dollar"),
+    ("NGN", "Nigerian naira"),
+    ("NIO", "Nicaraguan cordoba"),
+    ("NOK", "Norwegian krone"),
+    ("NPR", "Nepalese rupee"),
+    ("NZD", "New Zealand dollar"),
+    ("OMR", "Omani rial"),
+    ("PAB", "Panamanian balboa"),
+    ("PEN", "Peruvian sol"),
+    ("PGK", "Papua New Guinean kina"),
+    ("PHP", "Philippine peso"),
+    ("PKR", "Pakistani rupee"),
+    ("PLN", "Polish zloty"),
+    ("PYG", "Paraguayan guarani"),
+    ("QAR", "Qatari riyal"),
+    ("RON", "Romanian leu"),
+    ("RSD", "Serbian dinar"),
+    ("RUB", "Russian ruble"),
+    ("RWF", "Rwandan franc"),
+    ("SAR", "Saudi riyal"),
+    ("SBD", "Solomon Islands dollar"),
+    ("SCR", "Seychellois rupee"),
+    ("SDG", "Sudanese pound"),
+    ("SEK", "Swedish krona"),
+    ("SGD", "Singapore dollar"),
+    ("SHP", "Saint Helena pound"),
+    ("SLE", "Sierra Leonean leone"),
+    ("SOS", "Somali shilling"),
+    ("SRD", "Surinamese dollar"),
+    ("SSP", "South Sudanese pound"),
+    ("STN", "Sao Tome dobra"),
+    ("SVC", "Salvadoran colon"),
+    ("SYP", "Syrian pound"),
+    ("SZL", "Swazi lilangeni"),
+    ("THB", "Thai baht"),
+    ("TJS", "Tajikistani somoni"),
+    ("TMT", "Turkmenistani manat"),
+    ("TND", "Tunisian dinar"),
+    ("TOP", "Tongan paanga"),
+    ("TRY", "Turkish lira"),
+    ("TTD", "Trinidad and Tobago dollar"),
+    ("TWD", "New Taiwan dollar"),
+    ("TZS", "Tanzanian shilling"),
+    ("UAH", "Ukrainian hryvnia"),
+    ("UGX", "Ugandan shilling"),
+    ("USD", "US dollar"),
+    ("UYU", "Uruguayan peso"),
+    ("UZS", "Uzbekistani som"),
+    ("VES", "Venezuelan bolivar"),
+    ("VND", "Vietnamese dong"),
+    ("VUV", "Vanuatu vatu"),
+    ("WST", "Samoan tala"),
+    ("XAF", "Central African CFA franc"),
+    ("XCD", "East Caribbean dollar"),
+    ("XCG", "Caribbean guilder"),
+    ("XOF", "West African CFA franc"),
+    ("XPF", "CFP franc"),
+    ("YER", "Yemeni rial"),
+    ("ZAR", "South African rand"),
+    ("ZMW", "Zambian kwacha"),
+    ("ZWG", "Zimbabwe gold"),
 ];
+
+/// The sign written before an amount; the code where the currency has no short sign here.
+fn sign(code: &str) -> &str {
+    const SIGNS: [(&str, &str); 19] = [
+        ("IDR", "Rp"), ("USD", "$"), ("EUR", "€"), ("GBP", "£"), ("JPY", "¥"), ("SGD", "S$"), ("MYR", "RM"), ("AUD", "A$"), ("CNY", "CN¥"), ("THB", "฿"),
+        ("INR", "₹"), ("HKD", "HK$"), ("PHP", "₱"), ("VND", "₫"), ("KRW", "₩"), ("CHF", "CHF"), ("CAD", "C$"), ("AED", "AED"), ("SAR", "SAR"),
+    ];
+    SIGNS.iter().find(|s| s.0 == code).map_or(code, |s| s.1)
+}
+
+/// How many decimals an amount of this currency is counted in (ISO 4217; the rupiah as it is
+/// used, without).
+pub fn decimals(code: &str) -> usize {
+    match code {
+        "BIF" | "CLP" | "DJF" | "GNF" | "IDR" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+
+/// The country whose flag stands for a currency; shared currencies of Africa and the
+/// Caribbean have none.
+pub fn country(code: &str) -> Option<&str> {
+    match code {
+        "CNH" => Some("CN"),
+        _ if code.starts_with('X') => None,
+        _ => code.get(..2),
+    }
+}
+
+/// A rate as a person reads it: four decimals, or four figures when it is very small.
+pub fn rate_text(rate: f64) -> String {
+    let places = if rate >= 1.0 || rate <= 0.0 { 4 } else { (3 - rate.log10().floor() as i32).clamp(4, 12) as usize };
+    format!("{rate:.places$}")
+}
 
 /// Daily central bank rates, free and without a key. See https://frankfurter.dev.
 const SOURCE: &str = "https://api.frankfurter.dev/v2/rate";
@@ -22,6 +213,7 @@ pub fn unit_of(currency: &str) -> (&str, f64) {
     match currency {
         "USC" => ("USD", 100.0),
         "EUC" => ("EUR", 100.0),
+        "GBC" | "GBX" | "GBp" => ("GBP", 100.0),
         other => (other, 1.0),
     }
 }
@@ -32,14 +224,24 @@ pub fn set(now: Option<(&str, &str, f64)>) {
     NOW.with(|n| *n.borrow_mut() = now.map(|(f, t, r)| (f.to_string(), t.to_string(), r)));
 }
 
-/// An amount of `to`, without decimals where the currency is not counted in them.
+/// An amount of `to`, with as many decimals as the currency is counted in.
 fn written(v: f64, to: &str) -> String {
-    let whole = matches!(to, "IDR" | "JPY" | "KRW" | "VND");
-    let text = crate::core::money(if whole { v.abs().round() } else { v.abs() });
-    let text = if whole { text.trim_end_matches(".00") } else { &text };
-    let mark = CHOICES.iter().find(|c| c.0 == to).map_or("", |c| c.1);
-    let sign = if v < 0.0 && text.bytes().any(|b| b.is_ascii_digit() && b != b'0') { "-" } else { "" };
-    format!("{sign}{} {text}", mark.trim_end())
+    let places = decimals(to);
+    let number = format!("{:.places$}", v.abs());
+    let (whole, part) = number.split_once('.').unwrap_or((&number, ""));
+    let mut text = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    if !part.is_empty() {
+        text.push('.');
+        text.push_str(part);
+    }
+    let minus = if v < 0.0 && text.bytes().any(|b| b.is_ascii_digit() && b != b'0') { "-" } else { "" };
+    format!("{minus}{} {text}", sign(to))
 }
 
 /// "≈ Rp 1,625,000" for `v` in `currency`; None when no second currency applies to it.
@@ -100,5 +302,21 @@ mod tests {
         assert_eq!(read(&serde_json::json!({"rates": {"IDR": 2.0}}), "IDR"), Some(2.0));
         assert_eq!(read(&serde_json::json!({"rate": -1}), "IDR"), None);
         assert_eq!(unit_of("USC"), ("USD", 100.0));
+        // 100 US cents are 1 US dollar, with nothing asked of the network.
+        let (rate, _) = fetch("USC", "USD").unwrap();
+        assert_eq!(100.0 * rate, 1.0);
+        set(Some(("USC", "USD", rate)));
+        assert_eq!(also(250.0, "USC").as_deref(), Some("≈ $ 2.50"));
+    }
+
+    #[test]
+    fn writes_each_currency_with_its_own_decimals() {
+        assert_eq!(written(1234567.4, "VND"), "₫ 1,234,567");
+        assert_eq!(written(-0.4, "CLP"), "CLP 0");
+        assert_eq!(written(12.3456, "KWD"), "KWD 12.346");
+        assert_eq!(written(1234.5, "NGN"), "NGN 1,234.50");
+        assert_eq!(rate_text(16000.0), "16000.0000");
+        assert_eq!(rate_text(0.0000612345), "0.00006123");
+        assert!(CURRENCIES.windows(2).all(|w| w[0].0 < w[1].0), "in order, none twice");
     }
 }
