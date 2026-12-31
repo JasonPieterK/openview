@@ -460,8 +460,10 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         open = None;
     }
     ctx.data_mut(|d| match open {
-        Some(o) => _ = d.insert_temp(id.with("open"), o),
-        None => _ = d.remove::<Open>(id.with("open")),
+        Some(o) => {
+            d.insert_temp(id.with("open"), o);
+        }
+        None => d.remove::<Open>(id.with("open")),
     });
     ask
 }

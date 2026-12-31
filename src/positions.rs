@@ -355,7 +355,10 @@ impl App {
                             };
                             let ink = if level == Level::None { pal.mute } else { pal.ink };
                             // The price, then what it brings; laid out from the right.
-                            let gain = if let Level::One(v) = level { Some(gain_at(g.open, g.buy, g.lots, per_unit, v)).filter(|_| per_unit > 0.0) } else { None };
+                            let gain = match level {
+                                Level::One(v) if per_unit > 0.0 => Some(gain_at(g.open, g.buy, g.lots, per_unit, v)),
+                                _ => None,
+                            };
                             if let Some(gain) = gain.filter(|_| stops > 1.0) {
                                 ui.label(RichText::new(cash(gain, currency)).size(12.0).color(result(pal, gain))).on_hover_text("If it hits, an estimate");
                             }
