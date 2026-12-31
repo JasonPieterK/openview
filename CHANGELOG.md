@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- A press on a chart tag's cross closes or removes, and no longer drags the line under it. A click never sets a stop.
+- A stop that was not sent says so; a broker's refusal stays on screen with its reason and the least distance.
+- Chart tags stand in one column: Buy or Sell, SL, TP, with plain lot sizes. Reverse left the chart.
+- The Home screen and multi-chart are gone. A saved multi-chart layout opens as one chart.
+- All / Average stands beside My setup; Replay is in the chart's right-click menu.
+- Right-click a position, order or deal for its actions.
+- Averages have full names and the ready lengths add at once; Simple Moving Average and Auto Fibonacci Extension start in the Archive, which has folders.
+- MetaTrader accounts can be taken off the list, and refused ones leave it.
+- Popups are glass over what is behind them (they photographed themselves before).
 - One button for each job: panels keep only their fold arrow (Settings, Layout, takes one off the screen); one Alert button holds new and waiting alerts; light and dark, and your account, are in Settings; the A and L buttons left the price scale (right click it, or Alt+L).
 - Messages are frosted glass like dialogs and menus. Settings, Appearance, Reduce transparency makes all of them solid.
 - Settings is one list: Chart, Trading, App and You, with MetaTrader and Child lock on pages of their own.
