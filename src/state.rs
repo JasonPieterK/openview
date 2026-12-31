@@ -108,6 +108,10 @@ pub struct Pane {
     pub compare: Option<Symbol>,
     pub log: bool,
     pub percent: bool,
+    /// Price per pixel up for one candle per pixel across, once locked; None leaves the two
+    /// scales free.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
 }
 
 impl Default for Pane {
@@ -123,6 +127,7 @@ impl Default for Pane {
             compare: None,
             log: false,
             percent: false,
+            ratio: None,
         }
     }
 }
@@ -400,6 +405,7 @@ impl State {
         }
         for p in &mut l.panes {
             p.tf = p.tf.min(crate::core::TIMEFRAMES.len() - 1);
+            p.ratio = p.ratio.filter(|r| r.is_finite() && *r > 0.0);
             for s in &mut p.studies {
                 s.height = s.height.filter(|h| h.is_finite() && *h > 0.0 && *h < 1.0);
             }

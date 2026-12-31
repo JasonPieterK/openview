@@ -363,15 +363,16 @@ impl App {
                 kit::group(ui, "PRICE SCALE", |ui| {
                     named_line(ui, "Currency and Unit", |ui| shows(ui, "units", &mut s.units));
                     named_line(ui, "Scale modes (A and L)", |ui| shows(ui, "modes", &mut s.modes));
-                    let mut on = s.ratio.is_some();
-                    let mut value = s.ratio.unwrap_or(ratio);
+                    let locked = &mut self.state.layout.panes[self.active].ratio;
+                    let mut on = locked.is_some();
+                    let mut value = locked.unwrap_or(ratio);
                     let mut typed = false;
                     if tick_with(ui, 0.0, &mut on, "Lock price to bar ratio", |ui| {
                         let speed = (value.abs() * 0.01).max(1e-9);
-                        typed = ui.add_enabled(s.ratio.is_some(), egui::DragValue::new(&mut value).speed(speed).range(1e-9..=1e12).max_decimals(7)).changed();
+                        typed = ui.add_enabled(locked.is_some(), egui::DragValue::new(&mut value).speed(speed).range(1e-9..=1e12).max_decimals(7)).changed();
                     }) || typed
                     {
-                        s.ratio = on.then_some(value).filter(|v| *v > 0.0);
+                        *locked = on.then_some(value).filter(|v| *v > 0.0);
                     }
                     named_line(ui, "Scales placement", |ui| _ = pick(ui, "side", &mut s.side, &[(0, "Auto"), (1, "Left"), (2, "Right")]));
                     tick(ui, 0.0, &mut s.price_only, "Scale price chart only");

@@ -916,6 +916,8 @@ impl App {
         self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
+        // A ratio of price to candles means nothing at another price.
+        p.ratio = None;
         self.views[self.active].reset();
         self.selected = None;
         self.pending.clear();
@@ -2426,7 +2428,6 @@ impl App {
                         let t = self.bars.get(&key).and_then(|b| b.last()).map_or(0, |b| b.t);
                         self.state.drawings.entry(dkey.clone()).or_default().push(openview::draw::Drawing { tool: Tool::HLine, at: vec![Anchor { t, p }], text: String::new(), look: Default::default() });
                     }
-                    Action::Set(next) => self.state.chart = *next,
                     Action::OpenSettings => self.settings = Some(settings::HOME),
                     Action::Volume(v) => self.trade.prefs.lots = v,
                     Action::Trade(ask) => {

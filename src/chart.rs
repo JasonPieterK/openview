@@ -177,8 +177,6 @@ pub enum Action {
     OpenNews,
     /// A horizontal line drawn at this price.
     DrawLevel(f64),
-    /// A chart setting changed on the chart itself.
-    Set(Box<ChartSet>),
 }
 
 /// What a MetaTrader chart can trade.
@@ -925,7 +923,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let auto = (lo - all * under, hi + all * above);
     let glide = |k: &str, v: f64| motion::follow(&ctx, id.with((k, &pane.symbol.name, pane.tf)), v, 14.0);
     let (lo, hi) = view.manual.unwrap_or_else(|| (glide("lo", auto.0), glide("hi", auto.1)));
-    let (lo, hi) = set.scales.ratio.map_or((lo, hi), |r| canvas::locked_span((lo, hi), r, main.height(), bw));
+    let (lo, hi) = pane.ratio.map_or((lo, hi), |r| canvas::locked_span((lo, hi), r, main.height(), bw));
     view.ratio = (hi - lo) / f64::from(main.height().max(1.0)) * f64::from(bw);
     let scale = Scale { lo, hi, top: main.top(), bottom: main.bottom(), log: pane.log && lo > 0.0 };
 
@@ -1391,15 +1389,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     extras::tags(&painter, side, list, top, main.bottom());
     if set.scales.modes.now(on_axis, finger) {
         let corner = Rect::from_x_y_ranges(axis.x_range(), rect.bottom() - time_h..=rect.bottom());
-        let (auto, log) = canvas::modes(ui, pal, corner, id, view.manual.is_none() && set.scales.ratio.is_none(), pane.log);
+        let (auto, log) = canvas::modes(ui, pal, corner, id, view.manual.is_none() && pane.ratio.is_none(), pane.log);
         if auto {
-            view.manual = if view.manual.is_none() { Some((lo, hi)) } else { None };
-            if set.scales.ratio.is_some() {
-                let mut next = *set;
-                next.scales.ratio = None;
-                view.manual = None;
-                actions.push(Action::Set(Box::new(next)));
-            }
+            // Off a locked or a stretched scale, back to the automatic one; else it stays as it is.
+            let locked = pane.ratio.take().is_some();
+            view.manual = if view.manual.is_none() && !locked { Some((lo, hi)) } else { None };
         }
         pane.log ^= log;
     }

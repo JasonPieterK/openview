@@ -400,7 +400,7 @@ mod tests {
         Position { ticket, buy, open, sl, volume: 0.1, profit: 5.0, ..Position::default() }
     }
     fn trade() -> Trade {
-        Trade { positions: Vec::new(), volume: 0.01, step: 0.01, per_unit: 100.0, currency: "USD".into() }
+        Trade { positions: Vec::new(), volume: 0.01, step: 0.01, per_unit: 100.0, currency: "USD".into(), resting: Vec::new() }
     }
 
     #[test]
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn tags_say_count_lots_and_money() {
         let (a, b, c) = (p(1, true, 2000.0, 1990.0), p(2, true, 2001.0, 1990.0), p(3, false, 2000.5, 2010.0));
-        let say = |kind, all: Vec<&Position>, narrow, to| words(&Group { kind, all, y: 0.0 }, &trade(), narrow, to);
+        let say = |kind, all: Vec<&Position>, narrow, to| words(&Group { kind, all, y: 0.0 }, &trade(), narrow, 0, to);
         assert_eq!(say(Kind::Entry, vec![&a], false, None), "Buy 0.1   +$5.00");
         assert_eq!(say(Kind::Entry, vec![&a, &b], false, None), "2 Buy 0.2   +$10.00");
         assert_eq!(say(Kind::Entry, vec![&a, &b, &c], false, None), "3 trades 0.3   +$15.00");
@@ -447,8 +447,11 @@ mod tests {
         assert_eq!(say(Kind::Stop, vec![&a], true, None), "SL -$100.00");
         // Dragged: the money follows the line.
         assert_eq!(say(Kind::Target, vec![&a], false, Some(2010.0)), "TP 2010.00 · +$100.00");
+        let won = Position { now: 2010.0, ..a.clone() };
+        assert_eq!(gained(&[&won], 100.0, "USD", 1), "+0.50%");
+        assert_eq!(gained(&[&won], 100.0, "USD", 2), "+$100.00 (+0.50%)");
         let unknown = Trade { per_unit: 0.0, ..trade() };
-        assert_eq!(words(&Group { kind: Kind::Stop, all: vec![&a], y: 0.0 }, &unknown, true, None), "SL 1990.00");
+        assert_eq!(words(&Group { kind: Kind::Stop, all: vec![&a], y: 0.0 }, &unknown, true, 0, None), "SL 1990.00");
     }
 
     #[test]

@@ -153,8 +153,6 @@ impl Default for StatusSet {
 pub struct ScaleSet {
     pub units: Show,
     pub modes: Show,
-    /// Price per pixel up for one candle per pixel across; None leaves the two scales free.
-    pub ratio: Option<f64>,
     /// 0 automatic (right), 1 left, 2 right.
     pub side: u8,
     /// Indicators do not widen the price scale.
@@ -184,7 +182,6 @@ impl Default for ScaleSet {
         ScaleSet {
             units: Show::Always,
             modes: Show::Always,
-            ratio: None,
             side: 0,
             price_only: false,
             apart: true,
@@ -410,7 +407,6 @@ impl ChartSet {
         }
         fix(&mut self.trading.volume, 0.0, 1.0, 1.0);
         fix(&mut self.alerts.volume, 0.0, 1.0, 0.5);
-        self.scales.ratio = self.scales.ratio.filter(|r| r.is_finite() && *r > 0.0);
         self.symbol.precision = self.symbol.precision.filter(|p| *p <= 8);
     }
 }
@@ -519,17 +515,17 @@ macro_rules! kept {
         #[derive(Clone)]
         pub struct Before {
             $($field: $kind,)*
-            scales: Vec<(bool, bool)>,
+            scales: Vec<(bool, bool, Option<f64>)>,
         }
         impl Before {
             pub fn of(s: &State) -> Before {
-                Before { $($field: s.$field.clone(),)* scales: s.layout.panes.iter().map(|p| (p.log, p.percent)).collect() }
+                Before { $($field: s.$field.clone(),)* scales: s.layout.panes.iter().map(|p| (p.log, p.percent, p.ratio)).collect() }
             }
             /// Cancel. Drawings, alerts, charts and saved templates made since then stay.
             pub fn restore(self, s: &mut State) {
                 $(s.$field = self.$field;)*
-                for (p, (log, percent)) in s.layout.panes.iter_mut().zip(self.scales) {
-                    (p.log, p.percent) = (log, percent);
+                for (p, (log, percent, ratio)) in s.layout.panes.iter_mut().zip(self.scales) {
+                    (p.log, p.percent, p.ratio) = (log, percent, ratio);
                 }
             }
         }
@@ -743,7 +739,7 @@ mod tests {
         s.look.insert("grid".into(), [1, 1, 1]);
         (s.dark, s.utc, s.grid, s.sound, s.hide_tags, s.hide_ticket) = (false, true, false, false, true, true);
         (s.size, s.corners, s.theme, s.start_home, s.agent_control) = (2, 2, 3, true, true);
-        s.layout.panes[0].log = true;
+        (s.layout.panes[0].log, s.layout.panes[0].ratio) = (true, Some(2.0));
         let alert = crate::state::Alert::new(s.watch[0].clone(), 2.0, 1.0);
         s.alerts.push(alert);
         s.chart_templates.insert("mine".into(), Template::of(&s));
