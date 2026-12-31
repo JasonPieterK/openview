@@ -7,7 +7,7 @@ use crate::trade_lines;
 use crate::theme::{bold, mono, ui_font, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use egui_phosphor::regular as icon;
-use openview::core::{Bar, Source, TIMEFRAMES};
+use openview::core::{Bar, Source};
 use openview::draw::{self, Anchor, Drawing, Prim, Tool};
 use openview::custom::{self, Custom};
 use openview::indicators::{by_id, Art, Output, Style};
@@ -116,7 +116,7 @@ impl View {
             .map(|s| {
                 // Some studies use other timeframes' own candles, so that their numbers stay the
                 // same on every chart.
-                let own: Vec<(i64, &[Bar])> = openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| locks.iter().find(|l| l.0 == tf)).map(|l| (TIMEFRAMES[l.0].2, l.1)).collect();
+                let own: Vec<(i64, &[Bar])> = openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| locks.iter().find(|l| l.0 == tf)).map(|l| (openview::core::secs(l.0), l.1)).collect();
                 openview::study::run(customs, s, shown, pane.tf, &own)
             })
             .collect();
@@ -263,7 +263,12 @@ pub fn time_label(t: i64, tf: i64, full: bool) -> String {
     use chrono::TimeZone;
     let zone = if UTC.load(std::sync::atomic::Ordering::Relaxed) { chrono::FixedOffset::east_opt(0) } else { chrono::Local.timestamp_opt(t, 0).single().map(|d| *d.offset()) };
     let Some(d) = zone.and_then(|z| z.timestamp_opt(t, 0).single()) else { return String::new() };
-    let f = if tf >= 86400 {
+    let f = if tf < 60 {
+        if full { "%a %d %b  %H:%M:%S" } else { "%H:%M:%S" }
+    } else if tf >= openview::core::MONTH {
+        // A month's candle opens on its first day, a year's in January.
+        if tf >= 12 * openview::core::MONTH { "%Y" } else { "%b %Y" }
+    } else if tf >= 86400 {
         if full { "%a %d %b %Y" } else { "%d %b %y" }
     } else if full {
         "%a %d %b  %H:%M"
@@ -286,7 +291,8 @@ fn index_of(bars: &[Bar], tf: i64, t: i64) -> f32 {
         return (t - bars[0].t) as f32 / tf as f32;
     }
     match bars.binary_search_by_key(&t, |b| b.t) {
-        Ok(i) => i as f32,
+        // Tick candles can share a second: the first of them, whichever was found.
+        Ok(_) => bars.partition_point(|b| b.t < t) as f32,
         Err(i) => (i - 1) as f32 + (t - bars[i - 1].t) as f32 / (bars[i].t - bars[i - 1].t) as f32,
     }
 }
@@ -705,7 +711,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if cx.active {
         painter.hline(rect.x_range().shrink(rect.width() * 0.35), rect.top() + 1.5, Stroke::new(3.0, pal.accent));
     }
-    let tf = TIMEFRAMES[pane.tf].2;
+    let tf = match openview::core::secs(pane.tf) {
+        // Ticks have no length; what they took so far stands for it.
+        0 => raw.first().zip(raw.last()).map_or(1, |(a, b)| (b.t - a.t) / raw.len() as i64).max(1),
+        secs => secs,
+    };
     let load = ui.scope_id().with(("load", cx.index, &pane.symbol.name, pane.tf));
     if !raw.is_empty() {
         let gone = view.waiting.map_or(1.0, |t| t.elapsed().as_secs_f32() / 0.35);
@@ -717,7 +727,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     } else {
         match cx.nodata {
             // An answer, not a wait: nothing here moves, so nothing asks for a repaint.
-            Some(_) => {
+            Some(why) => {
                 view.empty = true;
                 view.waiting = None;
                 let source = match pane.symbol.src {
@@ -725,7 +735,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                     Source::Mt5 => "MetaTrader 5",
                 };
                 // Both lines wrap, so a small chart shows them whole.
-                let lines = [(format!("{source} has no candles for this timeframe"), bold(14.0), pal.ink), ("Try a smaller timeframe.".to_string(), ui_font(12.0), pal.mute)].map(|(text, font, ink)| {
+                let waits = why == openview::errors::NO_TICKS || why == openview::errors::TICKS_ON_PC;
+                let (head, note) = if waits { ("No candles here yet".into(), why) } else { (format!("{source} has no candles for this timeframe"), "Try a smaller timeframe.") };
+                let lines = [(head, bold(14.0), pal.ink), (note.to_string(), ui_font(12.0), pal.mute)].map(|(text, font, ink)| {
                     let mut job = egui::text::LayoutJob::simple(text, font, ink, (rect.width() - 24.0).max(60.0));
                     job.halign = egui::Align::Center;
                     painter.layout_job(job)
@@ -1049,7 +1061,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if mark_in > 0.0 {
         let source = format!("{:?}", pane.symbol.src).replace("Mt5", "MetaTrader 5");
         let under = if mark.label { source } else { String::new() };
-        extras::watermark(&area, &format!("{}, {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), &under, extras::rgb(mark.color), mark_in);
+        extras::watermark(&area, &format!("{}, {}", pane.symbol.name, openview::core::label(pane.tf)), &under, extras::rgb(mark.color), mark_in);
     }
     // Zones under the candles. Pivot levels of the running period also give a price tag
     // on the axis, added with the others further down.
@@ -1283,8 +1295,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             text += &format!("\n{c:+.2}%");
         }
         // Time left in the forming candle.
-        let left = last.t + tf - chrono::Utc::now().timestamp();
-        if view.replay.is_none() && left > 0 && left <= tf {
+        let (now, ends) = (chrono::Utc::now().timestamp(), openview::core::closes(pane.tf, last.t));
+        let left = ends - now;
+        if !openview::core::is_ticks(pane.tf) && view.replay.is_none() && left > 0 && left <= ends - last.t {
             let (h, m, s) = (left / 3600, left / 60 % 60, left % 60);
             text += &if h >= 48 { format!("\n{}d {}h", h / 24, h % 24) } else if h > 0 { format!("\n{h}:{m:02}:{s:02}") } else { format!("\n{m:02}:{s:02}") };
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1575,7 +1588,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let b = bars[hovered_index];
     let color = pal.candle[usize::from(b.c < b.o)][0];
     let mut pos = rect.left_top() + vec2(10.0, 8.0);
-    let title = painter.layout_no_wrap(format!("{}  {}", pane.symbol.name, TIMEFRAMES[pane.tf].0), bold(14.0), pal.ink);
+    let title = painter.layout_no_wrap(format!("{}  {}", pane.symbol.name, openview::core::label(pane.tf)), bold(14.0), pal.ink);
     let change = if hovered_index > 0 { (b.c / bars[hovered_index - 1].c - 1.0) * 100.0 } else { 0.0 };
     let wide = rect.width() > 560.0;
     let ohlc = if wide { format!("O {}  H {}  L {}  C {}  {change:+.2}%", price(b.o), price(b.h), price(b.l), price(b.c)) } else { format!("C {}  {change:+.2}%", price(b.c)) };

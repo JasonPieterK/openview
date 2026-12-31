@@ -21,10 +21,10 @@ fn period(t: i64, secs: i64) -> i64 {
     match secs {
         // Weeks start on Monday.
         604_800 => (t + 3 * 86_400).div_euclid(604_800),
-        2_592_000 => {
+        2_592_000 | 7_776_000 | 15_552_000 | 31_104_000 => {
             use chrono::Datelike;
             let d = chrono::DateTime::from_timestamp(t, 0).map(|d| d.date_naive()).unwrap_or_default();
-            i64::from(d.year()) * 12 + i64::from(d.month0())
+            (i64::from(d.year()) * 12 + i64::from(d.month0())).div_euclid(secs / 2_592_000)
         }
         _ => t.div_euclid(secs.max(1)),
     }

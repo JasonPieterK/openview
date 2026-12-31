@@ -82,6 +82,20 @@ pub struct App {
     present: BTreeMap<String, Vec<openview::draw::Drawing>>,
     /// Digits typed to change the timeframe.
     typed_tf: String,
+    /// The timeframe being made in the picker.
+    new_tf: (i64, openview::core::Unit),
+    /// Charts scrolled back past their first candle: how many candles they want, and how many
+    /// they had when that was asked.
+    depth: HashMap<Key, (usize, usize)>,
+    /// Gold, bitcoin and oil under this broker's names.
+    top: Vec<Symbol>,
+    /// Counts the symbol lists that came in, so that the picker knows when to look again.
+    lists: u32,
+    found: symbols::Found,
+    /// When this MetaTrader account's symbols first came, for swapping dead ones.
+    account_at: Option<Instant>,
+    /// MetaTrader symbols that have to be in its Market Watch to get prices.
+    needed: Vec<String>,
     marks: symbols::Marks,
     kind_tab: Option<symbols::Kind>,
     /// The settings window, and the page it is on.
@@ -158,21 +172,8 @@ pub(crate) mod trade;
 mod phone;
 #[path = "news_view.rs"]
 mod news_view;
-
-/// "15" is minutes, as on TradingView; "1h", "4H", "1d", "1w" and "1M" also work.
-fn timeframe(typed: &str) -> Option<usize> {
-    let digits: String = typed.chars().take_while(char::is_ascii_digit).collect();
-    let n: i64 = digits.parse().ok()?;
-    let seconds = match &typed[digits.len()..] {
-        "" | "m" => n * 60,
-        "h" | "H" => n * 3600,
-        "d" | "D" => n * 86400,
-        "w" | "W" => n * 604800,
-        "M" => n * 2592000,
-        _ => return None,
-    };
-    TIMEFRAMES.iter().position(|t| t.2 == seconds)
-}
+#[path = "frames.rs"]
+mod frames;
 
 /// The hourly timeframe in `TIMEFRAMES`.
 const H1: usize = 5;
@@ -429,8 +430,8 @@ fn typed_input(ui: &mut egui::Ui, spec: &Spec, k: usize, line: &str, v: &mut f64
         Kinds::Timeframe => {
             egui::ComboBox::from_id_salt(("typed", k)).selected_text(spec.text(*v)).show_ui(ui, |ui| {
                 ui.selectable_value(v, 0.0, "Chart");
-                for t in TIMEFRAMES {
-                    ui.selectable_value(v, t.2 as f64, t.0);
+                for (name, secs) in openview::indicators::inputs::menu() {
+                    ui.selectable_value(v, secs as f64, name);
                 }
             })
             .response
@@ -657,6 +658,13 @@ impl App {
             typing: Default::default(),
             past: Vec::new(),
             typed_tf: String::new(),
+            new_tf: (7, openview::core::Unit::Minute),
+            depth: HashMap::new(),
+            top: openview::core::locked(&[], true),
+            lists: 0,
+            found: Default::default(),
+            account_at: None,
+            needed: Vec::new(),
             marks: Default::default(),
             kind_tab: None,
             settings: None,
@@ -716,23 +724,35 @@ impl App {
                 }
                 Event::History(key, bars) => {
                     self.loading.remove(&key);
+                    self.nodata.remove(&key);
+                    let first = self.bars.get(&key).and_then(|b| b.first()).map(|b| b.t);
+                    if let Some(t) = first {
+                        self.moved_on(&key, bars.partition_point(|b| b.t < t) as isize);
+                    }
                     self.bars.insert(key.clone(), bars);
                     self.touch(&key);
                 }
+                Event::Older(key, replaced, older) => {
+                    if let Some(bars) = self.bars.get_mut(&key) {
+                        let by = older.len() as isize - replaced as isize;
+                        bars.splice(..replaced.min(bars.len()), older);
+                        self.moved_on(&key, by);
+                        self.touch(&key);
+                    }
+                }
+                Event::Extend(key, newer) => {
+                    if let Some(bars) = self.bars.get_mut(&key) {
+                        bars.pop();
+                        bars.extend(newer);
+                        self.trim(&key);
+                        self.touch(&key);
+                    }
+                }
+                Event::Switched(src) => self.switched(src),
                 Event::Bar(key, bar) => {
                     if let Some(bars) = self.bars.get_mut(&key) {
                         merge(bars, bar);
-                        if bars.len() > 6000 {
-                            bars.drain(..1000);
-                            // Replay counts from the first bar kept.
-                            for i in 0..self.state.layout.count {
-                                let pane = &self.state.layout.panes[i];
-                                if (&pane.symbol, pane.tf) == (&key.0, key.1) {
-                                    let v = &mut self.views[i];
-                                    v.replay = v.replay.map(|n| n.saturating_sub(1000).max(2));
-                                }
-                            }
-                        }
+                        self.trim(&key);
                         self.touch(&key);
                     }
                 }
@@ -757,6 +777,7 @@ impl App {
                 }
                 Event::Symbols(src, names) => {
                     self.symbols.insert(src_id(src), names);
+                    self.listed();
                 }
                 Event::Status(src, ok, text) => {
                     if src == Source::Mt5 && !ok {
@@ -768,7 +789,7 @@ impl App {
                     }
                     self.status.insert(src_id(src), (ok, text));
                 }
-                Event::Specs(list) => self.trade.specs = list.into_iter().map(|s| (s.name.clone(), s)).collect(),
+                Event::Specs(list) => self.specs(list),
                 Event::Account(a) => {
                     self.trade.one_click_follows(a.login);
                     self.trade.account = Some(a);
@@ -820,7 +841,7 @@ impl App {
         let pane = self.bars.get(key)?;
         let upto = self.views[i].replay.unwrap_or(pane.len()).min(pane.len());
         let last = pane.get(upto.checked_sub(1)?)?.t;
-        let daily = TIMEFRAMES[key.1].2 >= 86400;
+        let daily = openview::core::secs(key.1) >= 86400;
         let bars = if daily { &pane[..upto] } else { self.bars.get(&(key.0.clone(), H1))? };
         let end = bars.partition_point(|b| b.t <= last);
         // MetaTrader's times are already the broker's clock.
@@ -849,11 +870,12 @@ impl App {
         if self.levels_on() {
             for p in self.state.layout.panes.iter().take(self.state.layout.count) {
                 let key = (p.symbol.clone(), H1);
-                if TIMEFRAMES[p.tf].2 < 86400 && !charts.contains(&key) {
+                if openview::core::secs(p.tf) < 86400 && !charts.contains(&key) {
                     charts.push(key);
                 }
             }
         }
+        self.depth.retain(|k, _| charts.contains(k));
         let mut watch = self.state.watch.clone();
         watch.extend(self.locked().into_iter().filter(|s| !self.state.watch.contains(s)));
         for a in self.state.alerts.iter().filter(|a| !a.fired) {
@@ -891,7 +913,10 @@ impl App {
         if self.bars.len() > 40 {
             self.bars.retain(|k, _| charts.contains(k));
         }
-        self.feeds.want(Want { charts, watch });
+        self.keep_watched(&charts);
+        let mut depth: Vec<(Key, usize)> = self.depth.iter().filter(|d| d.1 .0 > 0).map(|(k, d)| (k.clone(), d.0)).collect();
+        depth.sort_by(|a, b| (&a.0 .0.name, a.0 .1).cmp(&(&b.0 .0.name, b.0 .1)));
+        self.feeds.want(Want { charts, watch, depth });
     }
 
     fn set_symbol(&mut self, s: Symbol) {
@@ -955,39 +980,10 @@ impl App {
                 self.query.clear();
             }
             ui.separator();
-            let tf = self.state.layout.panes[i].tf;
-            let wide = ui.available_width() > 1210.0;
+            self.timeframes(ui, i);
             // Narrow windows keep the icons and drop the words.
-            let roomy = ui.available_width() > 1500.0;
+            let roomy = ui.available_width() > 1000.0;
             let label = |glyph: &str, text: &str| if roomy { format!("{glyph}  {text}") } else { glyph.to_string() };
-            if wide {
-                let slot = ui.painter().add(egui::Shape::Noop);
-                let color = ui.visuals().selection.bg_fill;
-                let mut chosen = None;
-                ui.scope(|ui| {
-                    ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
-                    for (k, t) in TIMEFRAMES.iter().enumerate() {
-                        let res = ui.selectable_label(tf == k, t.0);
-                        if tf == k {
-                            chosen = Some(res.rect);
-                        }
-                        if res.on_hover_text("Time in each candle").clicked() {
-                            self.state.layout.panes[i].tf = k;
-                            self.views[i].reset();
-                        }
-                    }
-                });
-                motion::pill(ui, "tf", slot, chosen, color);
-            } else {
-                egui::ComboBox::from_id_salt("tf").width(52.0).selected_text(TIMEFRAMES[tf].0).show_ui(ui, |ui| {
-                    for (k, t) in TIMEFRAMES.iter().enumerate() {
-                        if ui.selectable_label(tf == k, format!("{}  {}", icon::CLOCK, t.0)).clicked() {
-                            self.state.layout.panes[i].tf = k;
-                            self.views[i].reset();
-                        }
-                    }
-                });
-            }
             ui.separator();
             let kind = self.state.layout.panes[i].kind;
             let kind_row = |k: ChartType| format!("{}  {}", kind_glyph(k), k.name());
@@ -1262,9 +1258,7 @@ impl App {
 
     /// Gold, bitcoin and oil, under the names this broker gives them.
     pub(super) fn locked(&self) -> Vec<Symbol> {
-        let mut mt5: Vec<&str> = self.symbols.get(&src_id(Source::Mt5)).into_iter().flatten().map(String::as_str).collect();
-        mt5.extend(self.trade.specs.keys().map(String::as_str));
-        openview::core::locked(&mt5, true)
+        self.top.clone()
     }
 
     /// The market watch as listed: gold, bitcoin and US oil, then the rest in the person's order.
@@ -1475,6 +1469,10 @@ impl App {
         }
         if let Some(gone) = remove {
             self.state.watch.retain(|s| *s != gone);
+            if gone.src == Source::Mt5 {
+                // The list mirrors MetaTrader's Market Watch, so it goes there too.
+                self.feeds.select(&gone.name, false);
+            }
             self.leaving = None;
         }
     }
@@ -2239,7 +2237,7 @@ impl App {
             return;
         }
         for c in text.chars() {
-            if c.is_ascii_digit() || (!self.typed_tf.is_empty() && "mhHdDwWM".contains(c)) {
+            if c.is_ascii_digit() || (!self.typed_tf.is_empty() && "mhHdDwWMsStT".contains(c)) {
                 self.typed_tf.push(c);
             } else if self.typed_tf.is_empty() && c.is_ascii_alphabetic() {
                 self.picking = Some(Picking::Main);
@@ -2252,7 +2250,7 @@ impl App {
                 self.typed_tf.pop();
             }
             if hit(Modifiers::NONE, Key::Enter) {
-                match timeframe(&self.typed_tf) {
+                match openview::core::read_timeframe(&self.typed_tf) {
                     Some(k) => {
                         self.state.layout.panes[i].tf = k;
                         self.views[i].reset();
@@ -2400,6 +2398,7 @@ impl App {
             }
             self.state.layout.panes[i] = pane;
         }
+        self.look_back();
         self.ghosts.keep_cells(count);
         self.ghosts.paint_cells(ui.painter());
         self.drawing_bars(ui.ctx(), pal, full);
@@ -2783,7 +2782,8 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{fitting, put_back, short, timeframe};
+    use super::{fitting, put_back, short};
+    use openview::core::read_timeframe as timeframe;
 
     #[test]
     fn extras_that_do_not_fit_leave_room_for_more() {
@@ -2819,6 +2819,6 @@ mod tests {
         assert_eq!(timeframe("4h"), Some(7));
         assert_eq!(timeframe("1d"), Some(10));
         assert_eq!(timeframe("1M"), Some(12));
-        assert_eq!(timeframe("7"), None);
+        assert_eq!(timeframe("7").map(openview::core::label).as_deref(), Some("7m"), "any number works");
     }
 }

@@ -1,10 +1,11 @@
 //! MetaTrader 5: runs the Python helper, turns its lines into events and sends it requests.
 
-use crate::core::{Bar, Source, Symbol, TIMEFRAMES};
+use crate::core::{built_from, merge, resample, secs, Bar, Source, Symbol};
 use crate::feed::{Event, Out, Want};
+use crate::ticks::{self, Book, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -106,9 +107,18 @@ pub struct Spec {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    /// In the terminal's Market Watch.
+    pub watch: bool,
+    /// Quoted, but the broker takes no orders in it.
+    pub quote_only: bool,
+    /// Whether prices still come in; None while that is not known.
+    pub live: Option<bool>,
 }
 
 impl Spec {
+    pub fn offer(&self) -> crate::core::Offer<'_> {
+        crate::core::Offer { name: &self.name, path: &self.path, live: self.live, quote_only: self.quote_only, watched: self.watch }
+    }
     /// The nearest volume the broker accepts.
     pub fn clamp(&self, volume: f64) -> f64 {
         let step = if self.step > 0.0 { self.step } else { 0.01 };
@@ -135,14 +145,270 @@ pub enum Msg {
     Want(Want),
     Order(u64, Order),
     History(u32),
+    /// Show a symbol in the terminal's Market Watch, or take it out.
+    Select(String, bool),
+    /// Read the broker's symbols again now.
+    Symbols,
 }
 
-fn want_line(w: &Want) -> Value {
-    let charts: Vec<Value> = w.charts.iter().filter(|k| k.0.src == Source::Mt5).map(|(s, tf)| json!([s.name, TIMEFRAMES[*tf].2])).collect();
-    let mut watch: Vec<&str> = w.watch.iter().chain(w.charts.iter().map(|c| &c.0)).filter(|s| s.src == Source::Mt5).map(|s| s.name.as_str()).collect();
-    watch.sort_unstable();
-    watch.dedup();
-    json!({"cmd": "want", "charts": charts, "watch": watch})
+/// The candle lengths MetaTrader has itself.
+pub const NATIVE: [i64; 21] = [60, 120, 180, 240, 300, 360, 600, 720, 900, 1200, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400, 604_800, 2_592_000];
+/// Candles per chart unless the person scrolls back further.
+const BARS: usize = 1000;
+/// Price changes read for each 1000 candles asked for.
+const BUDGET: usize = 300_000;
+
+/// Which helper a line is for: the quick one with the prices, or the one that reads history.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum To {
+    Quick,
+    Slow,
+}
+
+/// What the helpers sent and what the app wants, brought together: candles of any length from
+/// those MetaTrader has, tick charts, and which account all of it belongs to.
+#[derive(Default)]
+struct Mixer {
+    want: Want,
+    account: Option<(u64, String)>,
+    /// By symbol and MetaTrader's candle length: the timeframes made from it.
+    made: BTreeMap<(String, i64), Vec<usize>>,
+    /// Candles held for the timeframes MetaTrader does not have.
+    parts: HashMap<(String, i64), Vec<Bar>>,
+    /// The newest candles seen live, for a history that was read a moment before them.
+    fresh: HashMap<(String, i64), Vec<Bar>>,
+    loaded: HashSet<(String, i64)>,
+    /// Candles already read once, but wanted again for a timeframe just added.
+    again: HashSet<(String, i64)>,
+    books: BTreeMap<String, Book>,
+    /// The day's opening price, and the last quote.
+    opens: HashMap<String, f64>,
+    quotes: HashMap<String, (f64, f64)>,
+    /// Tickets and volumes of the open trades: when they change, there are new deals.
+    held: Vec<(u64, u64)>,
+    dir: PathBuf,
+}
+
+impl Mixer {
+    fn new(dir: PathBuf) -> Mixer {
+        Mixer { dir, ..Mixer::default() }
+    }
+
+    fn wanted(&mut self, want: Want) -> (Vec<Event>, Vec<(To, Value)>) {
+        self.want = want;
+        let before = std::mem::take(&mut self.made);
+        let mut ticked: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+        for (s, tf) in self.want.charts.iter().filter(|k| k.0.src == Source::Mt5) {
+            match built_from(*tf, &NATIVE) {
+                Some(base) => self.made.entry((s.name.clone(), base)).or_default().push(*tf),
+                None => ticked.entry(s.name.clone()).or_default().push((*tf, self.depth(s, *tf))),
+            }
+        }
+        for (key, tfs) in &self.made {
+            if before.get(key).is_some_and(|was| tfs.iter().any(|tf| !was.contains(tf))) {
+                self.again.insert(key.clone());
+            }
+        }
+        let made = &self.made;
+        self.loaded.retain(|k| made.contains_key(k));
+        self.fresh.retain(|k, _| made.contains_key(k));
+        self.parts.retain(|k, _| made.contains_key(k));
+        // A market once recorded goes on being recorded; the others stop.
+        if let Some((_, server)) = &self.account {
+            for name in ticks::recorded(&self.dir, server) {
+                ticked.entry(name).or_default();
+            }
+        }
+        self.books.retain(|n, b| ticked.contains_key(n) || b.recording());
+        let mut events = Vec::new();
+        if let Some((_, server)) = &self.account {
+            for (name, charts) in ticked {
+                let book = self.books.entry(name.clone()).or_insert_with(|| Book::new(Symbol::new(Source::Mt5, &name), Some(ticks::file(&self.dir, server, &name)), BUDGET));
+                events.extend(book.want(&charts));
+            }
+        }
+        (events, self.lines())
+    }
+
+    fn depth(&self, s: &Symbol, tf: usize) -> usize {
+        self.want.depth.iter().find(|d| d.0 .0 == *s && d.0 .1 == tf).map_or(BARS, |d| d.1.max(BARS))
+    }
+
+    /// Everything the helpers have to know, for a new wish or a helper just started.
+    fn lines(&mut self) -> Vec<(To, Value)> {
+        let mut out = vec![(To::Quick, self.quick()), (To::Slow, self.slow())];
+        out.extend(self.asks());
+        out
+    }
+
+    /// The MetaTrader symbols on a chart, in the order asked for: the one in front of the person
+    /// comes first.
+    fn front(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for (s, _) in self.want.charts.iter().filter(|k| k.0.src == Source::Mt5) {
+            if !out.contains(&s.name.as_str()) {
+                out.push(&s.name);
+            }
+        }
+        out
+    }
+
+    fn watch(&self) -> Vec<&str> {
+        let mut out = self.front();
+        out.extend(self.want.watch.iter().filter(|s| s.src == Source::Mt5).map(|s| s.name.as_str()));
+        let mut seen = HashSet::new();
+        out.retain(|n| seen.insert(*n));
+        out
+    }
+
+    /// Prices, and the newest candles of what is loaded.
+    fn quick(&self) -> Value {
+        let live: Vec<_> = self.loaded.iter().map(|(name, base)| json!([name, base])).collect();
+        json!({"cmd": "want", "charts": live, "front": self.front(), "watch": self.watch(), "ticks": self.books.keys().collect::<Vec<_>>()})
+    }
+
+    /// Whole histories: symbol, candle length, how many, and whether to send them again.
+    fn slow(&mut self) -> Value {
+        let mut charts: Vec<(String, i64, i64, bool)> = Vec::new();
+        for (s, tf) in self.want.charts.iter().filter(|k| k.0.src == Source::Mt5) {
+            let Some(base) = built_from(*tf, &NATIVE) else { continue };
+            let count = (self.depth(s, *tf) as i64 * (secs(*tf) / base).max(1)).min(30_000);
+            match charts.iter_mut().find(|c| (&c.0, c.1) == (&s.name, base)) {
+                Some(c) => c.2 = c.2.max(count),
+                None => charts.push((s.name.clone(), base, count, self.again.contains(&(s.name.clone(), base)))),
+            }
+        }
+        self.again.clear();
+        json!({"cmd": "want", "charts": charts, "opens": self.watch(), "select": self.front()})
+    }
+
+    fn asks(&mut self) -> Vec<(To, Value)> {
+        self.books.iter_mut().filter_map(|(name, b)| b.ask().map(|a| (To::Slow, json!({"cmd": "ticks", "symbol": name, "before": a.before, "span": a.span})))).collect()
+    }
+
+    /// The history helper was started afresh: whatever it was asked is asked again.
+    fn restarted(&mut self) -> Vec<(To, Value)> {
+        self.books.values_mut().for_each(Book::failed);
+        self.lines()
+    }
+
+    /// Forget what was loaded, as after a break in the connection.
+    fn clear(&mut self) {
+        self.loaded.clear();
+        self.fresh.clear();
+        self.parts.clear();
+        self.again.clear();
+        self.books.clear();
+        self.opens.clear();
+        self.quotes.clear();
+        self.held.clear();
+    }
+
+    /// One line from a helper: what the app is told, and what the helpers are asked next.
+    fn line(&mut self, line: &str) -> (Vec<Event>, Vec<(To, Value)>) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return Default::default() };
+        let name = v["symbol"].as_str().unwrap_or("").to_string();
+        let symbol = Symbol::new(Source::Mt5, &name);
+        // Read for an account that is no longer the one in the terminal.
+        if v["login"].as_u64().is_some_and(|l| self.account.as_ref().is_some_and(|a| a.0 != l)) && v["ev"] != "hello" {
+            return Default::default();
+        }
+        let ticks = || -> Vec<Tick> {
+            let list = |k: &str| v[k].as_array().into_iter().flatten();
+            list("t").zip(list("p")).filter_map(|(t, p)| Some(Tick { ms: t.as_i64()?, p: p.as_f64().filter(|p| p.is_finite())?, v: 1.0 })).collect()
+        };
+        match v["ev"].as_str().unwrap_or("") {
+            "hello" => {
+                let new = (v["login"].as_u64().unwrap_or(0), v["server"].as_str().unwrap_or("").to_string());
+                let switched = self.account.as_ref().is_some_and(|a| *a != new);
+                self.clear();
+                self.account = Some(new);
+                let (mut events, mut lines) = self.wanted(self.want.clone());
+                if switched {
+                    events.insert(0, Event::Switched(Source::Mt5));
+                }
+                lines.insert(0, (To::Slow, json!({"cmd": "reset"})));
+                (events, lines)
+            }
+            "bars" => {
+                let key = (name, v["tf"].as_i64().unwrap_or(0));
+                let mut bars: Vec<Bar> = v["bars"].as_array().into_iter().flatten().filter_map(bar).collect();
+                let Some(tfs) = self.made.get(&key).cloned() else { return Default::default() };
+                for b in self.fresh.get(&key).into_iter().flatten() {
+                    if bars.last().is_some_and(|l| b.t >= l.t) {
+                        merge(&mut bars, *b);
+                    }
+                }
+                if bars.is_empty() {
+                    return Default::default();
+                }
+                let events = tfs.iter().map(|&tf| Event::History((symbol.clone(), tf), if secs(tf) == key.1 { bars.clone() } else { resample(tf, &bars) })).collect();
+                if tfs.iter().any(|&tf| secs(tf) != key.1) {
+                    self.parts.insert(key.clone(), bars);
+                }
+                let first = self.loaded.insert(key);
+                (events, if first { vec![(To::Quick, self.quick())] } else { Vec::new() })
+            }
+            "bar" => {
+                let key = (name, v["tf"].as_i64().unwrap_or(0));
+                let Some((b, tfs)) = bar(&v["bar"]).zip(self.made.get(&key)) else { return Default::default() };
+                let fresh = self.fresh.entry(key.clone()).or_default();
+                merge(fresh, b);
+                fresh.drain(..fresh.len().saturating_sub(3));
+                let mut events = Vec::new();
+                for &tf in tfs {
+                    if secs(tf) == key.1 {
+                        events.push(Event::Bar((symbol.clone(), tf), b));
+                    } else if let Some(all) = self.parts.get_mut(&key) {
+                        merge(all, b);
+                        let t = crate::core::opens(tf, b.t);
+                        let from = all.partition_point(|x| x.t < t);
+                        events.extend(resample(tf, &all[from..]).first().map(|b| Event::Bar((symbol.clone(), tf), *b)));
+                    }
+                }
+                (events, Vec::new())
+            }
+            "nodata" => {
+                let tfs = self.made.get(&(name, v["tf"].as_i64().unwrap_or(0))).cloned().unwrap_or_default();
+                (tfs.into_iter().map(|tf| Event::NoData((symbol.clone(), tf), v["text"].as_str().unwrap_or("").to_string())).collect(), Vec::new())
+            }
+            "ticks" => (self.books.get_mut(&name).map(|b| b.live(&ticks())).unwrap_or_default(), Vec::new()),
+            "past" => {
+                let events = self.books.get_mut(&name).map(|b| b.older(v["before"].as_i64(), v["from"].as_i64().unwrap_or(0), &ticks(), false)).unwrap_or_default();
+                (events, self.asks())
+            }
+            "open" => {
+                let Some(open) = v["open"].as_f64() else { return Default::default() };
+                self.opens.insert(name.clone(), open);
+                (self.quotes.get(&name).map(|q| Event::Quote(symbol, q.0, change(q.0, Some(open)))).into_iter().collect(), Vec::new())
+            }
+            "quote" => {
+                let Some(last) = v["last"].as_f64() else { return Default::default() };
+                let ask = v["ask"].as_f64().unwrap_or(last);
+                let open = self.opens.get(&name).copied();
+                self.quotes.insert(name, (last, ask));
+                (vec![Event::Quote(symbol.clone(), last, change(last, open)), Event::BidAsk(symbol, last, ask)], Vec::new())
+            }
+            "positions" => {
+                let events = parse(&v);
+                let mut asks = Vec::new();
+                if let Some(Event::Positions(p)) = events.first() {
+                    let held: Vec<_> = p.iter().map(|p| (p.ticket, p.volume.to_bits())).collect();
+                    if held != self.held {
+                        self.held = held;
+                        asks.push((To::Slow, json!({"cmd": "deals"})));
+                    }
+                }
+                (events, asks)
+            }
+            _ => (parse(&v), Vec::new()),
+        }
+    }
+}
+
+/// Percent since the day opened.
+fn change(last: f64, open: Option<f64>) -> f64 {
+    open.filter(|o| *o != 0.0).map_or(0.0, |o| (last - o) / o * 100.0)
 }
 
 fn order_line(id: u64, o: &Order) -> Value {
@@ -160,15 +426,8 @@ fn bar(v: &Value) -> Option<Bar> {
     Some(Bar { t: v.get(0)?.as_i64()?, o: n(1)?, h: n(2)?, l: n(3)?, c: n(4)?, v: n(5)? })
 }
 
-fn frame(v: &Value) -> Option<usize> {
-    let secs = v["tf"].as_i64()?;
-    TIMEFRAMES.iter().position(|t| t.2 == secs)
-}
-
-/// One line from the helper.
-pub fn parse(line: &str) -> Vec<Event> {
-    let Ok(v) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-    let symbol = || v["symbol"].as_str().map(|s| Symbol::new(Source::Mt5, s));
+/// A helper's line that needs nothing but itself.
+fn parse(v: &Value) -> Vec<Event> {
     let data = || v["data"].clone();
     let one = |e: Option<Event>| e.into_iter().collect::<Vec<_>>();
     match v["ev"].as_str().unwrap_or("") {
@@ -181,18 +440,7 @@ pub fn parse(line: &str) -> Vec<Event> {
             let specs: Vec<Spec> = serde_json::from_value(v["list"].clone()).unwrap_or_default();
             vec![Event::Symbols(Source::Mt5, specs.iter().map(|s| s.name.clone()).collect()), Event::Specs(specs)]
         }
-        "bars" => one(symbol().zip(frame(&v)).map(|(s, tf)| Event::History((s, tf), v["bars"].as_array().into_iter().flatten().filter_map(bar).collect()))),
-        "bar" => one(symbol().zip(frame(&v)).zip(bar(&v["bar"])).map(|((s, tf), b)| Event::Bar((s, tf), b))),
-        "nodata" => one(symbol().zip(frame(&v)).map(|(s, tf)| Event::NoData((s, tf), v["text"].as_str().unwrap_or("").to_string()))),
-        "quote" => {
-            let Some((s, last)) = symbol().zip(v["last"].as_f64()) else { return Vec::new() };
-            let mut out = vec![Event::Quote(s.clone(), last, v["chg"].as_f64().unwrap_or(0.0))];
-            if let Some(ask) = v["ask"].as_f64() {
-                out.push(Event::BidAsk(s, last, ask));
-            }
-            out
-        }
-        "value" => one(symbol().zip(v["per_unit"].as_f64()).map(|(s, p)| Event::Value(s.name, p))),
+        "value" => one(v["symbol"].as_str().zip(v["per_unit"].as_f64()).map(|(s, p)| Event::Value(s.to_string(), p))),
         "account" => one(serde_json::from_value(data()).ok().map(Event::Account)),
         "positions" => one(serde_json::from_value(data()).ok().map(Event::Positions)),
         "orders" => one(serde_json::from_value(data()).ok().map(Event::Resting)),
@@ -232,14 +480,23 @@ impl Running {
     }
 }
 
-fn start(out: &Out, waiting: &Waiting, orders: bool, fresh: &Sender<()>) -> Option<Running> {
+/// What the readers tell the loop: an order was answered, or lines to send on.
+enum Note {
+    Answered,
+    Send(Vec<(To, Value)>),
+}
+
+type Shared = Arc<Mutex<Mixer>>;
+
+/// Starts one helper. `role` is its argument; the quick one has none.
+fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes: &Sender<Note>) -> Option<Running> {
     let (python, script) = helper()?;
     let mut c = Command::new(python);
     // The packaged Python reads nothing from the person's own Python setup.
     if cfg!(windows) {
         c.arg("-I");
     }
-    c.arg("-u").arg(script).args(orders.then_some("--orders")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.arg("-u").arg(script).args(role).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -248,20 +505,27 @@ fn start(out: &Out, waiting: &Waiting, orders: bool, fresh: &Sender<()>) -> Opti
     let mut child = c.spawn().ok()?;
     let stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
-    let (out, waiting, fresh) = (out.clone(), waiting.clone(), fresh.clone());
+    let orders = role == Some("--orders");
+    let (out, waiting, mixer, notes) = (out.clone(), waiting.clone(), mixer.clone(), notes.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
-            for e in parse(&line) {
+            // Sent on under the lock, so that two helpers' news keep their order.
+            let Ok(mut m) = mixer.lock() else { break };
+            let (events, lines) = m.line(&line);
+            for e in events {
                 if let Event::Traded(id, ..) = &e {
                     if let Ok(mut w) = waiting.lock() {
                         w.remove(id);
                     }
                     if orders {
-                        let _ = fresh.send(());
+                        let _ = notes.send(Note::Answered);
                     }
                 }
                 out.send(e);
+            }
+            if !lines.is_empty() {
+                let _ = notes.send(Note::Send(lines));
             }
         }
     });
@@ -278,33 +542,46 @@ fn give_up(out: &Out, waiting: &Waiting, why: &str) {
 
 pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
     let waiting: Waiting = Arc::default();
-    let (fresh, answered) = std::sync::mpsc::channel();
-    let mut running: Option<Running> = None;
-    let mut want = Want::default();
+    let mixer: Shared = Arc::new(Mutex::new(Mixer::new(ticks::dir())));
+    let (tell, notes) = std::sync::mpsc::channel();
+    let mut quick: Option<Running> = None;
+    let mut slow: Option<Running> = None;
     let mut days = 30u32;
     let mut retry_at = Instant::now();
+    let mut slow_at = Instant::now();
     let mut senders: Vec<Running> = Vec::new();
     let mut turn = 0usize;
     let mut asked: HashMap<u64, Instant> = HashMap::new();
+    let gone = |r: &mut Option<Running>| r.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None)));
     loop {
-        if running.as_mut().is_some_and(|r| !matches!(r.child.try_wait(), Ok(None))) {
-            running = None;
+        if gone(&mut quick) {
+            quick = None;
             give_up(&out, &waiting, "The MetaTrader link stopped. Check MetaTrader 5 before trying again.");
             out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the link stopped")));
             retry_at = Instant::now() + Duration::from_secs(5);
         }
-        if running.is_none() && Instant::now() >= retry_at {
-            running = start(&out, &waiting, false, &fresh);
-            match &mut running {
-                Some(r) => {
-                    r.send(&want_line(&want));
-                    r.send(&json!({"cmd": "history", "days": days}));
-                    senders = (0..SENDERS).filter_map(|_| start(&out, &waiting, true, &fresh)).collect();
-                }
-                None => {
-                    out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the MetaTrader files are missing; install OpenView again")));
-                    retry_at = Instant::now() + Duration::from_secs(30);
-                }
+        if gone(&mut slow) {
+            slow = None;
+            slow_at = Instant::now() + Duration::from_secs(5);
+        }
+        if quick.is_none() && Instant::now() >= retry_at {
+            quick = start(&out, &waiting, None, &mixer, &tell);
+            if quick.is_some() {
+                let lines = mixer.lock().map(|mut m| m.lines()).unwrap_or_default();
+                let _ = tell.send(Note::Send(lines));
+                senders = (0..SENDERS).filter_map(|_| start(&out, &waiting, Some("--orders"), &mixer, &tell)).collect();
+            } else {
+                out.send(Event::Status(Source::Mt5, false, crate::errors::BRIDGE_OFF.text("the MetaTrader files are missing; install OpenView again")));
+                retry_at = Instant::now() + Duration::from_secs(30);
+            }
+        }
+        if quick.is_some() && slow.is_none() && Instant::now() >= slow_at {
+            slow = start(&out, &waiting, Some("--history"), &mixer, &tell);
+            slow_at = Instant::now() + Duration::from_secs(5);
+            if let Some(r) = &mut slow {
+                r.send(&json!({"cmd": "history", "days": days}));
+                let lines = mixer.lock().map(|mut m| m.restarted()).unwrap_or_default();
+                let _ = tell.send(Note::Send(lines));
             }
         }
         // An order without an answer is reported, never resent.
@@ -315,23 +592,42 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
                 out.send(Event::Traded(id, false, "No answer from MetaTrader. Check MetaTrader 5 before trying again.".into()));
             }
         }
-        if answered.try_iter().count() > 0 {
-            if let Some(r) = &mut running {
+        let mut answered = false;
+        for note in notes.try_iter() {
+            match note {
+                Note::Answered => answered = true,
+                Note::Send(lines) => {
+                    for (to, line) in lines {
+                        if let Some(r) = if to == To::Quick { &mut quick } else { &mut slow } {
+                            r.send(&line);
+                        }
+                    }
+                }
+            }
+        }
+        if answered {
+            for r in [&mut quick, &mut slow].into_iter().flatten() {
                 r.send(&json!({"cmd": "refresh"}));
             }
         }
         match rx.recv_timeout(Duration::from_millis(5)) {
             Ok(Msg::Want(w)) => {
-                want = w;
-                if let Some(r) = &mut running {
-                    r.send(&want_line(&want));
+                let Ok(mut m) = mixer.lock() else { break };
+                let (events, lines) = m.wanted(w);
+                for e in events {
+                    out.send(e);
                 }
+                let _ = tell.send(Note::Send(lines));
             }
             Ok(Msg::History(d)) => {
                 days = d;
-                if let Some(r) = &mut running {
-                    r.send(&json!({"cmd": "history", "days": days}));
-                }
+                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "history", "days": days}))]));
+            }
+            Ok(Msg::Select(name, on)) => {
+                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "select", "symbol": name, "on": on}))]));
+            }
+            Ok(Msg::Symbols) => {
+                let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "symbols"}))]));
             }
             Ok(Msg::Order(id, o)) => {
                 if let Ok(mut w) = waiting.lock() {
@@ -343,7 +639,7 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
                 let line = order_line(id, &o);
                 turn = turn.wrapping_add(1);
                 let n = senders.len();
-                let sent = running.is_some() && (n > 0 && senders[turn % n].send(&line) || running.as_mut().is_some_and(|r| r.send(&line)));
+                let sent = quick.is_some() && (n > 0 && senders[turn % n].send(&line) || quick.as_mut().is_some_and(|r| r.send(&line)));
                 if !sent {
                     give_up(&out, &waiting, "MetaTrader 5 is not connected.");
                 }
@@ -353,10 +649,14 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out) {
         }
     }
     // Closing stdin ends the helpers.
-    for Running { mut child, stdin } in running.into_iter().chain(senders) {
+    for Running { mut child, stdin } in quick.into_iter().chain(slow).chain(senders) {
         drop(stdin);
         let _ = child.wait();
     }
+    // Recorded prices not yet on disk.
+    if let Ok(mut m) = mixer.lock() {
+        m.books.clear();
+    };
 }
 
 #[cfg(test)]
@@ -374,12 +674,241 @@ mod tests {
 
     #[test]
     fn parses_helper_lines() {
-        assert!(matches!(parse(r#"{"ev":"status","up":false,"text":""}"#)[..], [Event::Status(Source::Mt5, false, _)]));
-        let q = parse(r#"{"ev":"quote","symbol":"XAUUSD","last":2000.0,"ask":2000.5,"chg":1.0}"#);
+        let mut m = Mixer::new(PathBuf::new());
+        assert!(matches!(m.line(r#"{"ev":"status","up":false,"text":""}"#).0[..], [Event::Status(Source::Mt5, false, _)]));
+        let q = m.line(r#"{"ev":"quote","symbol":"XAUUSD","last":2000.0,"ask":2000.5}"#).0;
         assert!(matches!(q[..], [Event::Quote(..), Event::BidAsk(..)]));
-        assert!(matches!(&parse(r#"{"ev":"bars","symbol":"XAUUSD","tf":900,"bars":[[60,1,2,0.5,1.5,3]]}"#)[..], [Event::History((_, 3), b)] if b.len() == 1));
-        assert!(matches!(parse(r#"{"ev":"result","id":7,"ok":true,"text":""}"#)[..], [Event::Traded(7, true, _)]));
-        assert!(parse("nonsense").is_empty());
+        // The day's opening price comes later, from the other helper.
+        assert!(matches!(m.line(r#"{"ev":"open","symbol":"XAUUSD","open":1600.0}"#).0[..], [Event::Quote(_, 2000.0, c)] if c == 25.0));
+        assert!(matches!(m.line(r#"{"ev":"result","id":7,"ok":true,"text":""}"#).0[..], [Event::Traded(7, true, _)]));
+        assert!(m.line("nonsense").0.is_empty());
+    }
+
+    fn tf(text: &str) -> usize {
+        crate::core::read_timeframe(text).unwrap()
+    }
+
+    #[test]
+    fn makes_what_metatrader_does_not_have() {
+        let gold = Symbol::new(Source::Mt5, "GOLD");
+        let mut m = Mixer::new(PathBuf::new());
+        let charts = |list: &[&str]| Want { charts: list.iter().map(|t| (gold.clone(), tf(t))).collect(), ..Want::default() };
+        let slow = |lines: Vec<(To, Value)>| lines.into_iter().find(|l| l.0 == To::Slow).unwrap().1["charts"].clone();
+        assert_eq!(slow(m.wanted(charts(&["1m", "7m", "15m"])).1), json!([["GOLD", 60, 7000, false], ["GOLD", 900, 1000, false]]));
+        let (events, lines) = m.line(r#"{"ev":"bars","symbol":"GOLD","tf":60,"bars":[[360,1,2,0.5,1.5,1],[420,2,3,2,3,1],[480,3,9,3,4,1]]}"#);
+        assert!(matches!(&events[..], [Event::History((_, 0), a), Event::History(k, b)] if a.len() == 3 && k.1 == tf("7m") && b.len() == 2 && b[1].h == 9.0 && b[1].v == 2.0));
+        assert_eq!(lines[0].1["charts"], json!([["GOLD", 60]]), "from now on its newest candle is followed");
+        let live = m.line(r#"{"ev":"bar","symbol":"GOLD","tf":60,"bar":[480,3,10,3,8,2]}"#).0;
+        assert!(matches!(&live[..], [Event::Bar(..), Event::Bar(_, b)] if (b.t, b.o, b.h, b.c, b.v) == (420, 2.0, 10.0, 8.0, 3.0)));
+        // The same candles are asked for again when a new timeframe needs them.
+        assert_eq!(slow(m.wanted(charts(&["1m", "7m", "11m"])).1)[0], json!(["GOLD", 60, 11000, true]));
+        assert_eq!(slow(m.lines())[0], json!(["GOLD", 60, 11000, false]), "once");
+        // Scrolled back.
+        let deep = Want { depth: vec![((gold.clone(), 0), 3000)], ..charts(&["1m"]) };
+        assert_eq!(slow(m.wanted(deep).1)[0], json!(["GOLD", 60, 3000, false]));
+    }
+
+    #[test]
+    fn another_account_leaves_nothing_of_the_last() {
+        let gold = Symbol::new(Source::Mt5, "GOLD");
+        let mut m = Mixer::new(PathBuf::new());
+        m.wanted(Want { charts: vec![(gold.clone(), 0)], ..Want::default() });
+        assert!(m.line(r#"{"ev":"hello","login":1,"server":"A"}"#).0.is_empty());
+        let bars = |login: u64| format!(r#"{{"ev":"bars","login":{login},"symbol":"GOLD","tf":60,"bars":[[60,1,2,0.5,1.5,1]]}}"#);
+        assert_eq!(m.line(&bars(1)).0.len(), 1);
+        let (events, lines) = m.line(r#"{"ev":"hello","login":2,"server":"B"}"#);
+        assert!(matches!(events[..], [Event::Switched(Source::Mt5)]));
+        assert_eq!(lines[0].1["cmd"], "reset");
+        assert!(m.line(&bars(1)).0.is_empty(), "read before the switch, arrived after it");
+        assert_eq!(m.line(&bars(2)).0.len(), 1);
+    }
+
+    /// The real helpers against the pretend terminal, with the mixer between them.
+    struct Rig {
+        lines: Receiver<String>,
+        quick: Running,
+        slow: Running,
+        mixer: Mixer,
+        control: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl Rig {
+        fn start(name: &str, control: Value) -> Rig {
+            let dir = std::env::temp_dir().join(format!("openview-rig-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("control.json");
+            std::fs::write(&file, control.to_string()).unwrap();
+            let root = env!("CARGO_MANIFEST_DIR");
+            let (tx, lines) = std::sync::mpsc::channel();
+            let run = |role: Option<&str>| {
+                let mut c = Command::new("python3");
+                c.arg("-u").arg(format!("{root}/mt5/openview_mt5.py")).args(role).env("PYTHONPATH", format!("{root}/tests/fake_mt5")).env("FAKE_CONTROL", &file).env("FAKE_MOVE", "1");
+                let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+                let (stdin, stdout, tx) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), tx.clone());
+                std::thread::spawn(move || BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
+                Running { child, stdin }
+            };
+            Rig { quick: run(None), slow: run(Some("--history")), lines, mixer: Mixer::new(dir.join("ticks")), control: file, dir }
+        }
+
+        fn control(&self, v: Value) {
+            let new = self.dir.join("new.json");
+            std::fs::write(&new, v.to_string()).unwrap();
+            std::fs::rename(new, &self.control).unwrap();
+        }
+
+        fn send(&mut self, lines: Vec<(To, Value)>) {
+            for (to, line) in lines {
+                if to == To::Quick { &mut self.quick } else { &mut self.slow }.send(&line);
+            }
+        }
+
+        fn want(&mut self, name: &str, tfs: &[&str]) -> Vec<Event> {
+            let s = Symbol::new(Source::Mt5, name);
+            let (events, lines) = self.mixer.wanted(Want { charts: tfs.iter().map(|t| (s.clone(), tf(t))).collect(), ..Want::default() });
+            self.send(lines);
+            events
+        }
+
+        /// Hands over events until one is what is waited for; says how long that took.
+        fn until(&mut self, what: &str, mut done: impl FnMut(&Event) -> bool) -> Duration {
+            let start = Instant::now();
+            loop {
+                let left = Duration::from_secs(20).saturating_sub(start.elapsed());
+                let line = self.lines.recv_timeout(left).unwrap_or_else(|_| panic!("never came: {what}"));
+                let (events, lines) = self.mixer.line(&line);
+                self.send(lines);
+                if events.iter().fold(false, |a, e| done(e) || a) {
+                    return start.elapsed();
+                }
+            }
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            for r in [&mut self.quick, &mut self.slow] {
+                let _ = r.child.kill();
+                let _ = r.child.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn a_history_still_downloading_is_read_until_whole() {
+        let mut rig = Rig::start("partial", json!({"bars": [0, 120, 120, 480, 480, 480, 1000]}));
+        rig.want("XAUUSD", &["1m"]);
+        let mut seen = Vec::new();
+        rig.until("the whole history", |e| {
+            if let Event::History(_, b) = e {
+                seen.push(b.len());
+            }
+            seen.last() == Some(&1000)
+        });
+        assert_eq!(seen, [120, 480, 1000], "each step is shown, none twice");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn a_slow_history_never_holds_up_the_prices() {
+        let mut rig = Rig::start("slow", json!({"slow": 1.5}));
+        rig.want("XAUUSD", &["1m", "1H"]);
+        rig.until("the first price", |e| matches!(e, Event::Quote(..)));
+        let (mut last, mut worst, mut charts) = (Instant::now(), Duration::ZERO, 0);
+        rig.until("both charts", |e| {
+            if matches!(e, Event::Quote(..)) {
+                worst = worst.max(last.elapsed());
+                last = Instant::now();
+            }
+            charts += usize::from(matches!(e, Event::History(..)));
+            charts == 2
+        });
+        assert!(worst < Duration::from_millis(1200), "prices stood still for {worst:?}");
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn another_login_is_noticed_and_loaded_at_once() {
+        let list = |names: &[&str]| -> Vec<Value> { names.iter().map(|n| json!({"name": n})).collect() };
+        let mut rig = Rig::start("switch", json!({"login": 1, "server": "A", "symbols": list(&["XAUUSD", "EURUSD"])}));
+        rig.want("XAUUSD", &["1H"]);
+        rig.until("the first account", |e| matches!(e, Event::Specs(s) if s.len() == 2));
+        // As the terminal does it: no account for a moment, then the other one.
+        rig.control(json!({"out": true}));
+        std::thread::sleep(Duration::from_millis(900));
+        rig.control(json!({"login": 2, "server": "B", "symbols": [{"name": "XAUUSD", "dead": true}, {"name": "GOLD.i#"}, {"name": "VIEW", "trade_mode": 0}, {"name": "FAR", "visible": false, "quiet": true}]}));
+        let noticed = rig.until("the switch", |e| matches!(e, Event::Switched(_)));
+        let mut specs = Vec::new();
+        let listed = rig.until("its symbols", |e| {
+            if let Event::Specs(s) = e {
+                specs = s.clone();
+            }
+            !specs.is_empty()
+        });
+        assert!(noticed < Duration::from_secs(2) && listed < Duration::from_secs(4), "{noticed:?}, {listed:?}");
+        let of = |n: &str| specs.iter().find(|s| s.name == n).unwrap();
+        assert_eq!((of("XAUUSD").live, of("GOLD.i#").live, of("FAR").live), (Some(false), Some(true), None));
+        assert!(of("VIEW").quote_only && of("VIEW").watch && !of("FAR").watch);
+        let offers: Vec<_> = specs.iter().map(Spec::offer).collect();
+        assert_eq!(crate::core::locked(&offers, false)[0].name, "GOLD.i#");
+        rig.want("GOLD.i#", &["1H"]);
+        rig.until("its chart", |e| matches!(e, Event::History(k, _) if k.0.name == "GOLD.i#"));
+        // A symbol added in the terminal shows up by itself.
+        rig.control(json!({"login": 2, "server": "B", "symbols": list(&["GOLD.i#", "NEW"])}));
+        rig.until("the new symbol", |e| matches!(e, Event::Specs(s) if s.iter().any(|s| s.name == "NEW")));
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn tick_charts_from_the_broker_and_then_live() {
+        let mut rig = Rig::start("ticks", json!({}));
+        rig.want("XAUUSD", &["10T", "5s"]);
+        let (ten, five) = (tf("10T"), tf("5s"));
+        let mut bars: HashMap<usize, Vec<Bar>> = HashMap::new();
+        let mut live = 0;
+        rig.until("whole charts and live candles", |e| {
+            match e {
+                Event::History(k, b) => drop(bars.insert(k.1, b.clone())),
+                Event::Older(k, n, b) => drop(bars.get_mut(&k.1).unwrap().splice(..n, b.iter().copied())),
+                Event::Extend(k, b) => {
+                    let all = bars.get_mut(&k.1).unwrap();
+                    all.pop();
+                    all.extend(b);
+                    live += 1;
+                }
+                _ => {}
+            }
+            live > 12 && bars.len() == 2 && bars.values().all(|b| b.len() >= 1000)
+        });
+        let (ten, five) = (&bars[&ten], &bars[&five]);
+        assert!(ten[1..ten.len() - 1].iter().all(|b| b.v == 10.0), "ten changes each");
+        // Four changes a second: twenty in five seconds, and no hole between past and live.
+        assert!(five.windows(2).all(|w| w[1].t - w[0].t == 5));
+        assert!(five[1..five.len() - 1].iter().all(|b| b.v == 20.0), "{:?}", five.iter().map(|b| b.v).filter(|v| *v != 20.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn records_ticks_the_broker_does_not_keep() {
+        let mut rig = Rig::start("record", json!({"ticks": false}));
+        rig.want("XAUUSD", &["1T"]);
+        rig.until("the reason it is empty", |e| matches!(e, Event::NoData(_, why) if why == crate::errors::NO_TICKS));
+        let mut n = 0;
+        rig.until("candles from live prices", |e| {
+            n += usize::from(matches!(e, Event::History(..) | Event::Extend(..)));
+            n > 4
+        });
+        // The chart is closed and the app started again: the past is there.
+        rig.want("XAUUSD", &[]);
+        assert!(rig.mixer.books.contains_key("XAUUSD"), "it goes on recording");
+        rig.mixer.books.clear();
+        let got = rig.want("XAUUSD", &["1T"]);
+        assert!(got.is_empty());
+        rig.until("the recorded past", |e| matches!(e, Event::History(_, b) if b.len() >= 4));
     }
 
     /// The real helper against a pretend terminal: connect, buy, close.
@@ -394,7 +923,7 @@ mod tests {
         let out = Out { tx: etx, wake: Arc::new(|| {}) };
         let thread = std::thread::spawn(move || run(rx, out));
         let gold = Symbol::new(Source::Mt5, "XAUUSD");
-        tx.send(Msg::Want(Want { charts: vec![(gold.clone(), 0)], watch: vec![gold] })).unwrap();
+        tx.send(Msg::Want(Want { charts: vec![(gold.clone(), 0)], watch: vec![gold], ..Want::default() })).unwrap();
         // The account and the answers come from separate helpers, in any order, so what the
         // account last held is kept while waiting for an answer.
         let held = std::cell::RefCell::new((Vec::new(), Vec::new()));

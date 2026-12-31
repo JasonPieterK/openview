@@ -367,14 +367,18 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
     // Up to four charts, and the hourly candles their pivots come from.
     want.charts.truncate(8);
     want.watch.truncate(30);
-    let mine: Vec<&str> = quotes.keys().filter(|s| s.src == Source::Mt5).map(|s| s.name.as_str()).collect();
+    // Tick candles share seconds and come too fast for this road.
+    want.charts.retain(|k| crate::core::known(k.1) && !crate::core::is_ticks(k.1));
+    want.depth.clear();
+    let mine: Vec<_> = quotes.keys().filter(|s| s.src == Source::Mt5).map(|s| crate::core::Offer { name: &s.name, ..Default::default() }).collect();
     let locked: Vec<String> = crate::core::locked(&mine, false).into_iter().map(|s| s.name).collect();
     let tail = |k: &Key, n: usize| bars.get(k).map(|b| (k.clone(), b[b.len().saturating_sub(n)..].to_vec()));
     let have: Vec<Key> = want.charts.iter().filter(|k| bars.contains_key(*k)).cloned().collect();
     let mut up = json!({
         "live": Live {
             names: locked.clone(),
-            bars: have.iter().filter_map(|k| tail(k, 3)).collect(),
+            // The phone asks every three seconds.
+            bars: have.iter().filter_map(|k| tail(k, if crate::core::secs(k.1) < 60 { 12 } else { 3 })).collect(),
             quotes: want.watch.iter().filter_map(|s| quotes.get(s).map(|q| (s.clone(), q.0, q.1))).collect(),
         },
         "live_at": "now",
@@ -391,7 +395,10 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
 
 /// Phone side, called about every 3 seconds when the PC is not on this Wi-Fi.
 pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl Fn(Event) -> bool) -> Result<bool, String> {
-    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect() };
+    for k in want.charts.iter().filter(|k| k.0.src == Source::Mt5 && crate::core::is_ticks(k.1)) {
+        emit(Event::NoData(k.clone(), errors::TICKS_ON_PC.into()));
+    }
+    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect(), ..Want::default() };
     c.upsert("relay", &json!({"want": want, "want_at": "now"}))?;
     let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
     let Some(row) = c.row("relay", "live,live_at,hist_at")? else { return Ok(false) };

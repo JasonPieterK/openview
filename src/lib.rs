@@ -20,6 +20,7 @@ pub mod smc;
 pub mod upgrade;
 pub mod state;
 pub mod study;
+pub mod ticks;
 pub mod tiles;
 
 mod app;
