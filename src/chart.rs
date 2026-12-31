@@ -191,6 +191,8 @@ pub struct Trade {
     pub resting: Vec<openview::mt5::Resting>,
     /// The order being filled in.
     pub draft: Vec<crate::app::trade::Draft>,
+    /// Another device's trades, such as the PC's on a phone: drawn, never acted on.
+    pub read_only: bool,
 }
 
 pub struct Ctx<'a> {
@@ -1402,7 +1404,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             extras::stroked(&painter, vec![pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(1.0, d.color), 1);
             list.push(Tag { y, text: label(d.at), name: d.name.to_string(), fill: d.color, ink: canvas::ink_on(d.color) });
         }
-        for (v, fill) in trade_lines::marks(t, pal, |v| scale.y(v)).into_iter().filter(|m| inside(m.0)) {
+        for (v, fill) in trade_lines::marks(t, set.trading.all_lines, pal, |v| scale.y(v)).into_iter().filter(|m| inside(m.0)) {
             list.push(Tag { y: scale.y(v), text: label(v), name: String::new(), fill, ink: canvas::ink_on(fill) });
         }
     }
@@ -1447,7 +1449,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         canvas::deals(&clip, &cx.info.deals, set.trading.mark_text, |t| x(index_of(bars, tf, t).floor()), |v| scale.y(v));
     }
     if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
-        let at = trade_lines::Place { painter: &painter, pal, main, index: cx.index, narrow, set: set.trading, right: plot_right - if set.scales.plus && !at_left { if finger { 34.0 } else { 22.0 } } else { 0.0 } };
+        let at = trade_lines::Place { painter: &painter, pal, main, index: cx.index, narrow, set: openview::chart_set::TradingSet { controls: if t.read_only { openview::chart_set::Show::Hidden } else { set.trading.controls }, ..set.trading }, right: plot_right - if set.scales.plus && !at_left { if finger { 34.0 } else { 22.0 } } else { 0.0 } };
         if let Some(ask) = order_lines::show(ui, &at, t, cx.bid_ask, |v| scale.y(v), |y| scale.value(y)) {
             actions.push(Action::Trade(ask));
         }

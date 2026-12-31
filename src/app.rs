@@ -53,6 +53,8 @@ pub struct App {
     agent_waits: Vec<app_tools::Wait>,
     account: Option<account::Account>,
     account_open: bool,
+    switching: accounts::Switching,
+    second: second::Second,
     /// The Pine Script being written, if the editor is open.
     pine: Option<pine_editor::Editor>,
     /// Charts the source has nothing for.
@@ -160,6 +162,10 @@ mod app_tools;
 
 #[path = "account.rs"]
 mod account;
+#[path = "accounts.rs"]
+pub(crate) mod accounts;
+#[path = "second.rs"]
+mod second;
 #[path = "dock.rs"]
 mod dock;
 #[path = "home.rs"]
@@ -696,6 +702,8 @@ impl App {
             agent_open: false,
             account: (!demo).then(|| account::Account::start(cc.egui_ctx.clone())),
             account_open: false,
+            switching: Default::default(),
+            second: Default::default(),
             pine: None,
             nodata: HashMap::new(),
             loading: HashMap::new(),
@@ -858,7 +866,10 @@ impl App {
                     self.status.insert(src_id(src), (ok, text));
                 }
                 Event::Specs(list) => self.specs(list),
+                Event::Login(ok, why) => self.logged_in(ok, why),
+                Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
+                    accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server);
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -986,7 +997,8 @@ impl App {
         self.keep_watched(&charts);
         let mut depth: Vec<(Key, usize)> = self.depth.iter().filter(|d| d.1 .0 > 0).map(|(k, d)| (k.clone(), d.0)).collect();
         depth.sort_by(|a, b| (&a.0 .0.name, a.0 .1).cmp(&(&b.0 .0.name, b.0 .1)));
-        self.feeds.want(Want { charts, watch, depth });
+        let switch = self.switching.pending.map(|p| (p.0, p.1));
+        self.feeds.want(Want { charts, watch, depth, switch });
     }
 
     fn set_symbol(&mut self, s: Symbol) {
@@ -2370,7 +2382,7 @@ impl App {
                 paint,
                 info,
                 hide_tags: self.state.hide_tags,
-                hide_ticket: self.state.hide_ticket || !self.trade.prefs.mt5.trading,
+                hide_ticket: cfg!(target_os = "android") || self.state.hide_ticket || !self.trade.prefs.mt5.trading,
                 ticket_at: self.state.docks.ticket,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
@@ -2400,6 +2412,8 @@ impl App {
                     per_unit: self.trade.values.get(&key.0.name).copied().unwrap_or(0.0),
                     currency: self.trade.account.as_ref().map_or_else(String::new, |a| a.currency.clone()),
                     draft: if self.trade.draft.0 == key.0.name { self.trade.draft.1.clone() } else { Vec::new() },
+                    // A phone only looks at the PC's trades.
+                    read_only: cfg!(target_os = "android"),
                 }),
             };
             // Anything that changes what the cell shows (not the live data) crossfades.
@@ -2532,6 +2546,7 @@ impl App {
             self.pine.is_some(),
             self.trade.has_edit(),
             self.trade.sheet,
+            self.switching.open,
         ]
         .iter()
         .enumerate()
@@ -2556,6 +2571,7 @@ impl App {
         self.colours_open &= !on(7);
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
+        self.switching.open &= !on(20);
         self.trade.close(on(10), on(11), on(12), on(13), on(18));
         self.trade.sheet &= !on(19);
         self.trade.ask_one_click &= !on(14);
@@ -2741,6 +2757,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.second_currency(&ctx);
         let held = self.hold_pointer(&ctx);
         // Everything is laid out inside what the camera, status bar and buttons leave free.
         let free = ctx.content_rect();
@@ -2826,6 +2843,7 @@ impl eframe::App for App {
         self.account_window(&ctx);
         self.ticket_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
+        self.accounts_window(&ctx, pal);
         self.stops_window(&ctx, pal);
         self.order_sheet(&ctx, pal);
         self.bulk_window(&ctx, pal);

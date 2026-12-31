@@ -5,6 +5,7 @@
 use crate::core::{Bar, Source, Symbol};
 use crate::errors;
 use crate::feed::{Event, Key, Want};
+use crate::mt5::{Account, Position};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.
 pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
 
 /// Settings that belong to one device and never travel.
-const LOCAL: [&str; 4] = ["agent_control", "phone_relay", "tiles", "saved_tiles"];
+const LOCAL: [&str; 6] = ["agent_control", "phone_relay", "phone_account", "phone_switch", "tiles", "saved_tiles"];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -335,6 +336,20 @@ pub fn merged(local: &crate::state::State, remote: &Value) -> Option<crate::stat
     Some(next)
 }
 
+/// The PC's MetaTrader account as a phone is shown it. Never a password.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PcAccount {
+    /// Balance and the rest; only while the person sends their money to the phone.
+    pub account: Option<Account>,
+    pub positions: Vec<Position>,
+    /// The login the PC is on, and those it has been on; only while the phone may switch.
+    pub login: u64,
+    pub accounts: Vec<(u64, String)>,
+    /// The last change the phone asked for: its number, whether it was done, and why not.
+    pub switched: Option<(u64, bool, String)>,
+}
+
 /// What a phone asks the PC for through the account.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Live {
@@ -343,6 +358,8 @@ struct Live {
     names: Vec<String>,
     bars: Vec<(Key, Vec<Bar>)>,
     quotes: Vec<(Symbol, f64, f64)>,
+    #[serde(default)]
+    pc: Option<PcAccount>,
 }
 
 /// Seconds between two server times such as `2026-01-02T03:04:05.6+00:00`.
@@ -353,7 +370,7 @@ fn age(now: &str, then: &str) -> Option<i64> {
 
 /// PC side, called about every 3 seconds. Uploads only while a phone asked lately.
 /// Returns what the phone wants so the app can subscribe to it.
-pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar>>, quotes: &std::collections::HashMap<Symbol, (f64, f64)>, sent: &mut Vec<Key>) -> Result<Want, String> {
+pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar>>, quotes: &std::collections::HashMap<Symbol, (f64, f64)>, sent: &mut Vec<Key>, pc: Option<&PcAccount>) -> Result<Want, String> {
     let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
     let Some(row) = c.row("relay", "want,want_at")? else { return Ok(Want::default()) };
     let fresh = age(now.as_str().unwrap_or(""), row["want_at"].as_str().unwrap_or("")).is_some_and(|a| a < 30);
@@ -380,6 +397,7 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
             // The phone asks every three seconds.
             bars: have.iter().filter_map(|k| tail(k, if crate::core::secs(k.1) < 60 { 12 } else { 3 })).collect(),
             quotes: want.watch.iter().filter_map(|s| quotes.get(s).map(|q| (s.clone(), q.0, q.1))).collect(),
+            pc: pc.cloned(),
         },
         "live_at": "now",
     });
@@ -393,16 +411,24 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
     Ok(want)
 }
 
+/// Write over what was sent for the phone, once the person stops sending their account.
+pub fn forget_phone(c: &mut Client) -> Result<(), String> {
+    let empty = Live { names: Vec::new(), bars: Vec::new(), quotes: Vec::new(), pc: None };
+    c.upsert("relay", &json!({"live": empty, "live_at": "now"}))?;
+    Ok(())
+}
+
 /// Phone side, called about every 3 seconds when the PC is not on this Wi-Fi.
 pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl Fn(Event) -> bool) -> Result<bool, String> {
     for k in want.charts.iter().filter(|k| k.0.src == Source::Mt5 && crate::core::is_ticks(k.1)) {
         emit(Event::NoData(k.clone(), errors::TICKS_ON_PC.into()));
     }
-    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect(), ..Want::default() };
+    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect(), switch: want.switch, ..Want::default() };
     c.upsert("relay", &json!({"want": want, "want_at": "now"}))?;
     let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
     let Some(row) = c.row("relay", "live,live_at,hist_at")? else { return Ok(false) };
     if !age(now.as_str().unwrap_or(""), row["live_at"].as_str().unwrap_or("")).is_some_and(|a| a < 20) {
+        emit(Event::Pc(None));
         return Ok(false);
     }
     let hist_at = row["hist_at"].as_str().unwrap_or("").to_string();
@@ -426,6 +452,7 @@ pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl F
     for (s, last, change) in live.quotes {
         emit(Event::Quote(s, last, change));
     }
+    emit(Event::Pc(live.pc.map(Box::new)));
     Ok(true)
 }
 

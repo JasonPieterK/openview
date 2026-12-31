@@ -82,6 +82,15 @@ impl App {
                             self.state.hide_ticket = !self.state.hide_ticket;
                             ui.close();
                         }
+                        if item(ui, &format!("{}  {}", icon::ARROWS_LEFT_RIGHT, "MetaTrader account")) {
+                            self.switching.open = true;
+                            ui.close();
+                        }
+                        let layers = &mut self.state.chart.trading.all_lines;
+                        if item(ui, &format!("{}  Layered trades: {}", icon::STACK, if *layers { "all" } else { "average" })) {
+                            *layers = !*layers;
+                            ui.close();
+                        }
                         if item(ui, &format!("{}  {}", icon::USER_CIRCLE, "Account")) {
                             self.account_open = true;
                             ui.close();

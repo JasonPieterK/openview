@@ -203,6 +203,14 @@ pub struct State {
     pub agent_control: bool,
     /// Send gold and forex to the phone signed in to the same account.
     pub phone_relay: bool,
+    /// Also send the account's money and open trades to the phone.
+    pub phone_account: bool,
+    /// Let the phone ask this PC to change the MetaTrader account.
+    pub phone_switch: bool,
+    /// Money is also shown in this currency, such as IDR; empty is off.
+    pub second_currency: String,
+    /// One unit of the account's currency in the second one, typed by the person; 0 takes the day's rate.
+    pub second_rate: f64,
     /// App size: 0 medium, 1 small, 2 large.
     pub size: u8,
     pub compact: bool,
@@ -318,6 +326,10 @@ impl Default for State {
             custom: Vec::new(),
             agent_control: false,
             phone_relay: false,
+            phone_account: false,
+            phone_switch: false,
+            second_currency: String::new(),
+            second_rate: 0.0,
             size: 0,
             compact: false,
             corners: 0,

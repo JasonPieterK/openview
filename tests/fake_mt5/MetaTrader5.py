@@ -101,6 +101,17 @@ for _old in (_FILE, _FILE + ".lock"):
         os.remove(_old)
 
 
+def login(account, password=None, server=None, timeout=0):
+    """As the terminal: an account it has saved needs no password."""
+    if password == "wrong" or (password is None and not server):
+        return False
+    path = os.environ["FAKE_CONTROL"]
+    with open(path + ".login", "w") as f:
+        json.dump(dict(_ctl(), login=account, server=server), f)
+    os.replace(path + ".login", path)
+    return True
+
+
 def shutdown():
     pass
 

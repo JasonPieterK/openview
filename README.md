@@ -305,7 +305,7 @@ Press **Account** to sign in with email, Google or GitHub (the last two once the
 
 ## <img src="assets/icons/device-mobile.svg" width="22" height="22" alt=""> Android
 
-Not published yet. An APK builds from this source and has not been tried on a real phone. It gets crypto straight from Binance. For gold and forex, sign in to the same account on the PC and the phone, and switch on **Send prices to my phone** on the PC. Keep OpenView and MetaTrader 5 open there.
+Not published yet. An APK builds from this source and has not been tried on a real phone. It gets crypto straight from Binance. For gold and forex, sign in to the same account on the PC and the phone, and switch on **Send prices to my phone** on the PC. Keep OpenView and MetaTrader 5 open there. Two more switches, off by default, let the phone see your account and trades (**Send my money and trades**) and ask the PC to change the MetaTrader account (**Phone can switch account**). The phone never trades.
 
 ## <img src="assets/icons/database.svg" width="22" height="22" alt=""> Where prices come from
 

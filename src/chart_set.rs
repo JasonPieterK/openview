@@ -284,6 +284,8 @@ pub struct TradingSet {
     pub result: u8,
     /// Their lines cross the whole chart.
     pub full: bool,
+    /// Every open trade has its own line; off, several are drawn as their average.
+    pub all_lines: bool,
     /// Arrows where trades were done.
     pub marks: bool,
     pub mark_text: bool,
@@ -294,7 +296,7 @@ pub struct TradingSet {
 
 impl Default for TradingSet {
     fn default() -> Self {
-        TradingSet { flip: false, sound: true, volume: 1.0, tone: 1, only_rejections: false, positions: true, reverse: true, controls: Show::Always, result: 0, full: true, marks: false, mark_text: true, buy: None, sell: None }
+        TradingSet { flip: false, sound: true, volume: 1.0, tone: 1, only_rejections: false, positions: true, reverse: true, controls: Show::Always, result: 0, full: true, all_lines: false, marks: false, mark_text: true, buy: None, sell: None }
     }
 }
 

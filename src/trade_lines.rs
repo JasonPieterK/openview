@@ -46,7 +46,7 @@ fn gained(all: &[&Position], total: f64, currency: &str, way: u8) -> String {
 /// "+7,364.58 USD"
 fn won(v: f64, currency: &str) -> String {
     let text = openview::core::money(v);
-    format!("{}{text} {currency}", if v >= 0.005 { "+" } else { "" }).trim_end().to_string()
+    openview::convert::both(format!("{}{text} {currency}", if v >= 0.005 { "+" } else { "" }).trim_end().to_string(), v, currency)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -160,8 +160,8 @@ fn held_back(kind: Kind, buy: bool, now: f64, at: f64) -> f64 {
 }
 
 /// The lines of all positions: for each side its average, then its stops and its targets,
-/// those at one price or near each other taken together.
-fn lines<'a>(all: &'a [Position], y: &impl Fn(f64) -> f32) -> Vec<Group<'a>> {
+/// those at one price or near each other taken together. `every`: nothing is taken together.
+fn lines<'a>(all: &'a [Position], y: &impl Fn(f64) -> f32, every: bool) -> Vec<Group<'a>> {
     let mut out = Vec::new();
     for buy in [true, false] {
         let mine: Vec<&Position> = all.iter().filter(|p| p.buy == buy).collect();
@@ -172,20 +172,24 @@ fn lines<'a>(all: &'a [Position], y: &impl Fn(f64) -> f32) -> Vec<Group<'a>> {
         for kind in [Kind::Stop, Kind::Target] {
             let set: Vec<&Position> = mine.iter().copied().filter(|p| kind.value(p) > 0.0).collect();
             let ys: Vec<f32> = set.iter().map(|p| y(kind.value(p))).collect();
-            out.extend(joined(&ys, NEAR).into_iter().map(|(who, y)| {
+            out.extend(joined(&ys, if every { 0.0 } else { NEAR }).into_iter().map(|(who, y)| {
                 let all: Vec<&Position> = who.into_iter().map(|i| set[i]).collect();
                 let volume: f64 = all.iter().map(|p| p.volume).sum();
                 Group { kind, level: all.iter().map(|p| kind.value(p) * p.volume).sum::<f64>() / volume.max(1e-9), all, y }
             }));
         }
-        out.push(Group { kind: Kind::Entry, y: y(level), level, all: mine });
+        if every {
+            out.extend(mine.into_iter().map(|p| Group { kind: Kind::Entry, y: y(p.open), level: p.open, all: vec![p] }));
+        } else {
+            out.push(Group { kind: Kind::Entry, y: y(level), level, all: mine });
+        }
     }
     out
 }
 
 /// The prices of those lines and their colours, for the scale.
-pub fn marks(t: &Trade, pal: Palette, y: impl Fn(f64) -> f32) -> Vec<(f64, Color32)> {
-    lines(&t.positions, &y).iter().map(|g| (g.level, g.kind.color(g.all[0].buy, pal))).collect()
+pub fn marks(t: &Trade, every: bool, pal: Palette, y: impl Fn(f64) -> f32) -> Vec<(f64, Color32)> {
+    lines(&t.positions, &y, every).iter().map(|g| (g.level, g.kind.color(g.all[0].buy, pal))).collect()
 }
 
 /// A tag's parts from left to right: lots, result, close.
@@ -227,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
     let mut ask = None;
     let held: Option<Held> = ctx.data(|d| d.get_temp(id.with("held")));
     let holds = |p: &Position, kind: Kind| held.as_ref().is_some_and(|h| h.kind == kind && h.tickets.contains(&p.ticket));
-    let mut groups = lines(&t.positions, &y);
+    let mut groups = lines(&t.positions, &y, at.set.all_lines);
     groups.retain(|g| main.y_range().contains(g.y) || holds(g.all[0], g.kind));
     // The one being dragged is where the pointer has it, whether it was there before or not.
     let mut dragged = None;
@@ -262,6 +266,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         }
     }
     let mut grab = |res: &egui::Response, kind: Kind, tickets: &dyn Fn() -> Vec<u64>| {
+        if t.read_only {
+            return;
+        }
         if res.hovered() || res.dragged() {
             ctx.set_cursor_icon(CursorIcon::ResizeVertical);
         }
@@ -352,7 +359,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
                 let res = ui.interact(Rect::from_min_max(a.min, b.max), id.with((g.kind, "move", first)), Sense::drag());
                 grab(&res, g.kind, &tickets);
             }
-            if g.all.len() > 1 && held.is_none() {
+            if g.all.len() > 1 && held.is_none() && !t.read_only {
                 let res = ui.interact(a, id.with((g.kind, "tag", first)), if entry { Sense::click() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::PointingHand);
                 if !entry {
                     grab(&res, g.kind, &tickets);
@@ -369,7 +376,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
                     list = Some((k, spot));
                 }
             }
-            if entry {
+            if entry && !t.read_only {
                 let res = ui.interact(b, id.with((g.kind, "edit", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Stop and target of")));
                 if res.on_hover_text(format!("Average price {}. Press to set take profit and stop loss", price(g.level))).clicked() {
@@ -377,7 +384,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
                 }
             }
         }
-        if tag.close {
+        if tag.close && !t.read_only {
             let res = ui.interact(c, id.with((g.kind, "close", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let over = crate::motion::hover(&res);
             if over > 0.0 {
@@ -403,7 +410,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         p.rect_stroke(spot, 4.0, Stroke::new(1.0, ink), StrokeKind::Inside);
 
         // Left of the position: what is not set yet, to be pulled out; and Reverse.
-        if !entry || moving || at.set.controls == openview::chart_set::Show::Hidden {
+        if !entry || moving || t.read_only || at.set.controls == openview::chart_set::Show::Hidden {
             continue;
         }
         let mut x = spot.left() - 8.0;
@@ -437,6 +444,19 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             if res.on_hover_text("Reverse: close and open the other way").clicked() {
                 ask = Some(Ask::Reverse(tickets()));
             }
+        }
+    }
+    // With several layers on one side: each of them, or their average.
+    if [true, false].iter().any(|side| t.positions.iter().filter(|p| p.buy == *side).count() > 1) {
+        let text = at.painter.layout_no_wrap(if at.set.all_lines { "Trades: all" } else { "Trades: average" }.into(), ui_font(11.5), pal.ink);
+        let size = vec2(text.size().x + 16.0, high().max(if crate::kit::finger() { 32.0 } else { 0.0 }));
+        let r = Rect::from_min_size(pos2(main.left() + 8.0, main.bottom() - size.y - 8.0), size);
+        let res = ui.interact(r, id.with("lines-mode"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        at.painter.rect(r, 4.0, pal.panel2, Stroke::new(1.0, pal.line), StrokeKind::Inside);
+        at.painter.galley(r.center() - text.size() / 2.0, text, pal.ink);
+        res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Show all trades or their average"));
+        if res.on_hover_text("Show every trade, or one average line for each side").clicked() {
+            ask = Some(Ask::LineMode);
         }
     }
     match hold {
@@ -492,7 +512,7 @@ fn rows(ctx: &egui::Context, id: egui::Id, at: &Place, t: &Trade, g: &Group, tag
     let line = |p: &Position| {
         let level = g.kind.value(p);
         let gain = if g.kind == Kind::Entry { Some(p.profit) } else { (t.per_unit > 0.0).then(|| gain_at(p.open, p.buy, p.volume, t.per_unit, level)) };
-        [format!("{} {}", count(&[p]), lots(p.volume)), price(level), gain.map_or_else(String::new, |v| cash(v, &t.currency))]
+        [format!("{} {}", count(&[p]), lots(p.volume)), price(level), gain.map_or_else(String::new, |v| openview::convert::both(cash(v, &t.currency), v, &t.currency))]
     };
     let cells: Vec<[String; 3]> = all.iter().map(|p| line(p)).collect();
     let wide = |s: &str| at.painter.layout_no_wrap(s.to_string(), mono(11.5), pal.ink).size().x;
@@ -552,6 +572,16 @@ mod tests {
     }
 
     #[test]
+    fn every_trade_or_the_average_of_each_side() {
+        let p = |ticket, open| Position { ticket, open, buy: true, volume: 0.1, now: 100.0, ..Position::default() };
+        let all = [p(1, 100.0), p(2, 110.0)];
+        let y = |v: f64| v as f32;
+        let levels = |every| lines(&all, &y, every).iter().map(|g| g.level).collect::<Vec<_>>();
+        assert_eq!(levels(false), [105.0]);
+        assert_eq!(levels(true), [100.0, 110.0]);
+    }
+
+    #[test]
     fn close_lines_join_and_far_ones_do_not() {
         let got = joined(&[100.0, 300.0, 108.0, 116.0], 20.0);
         assert_eq!(got.len(), 2);
@@ -568,7 +598,7 @@ mod tests {
     fn a_hundred_trades_have_one_line_at_their_average() {
         let mut all: Vec<Position> = (0..100).map(|k| p(k, false, 1950.0 + k as f64, 2100.0)).collect();
         all.push(p(200, true, 1990.0, 0.0));
-        let got = lines(&all, &|v| 3000.0 - v as f32);
+        let got = lines(&all, &|v| 3000.0 - v as f32, false);
         let say: Vec<_> = got.iter().map(|g| (g.kind, g.all.len(), g.level)).collect();
         assert_eq!(say.len(), 3);
         assert_eq!((say[0].0, say[0].1), (Kind::Entry, 1));
@@ -578,7 +608,7 @@ mod tests {
         for (k, p) in all.iter_mut().enumerate() {
             p.tp = if k < 40 { 1900.0 } else if k < 100 { 1800.0 } else { 0.0 };
         }
-        let got = lines(&all, &|v| 3000.0 - v as f32);
+        let got = lines(&all, &|v| 3000.0 - v as f32, false);
         assert_eq!(got.iter().filter(|g| g.kind == Kind::Target).map(|g| g.all.len()).collect::<Vec<_>>(), [40, 60]);
     }
 

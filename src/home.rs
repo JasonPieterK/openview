@@ -165,7 +165,7 @@ impl App {
     fn account_hero(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let Some(a) = self.trade.account.clone() else {
             card(ui, pal, icon::PLUGS, "Your account", GRAY, |ui| {
-                let why = if cfg!(target_os = "android") { "Charts and alerts work here. Trading is on the computer." } else { "Open MetaTrader 5 and log in to see your account here." };
+                let why = if cfg!(target_os = "android") { "Your account shows here while OpenView runs on your PC with Send my money and trades on. Trading is on the computer." } else { "Open MetaTrader 5 and log in to see your account here." };
                 ui.label(RichText::new(why).color(pal.mute));
             });
             return;
@@ -194,6 +194,10 @@ impl App {
             let text = format!("{} {}", openview::core::money(a.balance), a.currency);
             let font = fit(ui.painter(), &text, bold(44.0), ui.available_width());
             ui.label(RichText::new(text).font(font).color(ink));
+            if let Some(more) = openview::convert::also(a.balance, &a.currency) {
+                let font = fit(ui.painter(), &more, bold(22.0), ui.available_width());
+                ui.label(RichText::new(more).font(font).color(ink));
+            }
         });
         ui.painter().set(behind, crate::kit::gradient(hero.response.rect, 18.0, pair));
         ui.add_space(10.0);
@@ -215,7 +219,13 @@ impl App {
                     p.rect(rect, 14.0, color.gamma_multiply(0.10 + 0.06 * lift), Stroke::NONE, egui::StrokeKind::Inside);
                     icon_spot(p, rect.right_top() + vec2(-24.0, 24.0), 14.0 + 2.0 * lift, glyph, *color);
                     p.text(rect.left_top() + vec2(14.0, 16.0), Align2::LEFT_CENTER, *name, bold(12.0), pal.mute);
-                    p.text(rect.left_top() + vec2(14.0, 50.0), Align2::LEFT_CENTER, value, fit(p, value, mono(20.0), rect.width() - 24.0), *ink);
+                    let amount = [a.equity, a.profit, a.day_closed, a.free][tiles.iter().position(|t| t.1 == *name).unwrap_or(0)];
+                    let more = openview::convert::also(amount, &a.currency);
+                    let y = if more.is_some() { 42.0 } else { 50.0 };
+                    p.text(rect.left_top() + vec2(14.0, y), Align2::LEFT_CENTER, value, fit(p, value, mono(20.0), rect.width() - 24.0), *ink);
+                    if let Some(more) = more {
+                        p.text(rect.left_top() + vec2(14.0, 64.0), Align2::LEFT_CENTER, &more, fit(p, &more, mono(12.0), rect.width() - 24.0), pal.mute);
+                    }
                 }
             });
             ui.add_space(6.0);
@@ -343,7 +353,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let color = if total >= 0.0 { pal.up } else { pal.down };
-                        ui.add(egui::Label::new(RichText::new(signed(total)).font(mono(13.0)).color(color)).extend());
+                        let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
+                        ui.add(egui::Label::new(RichText::new(openview::convert::both(signed(total), total, cur)).font(mono(13.0)).color(color)).extend());
                         ui.add(egui::Label::new(RichText::new(price(p.open)).font(mono(12.0)).color(pal.mute)).extend());
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let (glyph, side, color) = if p.buy { (icon::ARROW_UP, "BUY", theme::side_text(true, ui.visuals().dark_mode)) } else { (icon::ARROW_DOWN, "SELL", theme::side_text(false, ui.visuals().dark_mode)) };
@@ -369,7 +380,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 pill(ui, icon::TROPHY, &format!("{}% won", won * 100 / results.len()), AMBER, false);
                 pill(ui, icon::LIST_CHECKS, &format!("{} trades", results.len()), GRAY, false);
-                pill(ui, icon::COINS, &signed(net), if net >= 0.0 { pal.up } else { pal.down }, false);
+                let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
+                pill(ui, icon::COINS, &openview::convert::both(signed(net), net, cur), if net >= 0.0 { pal.up } else { pal.down }, false);
             });
             ui.add_space(4.0);
             for d in self.trade.deals.iter().rev().filter(|d| !d.entry).take(8) {

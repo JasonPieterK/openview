@@ -594,6 +594,10 @@ impl App {
                     line(ui, 24.0, |ui| _ = ui.label("Profit and loss"), |ui| _ = pick(ui, "result", &mut t.result, &[(0, "Money"), (1, "Percent"), (2, "Money and percent")]));
                     tick(ui, 24.0, &mut t.full, "Lines across the whole chart");
                 });
+                ui.add_enabled_ui(t.positions, |ui| {
+                    line(ui, 24.0, |ui| _ = ui.label("Layered trades"), |ui| _ = pick(ui, "layers", &mut t.all_lines, &[(false, "Average"), (true, "All")]));
+                    note(ui, 24.0, "Several trades on one side: one average line, or a line for each");
+                });
                 tick(ui, 0.0, &mut t.marks, "Executions");
                 ui.add_enabled_ui(t.marks, |ui| tick(ui, 24.0, &mut t.mark_text, "Execution labels"));
             });
