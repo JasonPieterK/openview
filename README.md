@@ -18,9 +18,9 @@ Free and open source for Windows: TradingView-style charts with 185 indicators, 
 
 **Trading is risky: you can lose money. Try a demo account first. Not financial advice.** Screenshots show sample data.
 
-| **185** indicators | **22** drawing tools | **13** timeframes |
+| **185** indicators | **22** drawing tools | **25** timeframes, and your own |
 |:---:|:---:|:---:|
-| 154 match public libraries, 30 match published formulas or TradingView scripts | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 minute to 1 month |
+| 154 match public libraries, 30 match published formulas or TradingView scripts | Lines, channels, pitchfork, Fibonacci, shapes, text, measure | 1 tick to 12 months |
 
 Crypto, gold, forex, indices and stocks. No account needed.
 

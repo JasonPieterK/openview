@@ -2398,6 +2398,7 @@ impl App {
             }
             self.state.layout.panes[i] = pane;
         }
+        self.look_back();
         self.ghosts.keep_cells(count);
         self.ghosts.paint_cells(ui.painter());
         self.drawing_bars(ui.ctx(), pal, full);
@@ -2702,7 +2703,6 @@ impl eframe::App for App {
                 ui.set_opacity(1.0 - 0.4 * t);
                 let cells = grid(ui.available_rect_before_wrap(), self.state.layout.count);
                 self.charts(ui, pal, &cells);
-                self.look_back();
             }
         });
         self.dock_drag(&ctx, pal);

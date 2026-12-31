@@ -968,6 +968,89 @@ mod tests {
 }
 
 #[cfg(test)]
+mod loader_tests {
+    use super::*;
+    use crate::core::read_timeframe;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// The last moment of the pretend exchange, in seconds.
+    const NOW: i64 = 1_700_000_000;
+
+    /// A stand-in exchange: one-second and one-minute candles, and four trades a second.
+    fn exchange() -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in server.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    while r.read_line(&mut line).unwrap_or(0) > 0 {
+                        let mut skip = String::new();
+                        while r.read_line(&mut skip).unwrap_or(0) > 2 {
+                            skip.clear();
+                        }
+                        let get = |k: &str| line.split([' ', '?', '&']).find_map(|p| p.strip_prefix(&format!("{k}=")).map(String::from));
+                        let limit: i64 = get("limit").unwrap().parse().unwrap();
+                        let body = if line.contains("aggTrades") {
+                            let last = 60_000;
+                            let from = get("fromId").map_or(last - limit + 1, |f| f.parse().unwrap());
+                            Value::from((from..from + limit).map(|a| serde_json::json!({"a": a, "p": (100 + a % 7).to_string(), "q": "1", "T": NOW * 1000 - (last - a) * 250})).collect::<Vec<_>>())
+                        } else {
+                            let step = if get("interval").as_deref() == Some("1s") { 1 } else { 60 };
+                            let end = get("endTime").map_or(NOW, |e| e.parse::<i64>().unwrap().div_euclid(1000)).div_euclid(step) * step;
+                            Value::from((0..limit).rev().map(|k| serde_json::json!([(end - k * step) * 1000, "1", "3", "0.5", "2", "1"])).collect::<Vec<_>>())
+                        }
+                        .to_string();
+                        if write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn loads_pages_until_a_chart_is_full_and_further_when_scrolled() {
+        std::env::set_var("OPENVIEW_TEST_REST", exchange());
+        let (tx, rx) = channel();
+        let mut load = Loader::new(agent(), Out { tx, wake: std::sync::Arc::new(|| ()) });
+        let key = |t: &str| (Symbol::new(Source::Binance, "BTCUSDT"), read_timeframe(t).unwrap());
+        let mut want = Want { charts: ["1m", "7m", "10s", "10T"].map(key).to_vec(), ..Want::default() };
+        let mut bars: HashMap<usize, Vec<Bar>> = HashMap::new();
+        let mut run = |want: &Want, bars: &mut HashMap<usize, Vec<Bar>>, done: &dyn Fn(&HashMap<usize, Vec<Bar>>) -> bool| {
+            let start = Instant::now();
+            while !done(bars) {
+                assert!(start.elapsed() < Duration::from_secs(30), "stuck at {:?}", bars.iter().map(|b| (crate::core::label(*b.0), b.1.len())).collect::<Vec<_>>());
+                load.step(want);
+                for e in rx.try_iter() {
+                    match e {
+                        Event::History(k, b) => drop(bars.insert(k.1, b)),
+                        Event::Older(k, n, b) => drop(bars.get_mut(&k.1).unwrap().splice(..n, b)),
+                        Event::Status(_, false, why) => panic!("{why}"),
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        run(&want, &mut bars, &|b| b.len() == 4 && b.values().all(|b| b.len() >= 1000));
+        for (tf, b) in &bars {
+            assert!(b.windows(2).all(|w| w[0].t < w[1].t || is_ticks(*tf) && w[0].t == w[1].t), "{}", crate::core::label(*tf));
+        }
+        let ten = &bars[&key("10s").1];
+        assert!(ten[1..ten.len() - 1].iter().all(|b| b.v == 10.0), "ten whole seconds in each");
+        let ticks = &bars[&key("10T").1];
+        assert!(ticks[1..ticks.len() - 1].iter().all(|b| b.v == 10.0), "ten trades in each");
+        want.depth = vec![(key("1m"), 2500), (key("10T"), 1800)];
+        run(&want, &mut bars, &|b| b[&key("1m").1].len() >= 2500 && b[&key("10T").1].len() >= 1800);
+    }
+}
+
+#[cfg(test)]
 mod load_time {
     use super::*;
 

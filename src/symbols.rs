@@ -159,17 +159,23 @@ impl Marks {
                     let (fill, sign) = money(name);
                     painter.circle_filled(center + at, 7.5, gap);
                     painter.circle_filled(center + at, 6.5, fill);
-                    painter.text(center + at, Align2::CENTER_CENTER, sign, bold(if sign.len() > 2 { 6.5 } else { 8.5 }), Color32::WHITE);
+                    painter.text(center + at, Align2::CENTER_CENTER, sign, bold(if sign.chars().count() > 1 { 6.5 } else { 9.5 }), Color32::WHITE);
                 }
             }
             (Kind::Energy, _) => {
-                let (fill, glyph) = match id.as_str() {
-                    "NGAS" => (rgb(28, 98, 168), icon::FLAME),
-                    "UKOIL" => (rgb(42, 74, 110), icon::DROP),
-                    _ => (rgb(38, 40, 48), icon::DROP),
-                };
-                disc(fill);
-                word(glyph, 12.0);
+                // US oil is black gold, Brent the North Sea's blue, gas a flame.
+                match id.as_str() {
+                    "NGAS" => {
+                        disc(rgb(28, 98, 168));
+                        word(icon::FLAME, 13.0);
+                    }
+                    other => {
+                        let (back, ink) = if other == "UKOIL" { (rgb(38, 92, 150), Color32::WHITE) } else { (rgb(226, 170, 60), rgb(28, 26, 30)) };
+                        disc(back);
+                        painter.add(egui::Shape::convex_polygon(vec![center + vec2(0.0, -6.8), center + vec2(3.5, 0.2), center + vec2(-3.5, 0.2)], ink, Stroke::NONE));
+                        painter.circle_filled(center + vec2(0.0, 1.8), 3.9, ink);
+                    }
+                }
             }
             (Kind::Indices, _) => {
                 disc(rgb(60, 100, 190));
@@ -280,7 +286,7 @@ impl App {
 
     /// Whether this symbol can be shown now. MetaTrader ones need the broker.
     pub(super) fn available(&self, s: &Symbol) -> bool {
-        let listed = |v: &Vec<String>| v.iter().any(|n| *n == s.name);
+        let listed = |v: &Vec<String>| v.contains(&s.name);
         match s.src {
             // Before the list arrives nothing is known to be wrong.
             Source::Binance => self.symbols.get(&src_id(s.src)).is_none_or(listed),

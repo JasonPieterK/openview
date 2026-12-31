@@ -264,7 +264,10 @@ pub fn time_label(t: i64, tf: i64, full: bool) -> String {
     let zone = if UTC.load(std::sync::atomic::Ordering::Relaxed) { chrono::FixedOffset::east_opt(0) } else { chrono::Local.timestamp_opt(t, 0).single().map(|d| *d.offset()) };
     let Some(d) = zone.and_then(|z| z.timestamp_opt(t, 0).single()) else { return String::new() };
     let f = if tf < 60 {
-        if full { "%a %d %b  %H:%M:%S" } else { "%d %b %H:%M:%S" }
+        if full { "%a %d %b  %H:%M:%S" } else { "%H:%M:%S" }
+    } else if tf >= openview::core::MONTH {
+        // A month's candle opens on its first day, a year's in January.
+        if tf >= 12 * openview::core::MONTH { "%Y" } else { "%b %Y" }
     } else if tf >= 86400 {
         if full { "%a %d %b %Y" } else { "%d %b %y" }
     } else if full {

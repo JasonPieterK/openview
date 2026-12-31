@@ -247,7 +247,7 @@ pub fn needs(id: &str, params: &[f64]) -> Vec<usize> {
 pub fn run_with(id: &str, bars: &[Bar], params: &[f64], own: higher::Own) -> Option<Output> {
     Some(match id {
         "sr" => {
-            let secs = structure::pivot_lock(params).map(|k| crate::core::secs(k))?;
+            let secs = structure::pivot_lock(params).map(crate::core::secs)?;
             let lock = own.iter().find(|o| o.0 == secs && !o.1.is_empty())?.1;
             sr_locked(bars, lock, params)
         }

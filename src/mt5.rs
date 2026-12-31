@@ -852,7 +852,7 @@ mod tests {
         assert!(noticed < Duration::from_secs(2) && listed < Duration::from_secs(4), "{noticed:?}, {listed:?}");
         let of = |n: &str| specs.iter().find(|s| s.name == n).unwrap();
         assert_eq!((of("XAUUSD").live, of("GOLD.i#").live, of("FAR").live), (Some(false), Some(true), None));
-        assert!(of("VIEW").quote_only && !of("VIEW").watch == false && !of("FAR").watch);
+        assert!(of("VIEW").quote_only && of("VIEW").watch && !of("FAR").watch);
         let offers: Vec<_> = specs.iter().map(Spec::offer).collect();
         assert_eq!(crate::core::locked(&offers, false)[0].name, "GOLD.i#");
         rig.want("GOLD.i#", &["1H"]);

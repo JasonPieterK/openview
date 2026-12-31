@@ -80,14 +80,14 @@ impl App {
     }
 
     fn timeframe_picker(&mut self, ui: &mut egui::Ui, now: usize) -> Option<usize> {
-        let phone = kit::finger();
+        let phone = kit::finger() || kit::phone(ui.ctx());
         let mut chosen = None;
         let mute = ui.visuals().weak_text_color();
         let size = if phone { vec2(50.0, 44.0) } else { vec2(44.0, 26.0) };
         let screen = ui.ctx().content_rect();
         ui.set_width(if phone { (screen.width() - 40.0).min(360.0) } else { 400.0 });
         let high = screen.height() - if phone { 90.0 } else { 80.0 };
-        egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, if phone { 4.0 } else { 6.0 });
             let line = |ui: &mut egui::Ui, title: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
                 if phone {
@@ -139,6 +139,8 @@ impl App {
             line(ui, "Make one", &mut |ui| {
                 let (n, unit) = &mut self.new_tf;
                 *n = (*n).clamp(1, unit.most());
+                // Looks like a box to type in, not like one more choice.
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().widgets.hovered.weak_bg_fill;
                 let number = egui::DragValue::new(n).range(1..=unit.most()).speed(0.1);
                 named(ui.add_sized(vec2(if phone { 64.0 } else { 52.0 }, size.y), number), "How many");
                 for u in Unit::ALL {
@@ -157,10 +159,12 @@ impl App {
             let made = make(self.new_tf.1, self.new_tf.0);
             line(ui, "", &mut |ui| {
                 let Some(k) = made else { return };
-                let text = format!("{}  Add {}", icon::PLUS, label(k));
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().widgets.hovered.weak_bg_fill;
+                let have = k < TIMEFRAMES.len() || self.state.custom_tfs.contains(&k);
+                let text = if have { format!("Show {}", label(k)) } else { format!("{}  Add {}", icon::PLUS, label(k)) };
                 if ui.add(egui::Button::new(text).min_size(vec2(0.0, size.y))).on_hover_text(told(k)).clicked() {
                     // 60 minutes is the hour above; only a new one is kept.
-                    if k >= TIMEFRAMES.len() && !self.state.custom_tfs.contains(&k) {
+                    if !have {
                         self.state.custom_tfs.push(k);
                         self.state.custom_tfs.sort_by_key(|k| (parts(*k).0 as u8, secs(*k), parts(*k).1));
                     }

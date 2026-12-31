@@ -450,7 +450,7 @@ impl Store {
 
     fn add(&mut self, ticks: &[Tick]) {
         self.waiting.extend_from_slice(ticks);
-        if self.waiting.len() >= 2_000 || self.wrote.elapsed() > Duration::from_secs(30) {
+        if self.waiting.len() >= 2_000 || self.wrote.elapsed() > Duration::from_secs(10) {
             self.flush();
         }
     }
