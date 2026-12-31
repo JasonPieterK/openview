@@ -113,7 +113,8 @@ fn fact(ui: &mut egui::Ui, pal: Palette, name: &str, value: &str, help: &str) {
 
 fn wide_button(ui: &mut egui::Ui, enabled: bool, text: &str, fill: Color32, ink: Color32) -> bool {
     let b = egui::Button::new(RichText::new(text).font(bold(13.5)).color(ink)).fill(fill).corner_radius(4).min_size(vec2(ui.available_width(), if kit::finger() { 46.0 } else { 36.0 }));
-    ui.add_enabled(enabled, b).clicked()
+    // Centred: egui sets a button's words by the layout around it.
+    ui.vertical_centered_justified(|ui| ui.add_enabled(enabled, b)).inner.clicked()
 }
 
 impl App {
@@ -194,7 +195,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("order-form").auto_shrink([false, sheet]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             // Clear of the scroll bar, so that it lies over nothing.
-            ui.set_max_width(ui.available_width() - 2.0);
+            ui.set_max_width(ui.available_width() - 5.0);
             self.ticket_form(ui, pal, &symbol, quote, &account);
         });
     }

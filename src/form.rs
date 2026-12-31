@@ -48,7 +48,7 @@ fn key(ui: &Ui, pal: Palette, at: Rect, id: egui::Id, sign: &str, name: &str) ->
     if res.hovered() {
         ui.painter().rect_filled(at.shrink(1.0), 0.0, pal.line.gamma_multiply(0.6));
     }
-    ui.painter().text(at.center(), Align2::CENTER_CENTER, sign, ui_font(16.0), ink);
+    ui.painter().text(at.center() - vec2(0.0, 1.5), Align2::CENTER_CENTER, sign, ui_font(16.0), ink);
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     crate::kit::ring(ui, &res, at.shrink(1.0), 2);
     let since = id.with("since");

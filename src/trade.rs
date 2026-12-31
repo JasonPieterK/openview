@@ -171,14 +171,22 @@ impl BulkBox {
         BulkBox { kind, tickets, symbol, side, sl: String::new(), tp: String::new(), in_money: false, set: true }
     }
 
-    /// "Close all XAUUSD sell positions".
+    /// "Close all XAUUSD sells".
     fn title(&self) -> String {
         let name = self.kind.name();
         if !self.set {
             return name.into();
         }
         let many = self.tickets.len() > 1;
-        let words = [Some(name.to_string()), (many && self.kind != Bulk::CloseAll).then(|| "all".into()), self.symbol.clone(), self.side.map(|b| if b { "buy".into() } else { "sell".into() }), Some(if many { "positions".into() } else { "position".into() })];
+        let side = self.side.map_or(if many { "positions" } else { "position" }, |b| match (b, many) {
+            (true, true) => "buys",
+            (true, false) => "buy",
+            (false, true) => "sells",
+            (false, false) => "sell",
+        });
+        let all = (many && self.kind != Bulk::CloseAll).then_some("all");
+        let name = if many { name } else { name.trim_end_matches(" all") };
+        let words = [Some(name), all, self.symbol.as_deref(), Some(side)];
         words.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
 }
@@ -1659,6 +1667,16 @@ mod tests {
         assert_eq!(pick(&all, Bulk::CloseAll, &HashSet::from([3])), [3]);
         // A ticked position that has since closed does not limit the rest to nothing.
         assert_eq!(pick(&all, Bulk::CloseAll, &HashSet::from([9])), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_question_says_what_it_is_about() {
+        let all = [Position { symbol: "XAUUSD".into(), ..p(1, 0.0, 0.0) }, Position { symbol: "XAUUSD".into(), ..p(2, 0.0, 0.0) }, Position { symbol: "EURUSD".into(), buy: false, ..p(3, 0.0, 0.0) }];
+        let say = |kind, tickets: &[u64]| BulkBox::of(kind, tickets.to_vec(), &all).title();
+        assert_eq!(say(Bulk::CloseAll, &[1, 2]), "Close all XAUUSD buys");
+        assert_eq!(say(Bulk::Reverse, &[1, 2]), "Reverse all XAUUSD buys");
+        assert_eq!(say(Bulk::Half, &[3]), "Close half EURUSD sell");
+        assert_eq!(say(Bulk::Breakeven, &[1, 3]), "Breakeven all positions");
     }
 
     #[test]
