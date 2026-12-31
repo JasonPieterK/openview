@@ -371,7 +371,7 @@ pub fn need_glyphs(ctx: &egui::Context, text: &str) {
 }
 
 /// How solid a popup is while the blurred picture of the window lies behind it.
-pub const GLASS: f32 = 0.85;
+pub const GLASS: f32 = 0.75;
 
 /// The box of something that floats with nothing blurred behind it.
 pub fn solid(style: &egui::Style) -> egui::Frame {

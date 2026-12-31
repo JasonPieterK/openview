@@ -34,7 +34,8 @@ pub(super) struct Replay {
     pub open: bool,
     days: i64,
     trades: Vec<Trade>,
-    chosen: BTreeSet<u64>,
+    /// Picked positions; the Closed list ticks them too.
+    pub chosen: BTreeSet<u64>,
     /// Picked before the list came.
     pub wanted: Option<u64>,
     symbol: String,
@@ -277,7 +278,7 @@ impl App {
             }
             let n = r.chosen.len();
             let label = if n > 1 && !r.combine { format!("{}  Make {n} videos", icon::FILM_STRIP) } else { format!("{}  Make video", icon::FILM_STRIP) };
-            make = kit::primary(ui, n > 0, &label);
+            make = kit::primary_enter(ui, n > 0, &label);
         });
         self.replay.open = open;
         if list {

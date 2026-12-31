@@ -667,7 +667,7 @@ impl App {
                         put = Some(path.clone());
                     }
                 }
-                _ => get = kit::primary(ui, true, &format!("{}  Update", icon::DOWNLOAD_SIMPLE)),
+                _ => get = kit::primary_enter(ui, true, &format!("{}  Update", icon::DOWNLOAD_SIMPLE)),
             }
             later = kit::secondary(ui, true, "Later");
         });

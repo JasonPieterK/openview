@@ -36,7 +36,11 @@ pub(super) fn currency_list(ui: &mut egui::Ui, salt: &str, chosen: &mut String, 
     ui.data_mut(|d| d.insert_temp(id, query.clone()));
     let wanted = query.trim().to_lowercase();
     let fits = |c: &(&str, &str)| wanted.is_empty() || c.0.to_lowercase().contains(&wanted) || c.1.to_lowercase().contains(&wanted);
-    let shown: Vec<(&str, &str)> = std::iter::once(("", "Only the broker's currency")).filter(|c| wanted.is_empty() || c.1.to_lowercase().contains(&wanted)).chain(openview::convert::CURRENCIES.iter().copied().filter(fits)).collect();
+    // The computer's own currency stands first.
+    let local = openview::convert::local();
+    let mine = openview::convert::CURRENCIES.iter().copied().filter(|c| Some(c.0) == local);
+    let rest = openview::convert::CURRENCIES.iter().copied().filter(|c| Some(c.0) != local);
+    let shown: Vec<(&str, &str)> = mine.filter(fits).chain(std::iter::once(("", "Only the broker's currency")).filter(|c| wanted.is_empty() || c.1.to_lowercase().contains(&wanted))).chain(rest.filter(fits)).collect();
     if shown.is_empty() {
         ui.label(RichText::new("No currency by that name.").color(ui.visuals().weak_text_color()));
     }

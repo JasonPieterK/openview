@@ -626,6 +626,7 @@ impl App {
                     note(ui, 24.0, "The first colour waits above the price, the second below it");
                     tick(ui, 0.0, &mut a.only_active, "Only active alerts");
                 });
+                kit::group(ui, "YOUR ALERTS", |ui| self.alerts_list(ui));
                 return;
             }
             kit::group(ui, "NOTIFICATIONS", |ui| {
