@@ -38,9 +38,9 @@ pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
 
 /// Menus and lists get the same glass as dialogs. The picture is taken in the frame that
 /// measures a menu, before it shows. Over a dialog they stay solid, for the dialog itself
-/// is not in the picture. `also`: something else on screen wants the picture. True while
-/// it is in use.
-pub fn menus(ctx: &egui::Context, on: bool, also: bool) -> bool {
+/// is not in the picture. `also`: something else on screen wants the picture. `boxes`: where
+/// the menus are drawn and how clear, those on their way out too. True while it is in use.
+pub fn menus(ctx: &egui::Context, on: bool, also: bool, boxes: &[(Rect, f32)]) -> bool {
     let menu = on && egui::Popup::is_any_open(ctx);
     let open = menu || on && also;
     if open && !ready(ctx) {
@@ -53,11 +53,10 @@ pub fn menus(ctx: &egui::Context, on: bool, also: bool) -> bool {
         ctx.data_mut(|d| d.insert_temp(asked, frame));
     }
     let glass = menu && ready(ctx);
-    if glass {
+    if on && ready(ctx) {
         let radius = ctx.global_style().visuals.menu_corner_radius.nw;
-        let boxes: Vec<Rect> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == Order::Foreground && m.areas().is_visible(l)).filter_map(|l| m.area_rect(l.id)).collect());
-        for rect in boxes {
-            paint(ctx, rect, radius, 1.0);
+        for &(rect, clear) in boxes {
+            paint(ctx, rect, radius, clear);
         }
     }
     let now = ctx.global_style().visuals.window_fill;
@@ -66,7 +65,7 @@ pub fn menus(ctx: &egui::Context, on: bool, also: bool) -> bool {
         ctx.global_style_mut(|s| s.visuals.window_fill = want);
         ctx.request_repaint();
     }
-    open
+    open || on && !boxes.is_empty()
 }
 
 /// Average blocks of pixels, then two box passes. This runs in the frame that opens

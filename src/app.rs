@@ -142,7 +142,7 @@ pub struct App {
     toast_shown: (Option<String>, Option<usize>),
     picking_last: &'static str,
     editing_last: usize,
-    ghosts: motion::Ghosts,
+    stage: motion::Stage,
     /// A watchlist row that is closing before it is removed.
     leaving: Option<(Symbol, Instant)>,
 }
@@ -242,10 +242,11 @@ fn kind_glyph(k: ChartType) -> &'static str {
 
 /// Square icon button with a tooltip; lit when `on`.
 fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
-    let text = RichText::new(glyph).size(18.0).color(if on { pal.on } else { pal.mute });
+    let lit = motion::lit(ui, on);
+    let text = RichText::new(glyph).size(18.0).color(pal.mute.lerp_to_gamma(pal.on, lit));
     let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
-    if on {
-        b = b.fill(pal.accent);
+    if lit > 0.0 {
+        b = b.fill(pal.accent.gamma_multiply(lit));
     }
     named(ui.add(b).on_hover_text(tip), tip).clicked()
 }
@@ -423,12 +424,12 @@ fn typed_input(ui: &mut egui::Ui, spec: &Spec, k: usize, line: &str, v: &mut f64
         Kinds::Switch => {
             let mut on = *v > 0.0;
             let res = if line.is_empty() {
-                named(ui.checkbox(&mut on, ""), "Show this level")
+                named(motion::check(ui, &mut on, ""), "Show this level")
             } else {
                 // As wide as the names of the other lines, so that what follows lines up.
                 ui.allocate_ui_with_layout(vec2(190.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_width(190.0);
-                    ui.checkbox(&mut on, spec.name)
+                    motion::check(ui, &mut on, spec.name)
                 })
                 .inner
             };
@@ -521,6 +522,40 @@ fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
     ui.label(RichText::new(glyph).color(group_colour(ind.category)));
 }
 
+/// How far a dialog is in, or None once it is closed; on its way out it paints its last
+/// picture, so nothing it shows has to exist any more and nothing in it can be pressed.
+fn dialog_open(ctx: &egui::Context, id: &str, on: bool) -> Option<f32> {
+    let t = motion::presence(ctx, egui::Id::unique((id, "t")), on);
+    if on {
+        return Some(t);
+    }
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id));
+    if t <= 0.0 {
+        motion::closed(ctx, layer);
+        return None;
+    }
+    let from = dialog_from(ctx, id);
+    if let Some(rect) = motion::closing(ctx, layer, from, t) {
+        if blur_on(ctx) {
+            blur::paint(ctx, rect, ctx.global_style().visuals.window_corner_radius.nw, from.opacity(t));
+        }
+        // The picture behind it is kept until it has gone.
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("dialog-fading"), ctx.cumulative_pass_nr()));
+    }
+    None
+}
+
+/// Where a dialog comes from, which is also where it goes.
+fn dialog_from(ctx: &egui::Context, id: &str) -> motion::From {
+    if kit::phone(ctx) {
+        motion::From::Below
+    } else if kit::beside(ctx, id) {
+        motion::From::Right
+    } else {
+        motion::From::Point(ctx.data(|d| d.get_temp(egui::Id::unique((id, "origin")))).unwrap_or(ctx.content_rect().center()))
+    }
+}
+
 fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y: f32, open: &mut bool, body: impl FnOnce(&mut egui::Ui)) {
     let phone = kit::phone(ctx);
     let short = kit::short(ctx);
@@ -528,18 +563,13 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
     frame.fill = ctx.global_style().visuals.panel_fill;
     // Where the press that opened it landed.
     let origin_id = egui::Id::unique((id, "origin"));
-    let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
-    let origin = ctx.data_mut(|d| {
-        if t < 0.5 && *open && d.get_temp::<f32>(origin_id.with("t")).is_none_or(|was| was < 0.5 && was <= t) {
-            d.insert_temp(origin_id, pressed);
-        }
-        d.insert_temp(origin_id.with("t"), if t >= 1.0 { 1.0_f32 } else { t });
-        d.get_temp::<egui::Pos2>(origin_id).unwrap_or(pressed)
-    });
-    // A circle-like blob that squares off as it grows.
-    let round = ctx.global_style().visuals.window_corner_radius.nw;
-    frame.corner_radius = egui::CornerRadius::same(round + (14.0 * (1.0 - t)) as u8);
-    let radius = frame.corner_radius.nw;
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id));
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        let pressed = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(ctx.content_rect().center());
+        ctx.data_mut(|d| d.insert_temp(origin_id, pressed));
+    }
+    let from = dialog_from(ctx, id);
+    let radius = ctx.global_style().visuals.window_corner_radius.nw;
     if phone {
         frame.corner_radius.sw = 0;
         frame.corner_radius.se = 0;
@@ -547,27 +577,19 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
     if blur::ready(ctx) && blur_on(ctx) {
         frame.fill = frame.fill.gamma_multiply(theme::GLASS);
     }
-    let frame = frame.multiply_with_opacity(t);
-    // A closing box keeps the size it had, though its content may already be gone.
-    let size_id = origin_id.with("size");
-    let closing = ctx.data_mut(|d| {
-        let was = d.get_temp_mut_or(size_id.with("t"), 0.0_f32);
-        let closing = t < *was;
-        *was = t;
-        closing
-    });
+    let clear = from.opacity(t);
+    let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect();
     let free = kit::free(ctx);
     let side = kit::beside(ctx, id);
-    // A sheet rises from the bottom; a box keeps its place.
     let (anchor, at) = if phone {
-        (Align2::CENTER_BOTTOM, vec2(0.0, (1.0 - t) * 80.0))
+        (Align2::CENTER_BOTTOM, vec2(0.0, 0.0))
     } else if short {
         // A low screen gives the box all of its height.
         (Align2::CENTER_TOP, vec2(0.0, 4.0))
     } else if side {
-        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0 + 24.0 * (1.0 - t), free.top() - screen.top() + 8.0))
+        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0, free.top() - screen.top() + 8.0))
     } else {
         (anchor, vec2(0.0, y))
     };
@@ -585,15 +607,12 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .resizable(false)
         .anchor(anchor, at)
         .show(ctx, |ui| {
-            ui.set_opacity(t);
-            if let Some(size) = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id)).filter(|_| closing) {
-                ui.set_min_size(size);
-            }
+            ui.set_opacity(clear);
             if phone {
                 ui.set_width(screen.x - 32.0);
             }
             // As wide as the body: a box that held something wider before shrinks back.
-            let wide_id = size_id.with("wide");
+            let wide_id = origin_id.with("wide");
             if let Some(wide) = ui.ctx().data(|d| d.get_temp::<f32>(wide_id)).filter(|_| !phone) {
                 ui.set_max_width(wide);
             }
@@ -607,18 +626,11 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
                 let wide = ui.min_rect().width();
                 ui.ctx().data_mut(|d| d.insert_temp(wide_id, wide));
             });
-            if !closing {
-                let size = ui.min_size();
-                ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
-            }
         });
     if let Some(window) = shown {
-        // Grows from a little toward the press, and never past its own size.
-        let grow = if ctx.global_style().animation_time > 0.0 && !phone { 0.9 + 0.1 * t } else { 1.0 };
-        let shift = origin.to_vec2() * (1.0 - grow);
-        ctx.set_transform_layer(window.response.layer_id, egui::emath::TSTransform::new(shift, grow));
+        let by = motion::opened(ctx, window.response.layer_id, window.response.rect, from, t);
         if blur_on(ctx) {
-            blur::paint(ctx, egui::emath::TSTransform::new(shift, grow) * window.response.rect, radius, t);
+            blur::paint(ctx, by * window.response.rect, radius, clear);
         }
     }
 }
@@ -734,7 +746,7 @@ impl App {
             toast_shown: (None, None),
             picking_last: "",
             editing_last: 0,
-            ghosts: Default::default(),
+            stage: Default::default(),
             leaving: None,
         }
     }
@@ -1163,7 +1175,7 @@ impl App {
                 self.set_count(n);
             }
         }
-        ui.checkbox(&mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
+        motion::check(ui, &mut self.state.motion, format!("{}  Animations", icon::SPARKLE)).on_hover_text("Turn off if the app feels slow");
         ui.separator();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
@@ -1241,10 +1253,11 @@ impl App {
                     let on = self.tool.is_some_and(|t| tools.contains(&t));
                     let shown = if on { self.tool.unwrap_or(last) } else { last };
                     let face = if tools.len() == 1 { glyph } else { tool_glyph(shown) };
-                    let text = RichText::new(face).size(18.0).color(if on { pal.on } else { pal.mute });
+                    let lit = motion::lit(ui, on);
+                    let text = RichText::new(face).size(18.0).color(pal.mute.lerp_to_gamma(pal.on, lit));
                     let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(32.0, 28.0) });
-                    if on {
-                        b = b.fill(pal.accent);
+                    if lit > 0.0 {
+                        b = b.fill(pal.accent.gamma_multiply(lit));
                     }
                     let tip = format!("{title}: {}", shown.name());
                     let res = named(ui.add(b).on_hover_text(&tip), &tip);
@@ -1381,10 +1394,11 @@ impl App {
                     p.add(shadow.as_shape(rect, 8.0));
                     p.rect_filled(rect, 8.0, pal.panel2);
                 }
+                let over = motion::hover(&res);
                 if *s == current {
                     p.rect_filled(rect, 4.0, pal.panel2);
-                } else if res.hovered() {
-                    p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(0.6));
+                } else if over > 0.0 {
+                    p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(0.6 * over));
                 }
                 if let Some(&(at, up)) = self.ticks.get(s) {
                     let fade = 1.0 - motion::entered(ui.ctx(), at.elapsed().as_secs_f32(), 0.9);
@@ -1573,10 +1587,7 @@ impl App {
     }
 
     fn indicator_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("indicators-t"), self.indicators_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "indicators", self.indicators_open) else { return };
         let mut open = true;
         let edit: Option<usize> = None;
         dialog(ctx, "Indicators", "indicators", t, Align2::CENTER_TOP, 70.0, &mut open, |ui| {
@@ -1626,18 +1637,22 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().interact_size.y = 44.0;
                         ui.spacing_mut().button_padding.x = 14.0;
+                        let mut mark = motion::Choice::new(ui);
                         for c in &cats {
-                            ui.selectable_value(&mut self.category, *c, *c);
+                            mark.value(ui, &mut self.category, *c, *c);
                         }
+                        mark.end(ui, "indicator-group");
                     });
                 });
             }
+            let nth = cats.iter().position(|c| *c == self.category).unwrap_or(0);
             let tall = (rows * (high + ui.spacing().item_spacing.y)).min(kit::rest(ui));
             ui.horizontal_top(|ui| {
                 if !small {
                 ui.vertical(|ui| {
                     ui.set_width(side);
                     ui.spacing_mut().button_padding = vec2(10.0, 7.0);
+                    let mut mark = motion::Choice::new(ui);
                     for c in cats {
                         let count = match c {
                             "Favorites" => self.state.favorites.len(),
@@ -1663,14 +1678,17 @@ impl App {
                         let font = egui::TextStyle::Button.resolve(ui.style());
                         job.append(&glyph, 0.0, egui::TextFormat { font_id: font.clone(), color: if tinted { group_colour(c) } else { pal.mute }, ..Default::default() });
                         job.append(c, 0.0, egui::TextFormat { font_id: font, color: if self.category == c || tinted { pal.ink } else { pal.mute }, ..Default::default() });
-                        let mut chip = egui::Button::new(job).truncate().frame_when_inactive(self.category == c).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
+                        let chip = egui::Button::new(job).truncate().frame_when_inactive(false).min_size(vec2(side, 28.0)).right_text(RichText::new(count.to_string()).size(12.0).color(pal.mute));
                         if self.category == c {
-                            chip = chip.fill(if tinted { group_colour(c).gamma_multiply(0.22) } else { pal.panel2 });
+                            mark.color(if tinted { group_colour(c).gamma_multiply(0.22) } else { pal.panel2 });
                         }
-                        if ui.add(chip).clicked() {
+                        let res = ui.add(chip);
+                        mark.saw(&res, self.category == c);
+                        if res.clicked() {
                             self.category = c;
                         }
                     }
+                    mark.end(ui, "indicator-groups");
                 });
                 // No separator here: a standing one stretches the window to the whole screen.
                 ui.add_space(8.0);
@@ -1692,6 +1710,7 @@ impl App {
                 ui.vertical(|ui| {
                 ui.set_width(right);
                 egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+                    let turn = motion::Page::start(ui, "indicator-list", nth);
                     for ind in &list {
                         let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
                         ui.horizontal(|ui| {
@@ -1727,6 +1746,7 @@ impl App {
                     if list.is_empty() {
                         ui.label(RichText::new(if q.is_empty() { "Press a star to keep an indicator here." } else { "No indicator matches." }).color(pal.mute));
                     }
+                    turn.end(ui);
                 });
                 });
             });
@@ -1740,11 +1760,8 @@ impl App {
 
     /// An indicator's Inputs, Style and Visibility, as on TradingView.
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("settings-t"), self.editing.is_some());
+        let Some(t) = dialog_open(ctx, "settings", self.editing.is_some()) else { return };
         self.editing_last = self.editing.unwrap_or(self.editing_last);
-        if t <= 0.0 {
-            return;
-        }
         let i = self.editing_last;
         let mut open = true;
         let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 });
@@ -1803,7 +1820,7 @@ impl App {
             let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
             // Under the list: a line and the reset button.
             let tall = kit::rest(ui) - 56.0;
-            egui::ScrollArea::vertical().id_salt(("study", *tab)).max_height(tall).min_scrolled_height(tall).show(ui, |ui| match *tab {
+            egui::ScrollArea::vertical().id_salt(("study", *tab)).max_height(tall).min_scrolled_height(tall).show(ui, |ui| motion::page(ui, "study-page", *tab as usize, |ui| match *tab {
                 0 => {
                     if !inputs.is_empty() {
                         for k in study.params.len()..inputs.len() {
@@ -1846,7 +1863,7 @@ impl App {
                                 } else if name.starts_with("Show ") {
                                     // Switches: 1 on, 2 off.
                                     let mut on = study.params[k] < 1.5;
-                                    if ui.checkbox(&mut on, "").changed() {
+                                    if motion::check(ui, &mut on, "").changed() {
                                         study.params[k] = if on { 1.0 } else { 2.0 };
                                     }
                                 } else if let Some(options) = match *name {
@@ -1889,10 +1906,10 @@ impl App {
                     if study.id == "sr" {
                         ui.horizontal(|ui| {
                             label(ui, "Yesterday's table");
-                            ui.checkbox(&mut self.state.pivot_table, "");
+                            motion::check(ui, &mut self.state.pivot_table, "");
                         });
-                        ui.checkbox(&mut self.state.long_levels, "Levels across the whole chart").on_hover_text("Off: they start with their own period");
-                        ui.checkbox(&mut self.state.past_levels, "Past levels").on_hover_text("Lines of the periods before");
+                        motion::check(ui, &mut self.state.long_levels, "Levels across the whole chart").on_hover_text("Off: they start with their own period");
+                        motion::check(ui, &mut self.state.past_levels, "Past levels").on_hover_text("Lines of the periods before");
                         own_levels = ui.button(format!("{}  Type your own levels", icon::RULER)).clicked();
                     }
                     if !plots.is_empty() {
@@ -1951,13 +1968,13 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         for (k, t) in TIMEFRAMES.iter().enumerate() {
                             let mut on = !study.hidden_on(k);
-                            if ui.checkbox(&mut on, t.0).changed() {
+                            if motion::check(ui, &mut on, t.0).changed() {
                                 study.hidden_tfs ^= 1 << k;
                             }
                         }
                     });
                 }
-            });
+            }));
             ui.separator();
             if ui.button(format!("{}  Reset to defaults", icon::ARROW_COUNTER_CLOCKWISE)).clicked() {
                 *study = Study { height: study.height, ..Study::standard(&study.id) };
@@ -1975,10 +1992,7 @@ impl App {
     }
 
     fn alert_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("alert-t"), self.alert_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "alert", self.alert_open) else { return };
         let symbol = self.state.layout.panes[self.active].symbol.clone();
         let last = self.quotes.get(&symbol).map(|q| q.0).or_else(|| self.bars.get(&self.key(self.active)).and_then(|b| b.last()).map(|b| b.c));
         let mut open = true;
@@ -2016,10 +2030,7 @@ impl App {
     }
 
     fn fib_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("fib-t"), self.fib_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "fib", self.fib_open) else { return };
         let mut open = true;
         let smc = &mut self.state.smc;
         dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
@@ -2037,8 +2048,8 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
                             ui.color_edit_button_srgb(&mut l.color);
-                            ui.checkbox(&mut l.on, "Retracement");
-                            ui.checkbox(&mut l.ext, "Extension");
+                            motion::check(ui, &mut l.on, "Retracement");
+                            motion::check(ui, &mut l.ext, "Extension");
                         });
                         ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
                         ui.add_space(8.0);
@@ -2053,8 +2064,8 @@ impl App {
                         for l in smc.fib_levels.iter_mut() {
                             ui.add(egui::DragValue::new(&mut l.ratio).range(-10.0..=20.0).speed(0.005).max_decimals(3));
                             ui.color_edit_button_srgb(&mut l.color);
-                            ui.checkbox(&mut l.on, "");
-                            ui.checkbox(&mut l.ext, "");
+                            motion::check(ui, &mut l.on, "");
+                            motion::check(ui, &mut l.ext, "");
                             ui.horizontal(|ui| line_controls(ui, &mut l.width, &mut l.dash));
                             ui.end_row();
                         }
@@ -2071,10 +2082,7 @@ impl App {
     }
 
     fn colours_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("colours-t"), self.colours_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "colours", self.colours_open) else { return };
         let mut open = true;
         let light = self.styled.0;
         let state = &mut self.state;
@@ -2142,10 +2150,7 @@ impl App {
     }
 
     fn levels_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("levels-t"), self.levels_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "levels", self.levels_open) else { return };
         let symbol = self.state.layout.panes[self.active].symbol.clone();
         let auto = self.views[self.active].levels;
         let mut open = true;
@@ -2200,7 +2205,13 @@ impl App {
             return;
         }
         let i = self.active;
-        let hit = |m: Modifiers, k: Key| ctx.input_mut(|x| x.consume_key(m, k));
+        let hit = |m: Modifiers, k: Key| {
+            let hit = ctx.input_mut(|x| x.consume_key(m, k));
+            if hit {
+                motion::jump(ctx);
+            }
+            hit
+        };
         if !egui::Popup::is_any_open(ctx) && hit(Modifiers::NONE, Key::Escape) {
             self.tool = None;
             self.pending.clear();
@@ -2277,6 +2288,7 @@ impl App {
             } else if self.typed_tf.is_empty() && c.is_ascii_alphabetic() {
                 self.picking = Some(Picking::Main);
                 self.query = c.to_ascii_uppercase().to_string();
+                motion::jump(ctx);
                 break;
             }
         }
@@ -2394,7 +2406,7 @@ impl App {
                 self.marks.paint(&ui.painter_at(rect), at, &pane.symbol, &path);
             }
             let shapes = ui.ctx().graphics(|g| g.get(layer).map(|l| l.all_entries().skip(start).cloned().collect()).unwrap_or_default());
-            self.ghosts.cell(i, print, shapes);
+            self.stage.cell(i, print, shapes);
             if self.state.drawings.get(&dkey).is_some_and(Vec::is_empty) {
                 self.state.drawings.remove(&dkey);
             }
@@ -2447,8 +2459,8 @@ impl App {
             self.state.layout.panes[i] = pane;
         }
         self.look_back();
-        self.ghosts.keep_cells(count);
-        self.ghosts.paint_cells(ui.painter());
+        self.stage.keep_cells(count);
+        self.stage.paint_cells(ui.painter());
         self.drawing_bars(ui.ctx(), pal, full);
         // Text of the selected label drawing. It takes the keyboard as the label is
         // picked, so typing goes there and not to the symbol search.
@@ -2540,7 +2552,8 @@ impl App {
     fn one_dialog(&mut self, ctx: &egui::Context) {
         let now = self.open_dialogs();
         let new = now & !self.shown;
-        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open());
+        let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open(), &self.stage.glass(ctx)) || fading;
         if self.shown == 0 && now != 0 {
             blur::request(ctx);
         } else if now == 0 && !more {
@@ -2562,8 +2575,6 @@ impl App {
     fn replay_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let small = phone::compact(ui.ctx());
         let v = &mut self.views[self.active];
-        let t = motion::presence(ui.ctx(), egui::Id::unique("replay-bar"), v.replay.is_some() || v.pick);
-        ui.set_opacity(t);
         ui.horizontal(|ui| {
             // A phone keeps icons only, and one menu for the speed, so all fit.
             ui.spacing_mut().button_padding = if small { vec2(if kit::finger() { 14.0 } else { 11.0 }, 10.0) } else { vec2(if kit::finger() { 14.0 } else { 10.0 }, 6.0) };
@@ -2726,6 +2737,9 @@ impl eframe::App for App {
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
         }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            motion::jump(&ctx);
+        }
         // An open menu or colour choice takes Escape for itself.
         if self.shown != 0 && !egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.close_dialogs(u32::MAX);
@@ -2757,9 +2771,8 @@ impl eframe::App for App {
             egui::Panel::top("top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         }
-        if self.views[self.active].replay.is_some() || self.views[self.active].pick {
-            egui::Panel::bottom("replay").show_separator_line(false).frame(frame(5)).show(ui, |ui| self.replay_bar(ui, pal));
-        }
+        let mut replaying = self.views[self.active].replay.is_some() || self.views[self.active].pick;
+        egui::Panel::bottom("replay").resizable(false).show_separator_line(false).frame(frame(5)).show_collapsible(ui, &mut replaying, |ui| self.replay_bar(ui, pal));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.panel)).show(ui, |ui| {
             if !phone::compact(&ctx) {
                 self.cards(ui, pal);
@@ -2807,7 +2820,7 @@ impl eframe::App for App {
         let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live);
         if t > 0.0 {
             let mut back = false;
-            egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
+            let shown = egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).fade_in(false).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 theme::solid(ui.style()).show(ui, |ui| {
                     // As wide as its words, but a long message wraps.
@@ -2830,6 +2843,7 @@ impl eframe::App for App {
                     }
                 });
             });
+            motion::slide(&shown.response, vec2(40.0 * (1.0 - t), 0.0));
             // `offer` is None once the time is up, so a fading button does nothing.
             if back && offer.is_some() {
                 if let Some((key, list, _)) = self.wiped.take() {
@@ -2839,19 +2853,21 @@ impl eframe::App for App {
             }
         }
         if !self.typed_tf.is_empty() {
-            egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
+            let shown = egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).fade_in(false).show(&ctx, |ui| {
                 theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
             });
+            // Typed: it is there with the key.
+            motion::slide(&shown.response, egui::Vec2::ZERO);
         }
         self.one_dialog(&ctx);
         #[cfg(target_os = "android")]
         self.typing.frame(&ctx, crate::android::prompt);
         self.remember(&ctx);
-        self.ghosts.popups(&ctx);
-        self.autosave(ctx.input(|i| i.viewport().close_requested()));
+                self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
         crate::cursor::finish(&ctx);
         self.lock_layer(&ctx, pal, held);
+        self.stage.finish(&ctx);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

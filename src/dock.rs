@@ -87,7 +87,7 @@ impl App {
         let hit = if menu {
             ui.button(format!("{glyph}  {} {}", if on { "Hide" } else { "Show" }, name.to_lowercase())).clicked()
         } else {
-            let color = if on { pal.ink } else { pal.mute.gamma_multiply(0.7) };
+            let color = pal.mute.gamma_multiply(0.7).lerp_to_gamma(pal.ink, motion::lit(ui, on));
             let b = egui::Button::new(RichText::new(glyph).size(18.0).color(color)).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
             named(ui.add(b).on_hover_text(format!("{}: {}", name, if on { "press to close" } else { "press to open" })), name).clicked()
         };
@@ -160,16 +160,44 @@ impl App {
         let folded = self.state.folded;
         // Standing, then lying flat. Thicker for a finger.
         let finger = kit::finger();
-        let strip = move |card| match card {
-            Card::Tools if folded.tools => Some(if finger { [44.0; 2] } else { [20.0; 2] }),
+        let ends = move |card, shut: bool| match card {
+            Card::Tools if shut => Some(if finger { [44.0; 2] } else { [20.0; 2] }),
             Card::Tools => Some(if finger { [56.0, 52.0] } else { [46.0, 40.0] }),
-            Card::Watch if folded.watch => Some([if finger { 56.0 } else { 40.0 }; 2]),
-            Card::Order if folded.order => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Watch if shut => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Order if shut => Some([if finger { 56.0 } else { 40.0 }; 2]),
             Card::Order => Some([if finger { 320.0 } else { 276.0 }; 2]),
-            Card::Trade if folded.trade => Some([if finger { 56.0 } else { 36.0 }; 2]),
+            Card::Trade if shut => Some([if finger { 56.0 } else { 36.0 }; 2]),
             _ => None,
         };
+        let shut = move |card| match card {
+            Card::Tools => folded.tools,
+            Card::Watch => folded.watch,
+            Card::Trade => folded.trade,
+            Card::Order => folded.order,
+            _ => false,
+        };
+        // How far each is folded, and so how thick it is on the way: between its strip and
+        // the size it has unfolded.
+        let folds = CARDS.map(|c| (c, motion::presence(ui.ctx(), egui::Id::unique(("fold", format!("{c:?}"))), shut(c))));
+        let fold = move |card| folds.iter().find(|f| f.0 == card).map_or(0.0, |f| f.1);
+        let going = move |card| fold(card) > 0.0 && fold(card) < 1.0;
+        let size = |spots: &[openview::tiles::Spot], card| spots.iter().find(|s| s.on == card).map(|s| [s.area[2] - s.area[0], s.area[3] - s.area[1]]);
+        let wide = if CARDS.into_iter().any(going) { self.state.tiles().solve(area_of(all), &open, &|c| ends(c, shut(c) && !going(c))).0 } else { Vec::new() };
+        let strip = |card| {
+            let end = ends(card, shut(card));
+            match (size(&wide, card), ends(card, true)) {
+                (Some(full), Some(thin)) if going(card) => Some(std::array::from_fn(|k| full[k] + (thin[k] - full[k]) * fold(card))),
+                _ => end,
+            }
+        };
         let (spots, seams) = self.state.tiles().solve(area_of(all), &open, &strip);
+        // While anything slides, what a card holds has the size it will have, or had, at
+        // rest: it is uncovered and covered, not squeezed.
+        let slides = |card| open(card) < 1.0 || going(card);
+        let moving = spots.iter().any(|s| slides(s.on));
+        let shown = CARDS.map(|c| (c, self.card_shown(c)));
+        let on = move |card| shown.iter().any(|s| s.0 == card && s.1);
+        let rest = if moving { self.state.tiles().solve(area_of(all), &|c| if on(c) { 1.0 } else { 0.0 }, &|c| ends(c, shut(c))).0 } else { Vec::new() };
         ui.painter().rect_filled(all, 0.0, pal.line);
         let mut charts = Vec::new();
         for spot in &spots {
@@ -179,14 +207,32 @@ impl App {
                 charts.push((usize::from(i), rect));
                 continue;
             }
+            let size_id = egui::Id::unique(("card-size", format!("{:?}", spot.on)));
+            let mut inside = rect;
+            if slides(spot.on) {
+                let kept = ui.data(|d| d.get_temp::<[f32; 2]>(size_id));
+                if let Some([w, h]) = size(&rest, spot.on).or(kept) {
+                    inside = Rect::from_min_size(rect.min, vec2(w, h));
+                    // The tools slide out at the left.
+                    if spot.on == Card::Tools && h > w {
+                        inside = inside.translate(vec2(rect.width() - w, 0.0));
+                    }
+                }
+            } else {
+                ui.data_mut(|d| d.insert_temp(size_id, [rect.width(), rect.height()]));
+            }
             // Nothing a card draws leaves its own place.
             let margin = match spot.on {
                 Card::Tools if folded.tools => 1.0,
                 Card::Tools => 4.0,
                 _ => 6.0,
             };
-            let mut card = ui.new_child(egui::UiBuilder::new().id_salt(("card-ui", format!("{:?}", spot.on))).max_rect(rect.shrink(margin)));
+            let mut card = ui.new_child(egui::UiBuilder::new().id_salt(("card-ui", format!("{:?}", spot.on))).max_rect(inside.shrink(margin)));
             card.set_clip_rect(rect.intersect(ui.clip_rect()));
+            if going(spot.on) {
+                let t = fold(spot.on);
+                card.multiply_opacity(0.2 + 0.8 * if shut(spot.on) { t } else { 1.0 - t });
+            }
             self.card(&mut card, pal, spot.on);
         }
         charts.sort_by_key(|c| c.0);
@@ -254,8 +300,9 @@ impl App {
         egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             for s in rows {
                 let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 32.0 }), Sense::click());
-                if s == current || res.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, pal.panel2);
+                let lift = if s == current { 1.0 } else { motion::hover(&res) };
+                if lift > 0.0 {
+                    ui.painter().rect_filled(rect, 6.0, pal.panel2.gamma_multiply(lift));
                 }
                 let path = self.path_of(&s).to_string();
                 self.marks.paint(ui.painter(), rect.center(), &s, &path);
@@ -282,8 +329,9 @@ impl App {
             let id = egui::Id::unique(("seam", &seam.path, seam.kids));
             let cursor = if seam.down { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal };
             let res = ui.interact(grab, id, Sense::drag()).on_hover_cursor(cursor);
-            if res.hovered() || res.dragged() {
-                ui.painter().rect_filled(line, 0.0, pal.accent);
+            let lift = motion::over(ui.ctx(), id, res.hovered() || res.dragged(), motion::CLOSE, motion::CLOSE);
+            if lift > 0.0 {
+                ui.painter().rect_filled(line, 0.0, pal.accent.gamma_multiply(lift));
             }
             if !res.dragged() {
                 continue;

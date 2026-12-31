@@ -156,12 +156,9 @@ impl App {
 
     /// Everything about the selected drawing, on three pages.
     pub(super) fn drawing_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        self.drawing_open &= self.selected.is_some();
-        let t = motion::presence(ctx, egui::Id::unique("drawing-t"), self.drawing_open);
-        if t <= 0.0 {
-            return;
-        }
         let key = drawing_key(&self.state.layout.panes[self.active].symbol);
+        self.drawing_open &= self.selected.is_some_and(|i| self.state.drawings.get(&key).is_some_and(|l| i < l.len()));
+        let Some(t) = dialog_open(ctx, "drawing", self.drawing_open) else { return };
         let Some(d) = self.selected.and_then(|i| self.state.drawings.get_mut(&key).and_then(|l| l.get_mut(i))) else { return };
         let page_id = egui::Id::unique("drawing-page");
         let mut page: u8 = ctx.data(|m| m.get_temp(page_id)).unwrap_or(u8::from(d.tool == Tool::Text));
@@ -171,9 +168,11 @@ impl App {
             kit::width(ui, 380.0);
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             ui.horizontal(|ui| {
+                let mut mark = motion::Choice::new(ui);
                 for (k, (glyph, name)) in [(icon::PALETTE, "Style"), (icon::TEXT_T, "Text"), (icon::CROSSHAIR, "Points")].into_iter().enumerate() {
-                    ui.selectable_value(&mut page, k as u8, format!("{glyph}  {name}"));
+                    mark.value(ui, &mut page, k as u8, format!("{glyph}  {name}"));
                 }
+                mark.end(ui, "drawing-page");
             });
             if matches!(d.tool, Tool::FibRetracement | Tool::FibExtension) && ui.button(format!("{}  Fibonacci levels and layout", icon::STAIRS)).clicked() {
                 ui.ctx().data_mut(|m| {
@@ -184,16 +183,18 @@ impl App {
             // The label of a horizontal line always sits at the right.
             let aligns = d.tool != Tool::HLine;
             let look = &mut d.look;
-            match page {
+            motion::page(ui, "drawing-pages", usize::from(page), |ui| match page {
                 0 => {
                     ui.horizontal(|ui| swatch(ui, icon::PENCIL_SIMPLE, "Line colour and opacity", &mut look.color, pal.accent));
                     ui.add(egui::Slider::new(&mut look.width, 0.5..=8.0).text("Line width"));
                     ui.horizontal(|ui| {
+                        let mut mark = motion::Choice::new(ui);
                         for (k, name) in ["Solid", "Dashed", "Dotted"].into_iter().enumerate() {
-                            ui.selectable_value(&mut look.dash, k as u8, name);
+                            mark.value(ui, &mut look.dash, k as u8, name);
                         }
+                        mark.end(ui, "drawing-dash");
                     });
-                    ui.checkbox(&mut look.locked, format!("{}  Locked in place", icon::LOCK_SIMPLE));
+                    motion::check(ui, &mut look.locked, format!("{}  Locked in place", icon::LOCK_SIMPLE));
                 }
                 1 => {
                     ui.add(egui::TextEdit::multiline(&mut d.text).hint_text("Write on this drawing").desired_rows(3).desired_width(f32::INFINITY));
@@ -201,15 +202,17 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.toggle_value(&mut look.bold, format!("{}  Bold", icon::TEXT_B));
                         if aligns {
+                            let mut mark = motion::Choice::new(ui);
                             for (k, (glyph, name)) in [(icon::TEXT_ALIGN_LEFT, "Align left"), (icon::TEXT_ALIGN_CENTER, "Align centre"), (icon::TEXT_ALIGN_RIGHT, "Align right")].into_iter().enumerate() {
-                                named(ui.selectable_value(&mut look.align, k as u8, glyph).on_hover_text(name), name);
+                                named(mark.value(ui, &mut look.align, k as u8, glyph).on_hover_text(name), name);
                             }
+                            mark.end(ui, "drawing-align");
                         }
                     });
                     ui.horizontal(|ui| swatch(ui, icon::TEXT_T, "Text colour", &mut look.text, pal.ink));
                     ui.horizontal(|ui| {
                         let mut on = look.back.is_some();
-                        if ui.checkbox(&mut on, "Background").changed() {
+                        if motion::check(ui, &mut on, "Background").changed() {
                             look.back = on.then_some(pal.panel2.to_srgba_unmultiplied());
                         }
                         if on {
@@ -226,7 +229,7 @@ impl App {
                         });
                     }
                 }
-            }
+            });
         });
         ctx.data_mut(|m| m.insert_temp(page_id, page));
         let ask = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique("fib-ask"))).is_some();

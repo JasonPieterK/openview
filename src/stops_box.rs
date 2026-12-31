@@ -68,23 +68,15 @@ impl App {
     }
 
     pub(in crate::app) fn stops_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let t = motion::presence(ctx, egui::Id::unique("stops-t"), self.trade.edit.is_some());
-        if t <= 0.0 {
-            return;
+        // Its positions closed meanwhile: there is nothing left to change.
+        let held = |b: &StopsBox| self.trade.positions.iter().any(|p| b.tickets.contains(&p.ticket));
+        if self.trade.edit.as_ref().is_some_and(|b| !held(b)) {
+            self.trade.edit = None;
         }
-        let Some(mut b) = self.trade.edit.take() else {
-            dialog(ctx, "", "stops", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                kit::width(ui, 330.0);
-                ui.label(" ");
-            });
-            return;
-        };
+        let Some(t) = dialog_open(ctx, "stops", self.trade.edit.is_some()) else { return };
+        let Some(mut b) = self.trade.edit.take() else { return };
         let positions = self.trade.positions.clone();
         let all: Vec<&Position> = positions.iter().filter(|p| b.tickets.contains(&p.ticket)).collect();
-        if all.is_empty() {
-            // Closed meanwhile.
-            return;
-        }
         let g = sides::joined(&all);
         let basis = self.basis(&g);
         let account = self.trade.account.clone().unwrap_or_default();

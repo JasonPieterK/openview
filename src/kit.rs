@@ -274,7 +274,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
         *on = !*on;
         res.mark_changed();
     }
-    let t = ui.ctx().animate_bool(res.id, *on);
+    let t = crate::motion::presence(ui.ctx(), res.id, *on);
     let faded = if ui.is_enabled() { 1.0 } else { 0.4 };
     let track = ui.visuals().widgets.inactive.bg_fill.lerp_to_gamma(accent(ui), t).gamma_multiply(faded);
     ui.painter().rect_filled(rect, 12.0, track);
@@ -296,7 +296,7 @@ pub fn link(ui: &mut Ui, glyph: &str, title: &str, sub: &str) -> bool {
     let width = ui.available_width();
     let area = Rect::from_min_size(at, vec2(width, row_height(ui)));
     let res = ui.interact(area, ui.scope_id().with(("link", title)), Sense::click());
-    let lift = ui.ctx().animate_bool(res.id.with("hover"), res.hovered());
+    let lift = crate::motion::hover(&res);
     ui.painter().rect_filled(area.expand2(vec2(6.0, 0.0)), radius(ui), ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.5 * lift));
     row(ui, glyph, title, sub, |ui| {
         words(ui, RichText::new(icon::CARET_RIGHT).color(ui.visuals().weak_text_color()));
@@ -309,6 +309,7 @@ pub fn link(ui: &mut Ui, glyph: &str, title: &str, sub: &str) -> bool {
 /// One of a few, side by side in a track; true when it changed.
 pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)]) -> bool {
     let mut changed = false;
+    let id = ui.next_auto_id();
     let track = egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(radius(ui)).inner_margin(3);
     track.show(ui, |ui| {
         // `horizontal` follows the parent's direction, so it only takes the room it needs.
@@ -316,14 +317,18 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)])
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding = vec2(10.0, 4.0);
             let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
+            let mut mark = crate::motion::Choice::new(ui);
             for k in 0..choices.len() {
                 let (value, name) = choices[if backwards { choices.len() - 1 - k } else { k }];
                 let choice = egui::Button::selectable(*now == value, name).min_size(vec2(if finger() { 44.0 } else { 0.0 }, 0.0));
-                if ui.add(choice).clicked() && *now != value {
+                let res = ui.add(choice);
+                if res.clicked() && *now != value {
                     *now = value;
                     changed = true;
                 }
+                mark.saw(&res, *now == value);
             }
+            mark.end(ui, id);
         });
     });
     changed

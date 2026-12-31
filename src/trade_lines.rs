@@ -289,7 +289,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
                 across(y(g.kind.value(p)), thin);
             }
         }
-        across(g.y, Stroke::new(if lit { 1.8 } else if count_lines > 8 { 0.8 } else { 1.0 }, ink));
+        let thin = if count_lines > 8 { 0.8 } else { 1.0 };
+        let lit = crate::motion::presence(&ctx, id.with((g.kind, first, "lit")), lit);
+        across(g.y, Stroke::new(thin + (1.8 - thin) * lit, ink));
     }
 
     let tags: Vec<Tag> = groups
@@ -377,8 +379,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         }
         if tag.close {
             let res = ui.interact(c, id.with((g.kind, "close", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            if res.hovered() {
-                p.rect_filled(c, egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, ink.gamma_multiply(0.35));
+            let over = crate::motion::hover(&res);
+            if over > 0.0 {
+                p.rect_filled(c, egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, ink.gamma_multiply(0.35 * over));
             }
             p.vline(c.left(), spot.y_range(), hair);
             p.text(c.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.5), if entry { theme::readable(ink, pal.bg.r() < 128) } else { ink });
@@ -413,8 +416,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             x = r.left() - 5.0;
             let res = ui.interact(r, id.with((kind, "pull", first)), Sense::drag());
             p.rect_filled(r, 4.0, pal.panel.to_opaque());
-            if res.hovered() {
-                p.rect_filled(r, 4.0, color.gamma_multiply(0.2));
+            let over = crate::motion::hover(&res);
+            if over > 0.0 {
+                p.rect_filled(r, 4.0, color.gamma_multiply(0.2 * over));
             }
             dotted(p, r.shrink(0.5), color);
             p.text(r.center(), Align2::CENTER_CENTER, kind.name(), ui_font(11.5), color);
@@ -426,8 +430,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         if at.set.reverse && over && held.is_none() {
             let r = Rect::from_min_size(pos2(x - high(), spot.top()), vec2(high(), high()));
             let res = ui.interact(r, id.with(("reverse", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            p.rect_filled(r, 4.0, if res.hovered() { pal.accent } else { pal.panel2 });
-            p.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), if res.hovered() { pal.on } else { pal.ink });
+            let over = crate::motion::hover(&res);
+            p.rect_filled(r, 4.0, pal.panel2.lerp_to_gamma(pal.accent, over));
+            p.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), pal.ink.lerp_to_gamma(pal.on, over));
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Reverse")));
             if res.on_hover_text("Reverse: close and open the other way").clicked() {
                 ask = Some(Ask::Reverse(tickets()));
@@ -470,8 +475,9 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
 
 fn close_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
     let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    painter.rect_filled(r, 3.0, if res.hovered() { pal.down } else { pal.panel2 });
-    painter.text(r.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), if res.hovered() { pal.panel } else { pal.ink });
+    let over = crate::motion::hover(&res);
+    painter.rect_filled(r, 3.0, pal.panel2.lerp_to_gamma(pal.down, over));
+    painter.text(r.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink.lerp_to_gamma(pal.panel, over));
     res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close position {} {} {}", count(&[p]), lots(p.volume), p.symbol)));
     res.on_hover_text("Close position").clicked()
 }
@@ -501,7 +507,7 @@ fn rows(ctx: &egui::Context, id: egui::Id, at: &Place, t: &Trade, g: &Group, tag
     let left = (tag.right() - width).max(at.main.left() + 2.0);
     let r = Rect::from_min_size(pos2(left, if down { tag.bottom() + 2.0 } else { tag.top() - 2.0 - tall }), vec2(width, tall));
     let mut shut = None;
-    egui::Area::new(id.with("list")).order(egui::Order::Middle).fixed_pos(r.min).constrain(false).fade_in(false).show(ctx, |ui| {
+    egui::Area::new(id.with("list")).order(egui::Order::Middle).fixed_pos(r.min).constrain(false).show(ctx, |ui| {
         ui.set_min_size(r.size());
         ui.painter().rect_filled(r, 6.0, pal.panel2);
         ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);

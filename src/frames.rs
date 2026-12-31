@@ -43,24 +43,19 @@ impl App {
         let wide = ui.available_width() > 1250.0;
         let mut face = format!("{}  {}", label(tf), icon::CARET_DOWN);
         if wide {
-            let slot = ui.painter().add(egui::Shape::Noop);
-            let color = ui.visuals().selection.bg_fill;
-            let mut chosen = None;
             // One from the menu joins the row while it is in use.
             let row: Vec<usize> = (0..COMMON).chain((tf >= COMMON).then_some(tf)).collect();
             ui.scope(|ui| {
-                ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                let mut mark = motion::Choice::new(ui);
                 for k in row {
                     let res = ui.selectable_label(tf == k, label(k));
-                    if tf == k {
-                        chosen = Some(res.rect);
-                    }
+                    mark.saw(&res, tf == k);
                     if res.on_hover_text(told(k)).clicked() {
                         self.set_timeframe(i, k);
                     }
                 }
+                mark.end(ui, "tf");
             });
-            motion::pill(ui, "tf", slot, chosen, color);
             face = icon::CARET_DOWN.to_string();
         }
         self.timeframe_menu(ui, i, face);
@@ -89,6 +84,8 @@ impl App {
         let high = screen.height() - if phone { 90.0 } else { 80.0 };
         egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, if phone { 4.0 } else { 6.0 });
+            let lit = ui.visuals().selection.bg_fill;
+            let mut mark = motion::Choice::new(ui);
             let line = |ui: &mut egui::Ui, title: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
                 if phone {
                     ui.label(RichText::new(title).size(12.0).color(mute));
@@ -108,7 +105,9 @@ impl App {
                 line(ui, title, &mut |ui| {
                     for &k in list {
                         let chip = egui::Button::selectable(now == k, label(k)).min_size(size);
-                        if ui.add(chip).on_hover_text(told(k)).clicked() {
+                        let res = ui.add(chip);
+                        mark.saw(&res, now == k);
+                        if res.on_hover_text(told(k)).clicked() {
                             chosen = Some(k);
                         }
                     }
@@ -121,7 +120,9 @@ impl App {
                         // The name and its cross stay together when the line wraps.
                         ui.allocate_ui_with_layout(vec2(size.x + 30.0, size.y), Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            if ui.add(egui::Button::selectable(now == k, label(k)).min_size(size)).on_hover_text(told(k)).clicked() {
+                            let res = ui.add(egui::Button::selectable(now == k, label(k)).min_size(size));
+                            mark.saw(&res, now == k);
+                            if res.on_hover_text(told(k)).clicked() {
                                 chosen = Some(k);
                             }
                             let cross = egui::Button::new(RichText::new(icon::X).size(11.0).color(mute)).frame(false).min_size(vec2(if phone { 30.0 } else { 18.0 }, size.y));
@@ -132,6 +133,7 @@ impl App {
                     }
                 });
             }
+            mark.end(ui, "tf-all");
             if let Some(k) = gone {
                 self.state.custom_tfs.retain(|x| *x != k);
             }
@@ -143,6 +145,8 @@ impl App {
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = ui.visuals().widgets.hovered.weak_bg_fill;
                 let number = egui::DragValue::new(n).range(1..=unit.most()).speed(0.1);
                 named(ui.add_sized(vec2(if phone { 64.0 } else { 52.0 }, size.y), number), "How many");
+                ui.visuals_mut().selection.bg_fill = lit;
+                let mut mark = motion::Choice::new(ui);
                 for u in Unit::ALL {
                     let short = match u {
                         Unit::Minute => "min",
@@ -151,10 +155,13 @@ impl App {
                     };
                     let word = if matches!(u, Unit::Minute | Unit::Month) { short.to_string() } else { short.trim_end_matches('s').to_lowercase() };
                     let word = if u == Unit::Second { "sec".to_string() } else { word };
-                    if named(ui.add(egui::Button::selectable(*unit == u, word).min_size(vec2(0.0, size.y))), u.name()).clicked() {
+                    let res = named(ui.add(egui::Button::selectable(*unit == u, word).min_size(vec2(0.0, size.y))), u.name());
+                    if res.clicked() {
                         *unit = u;
                     }
+                    mark.saw(&res, *unit == u);
                 }
+                mark.end(ui, "tf-unit");
             });
             let made = make(self.new_tf.1, self.new_tf.0);
             line(ui, "", &mut |ui| {

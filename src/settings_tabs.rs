@@ -62,7 +62,7 @@ fn tick(ui: &mut egui::Ui, inset: f32, on: &mut bool, name: &str) -> bool {
     ui.allocate_ui_with_layout(vec2(ui.available_width(), high), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_height(high);
         ui.add_space(inset);
-        ui.checkbox(on, name).changed()
+        motion::check(ui, on, name).changed()
     })
     .inner
 }
@@ -79,7 +79,7 @@ fn note(ui: &mut egui::Ui, inset: f32, text: &str) {
 /// A tick box with a control beside it.
 fn tick_with(ui: &mut egui::Ui, inset: f32, on: &mut bool, name: &str, control: impl FnOnce(&mut egui::Ui)) -> bool {
     let mut changed = false;
-    line(ui, inset, |ui| changed = ui.checkbox(on, name).changed(), control);
+    line(ui, inset, |ui| changed = motion::check(ui, on, name).changed(), control);
     changed
 }
 
@@ -141,7 +141,7 @@ fn several(ui: &mut egui::Ui, id: &str, all: &mut [(&mut bool, &str)]) -> bool {
     let spare = chip(ui) * 2.2;
     menu(ui, id, &words, spare, true, |ui| {
         for (on, name) in all {
-            changed |= ui.checkbox(on, *name).changed();
+            changed |= motion::check(ui, on, *name).changed();
         }
     });
     changed
@@ -168,7 +168,7 @@ fn swatch(ui: &mut egui::Ui, name: &str, color: &mut Option<Rgba>, now: Color32,
     let shown = color.map_or(now, |c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
     let faint = if ui.is_enabled() { 1.0 } else { 0.4 };
     let v = ui.visuals();
-    let edge = if res.hovered() { v.text_color() } else { v.weak_text_color().gamma_multiply(0.6) };
+    let edge = v.weak_text_color().gamma_multiply(0.6).lerp_to_gamma(v.text_color(), motion::hover(&res));
     ui.painter().rect_stroke(r.shrink(0.5), 7.0, Stroke::new(1.0, edge.gamma_multiply(faint)), egui::StrokeKind::Inside);
     let chip = Rect::from_min_size(r.min, egui::Vec2::splat(side)).shrink(5.0);
     if shown.a() < 255 {
@@ -199,8 +199,9 @@ fn swatch(ui: &mut egui::Ui, name: &str, color: &mut Option<Rgba>, now: Color32,
                 for c in row {
                     let (r, cell) = ui.allocate_exact_size(vec2(19.0, 19.0), Sense::click());
                     ui.painter().rect(r, 4.0, c, Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.35)), egui::StrokeKind::Inside);
-                    if shown.to_opaque() == c || cell.hovered() {
-                        ui.painter().rect_stroke(r.expand(1.0), 5.0, Stroke::new(1.5, ui.visuals().text_color()), egui::StrokeKind::Outside);
+                    let ring = if shown.to_opaque() == c { 1.0 } else { motion::hover(&cell) };
+                    if ring > 0.0 {
+                        ui.painter().rect_stroke(r.expand(1.0), 5.0, Stroke::new(1.5, ui.visuals().text_color().gamma_multiply(ring)), egui::StrokeKind::Outside);
                     }
                     cell.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Colour {:02X}{:02X}{:02X}", c.r(), c.g(), c.b())));
                     if cell.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

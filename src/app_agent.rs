@@ -539,10 +539,7 @@ impl App {
     }
 
     pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("agent-t"), self.agent_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "agent", self.agent_open) else { return };
         let mut open = true;
         let mut undo = false;
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "OpenView.exe".into());

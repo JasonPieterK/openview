@@ -506,7 +506,7 @@ impl App {
         let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look);
         let screen = ctx.content_rect();
         let mut close = false;
-        egui::Area::new(egui::Id::unique("sign-in-page")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        egui::Area::new(egui::Id::unique("sign-in-page")).order(egui::Order::Foreground).fixed_pos(screen.min).fade_in(false).show(ctx, |ui| {
             ui.set_opacity(t);
             // The page's colour runs under the system's bars; its content does not.
             let mut behind = ui.painter().clone();
@@ -517,6 +517,7 @@ impl App {
             close = ui.put(back, egui::Button::new(format!("{}  Back", icon::ARROW_LEFT))).clicked();
             let wide = (screen.width() - 32.0).min(400.0);
             let column = Rect::from_min_size(pos2(screen.center().x - wide / 2.0, screen.top() + (screen.height() * 0.08).max(48.0)), vec2(wide, screen.height()));
+            let column = column.translate(vec2(0.0, 16.0 * (1.0 - t)));
             ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.sign_in_form(ui, pal));
             });
@@ -559,7 +560,7 @@ impl App {
         ] {
             let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), if on { Sense::click() } else { Sense::hover() });
             let down = res.is_pointer_button_down_on() && on;
-            let body = if down { rect.shrink(1.5) } else { rect };
+            let body = rect;
             let shade = if down { 0.14 } else if res.hovered() && on { 0.06 } else { 0.0 };
             let mut p = ui.painter().clone();
             if !on {
@@ -593,9 +594,7 @@ impl App {
             shown = !shown;
             ui.ctx().data_mut(|d| d.insert_temp(eye_id, shown));
         }
-        if a.need_code {
-            field(ui, &mut a.code, &format!("{}  6-digit code", icon::SHIELD_CHECK), false);
-        }
+        motion::reveal(ui, "sign-in-code", a.need_code, |ui| field(ui, &mut a.code, &format!("{}  6-digit code", icon::SHIELD_CHECK), false));
         let mail = self.login[0].contains('@');
         let ready = mail && self.login[1].len() >= 8;
         let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());

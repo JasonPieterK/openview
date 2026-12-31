@@ -84,7 +84,7 @@ pub fn show(ui: &mut egui::Ui, pal: Palette, min: egui::Pos2, s: Size, t: &Trade
         res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
         let down = res.is_pointer_button_down_on();
         let fill = if down { fill.lerp_to_gamma(Color32::BLACK, 0.3) } else if res.hovered() { fill.lerp_to_gamma(Color32::WHITE, 0.12) } else { fill };
-        ui.painter().rect_filled(if down { at.shrink(1.0) } else { at }, inner, fill.to_opaque());
+        ui.painter().rect_filled(at, inner, fill.to_opaque());
         res.clicked()
     };
 

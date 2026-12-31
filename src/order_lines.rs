@@ -51,7 +51,7 @@ pub fn show(ui: &egui::Ui, at: &Place, t: &Trade, book: Option<(f64, f64)>, y: i
         let left = if at.set.full { main.left() } else { main.right() - main.width() * 0.3 };
         let grip = ui.interact(Rect::from_x_y_ranges(left.max(main.left() + 180.0)..=main.right(), mid - 5.0..=mid + 5.0), id.with(o.ticket), Sense::drag());
         let lit = grip.hovered() || mine.is_some();
-        stroked(at.painter, vec![pos2(left, mid), pos2(main.right(), mid)], Stroke::new(if lit { 1.8 } else { 1.0 }, fill), 1);
+        stroked(at.painter, vec![pos2(left, mid), pos2(main.right(), mid)], Stroke::new(1.0 + 0.8 * crate::motion::presence(ui.ctx(), grip.id, lit), fill), 1);
         if lit {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
@@ -72,8 +72,9 @@ pub fn show(ui: &egui::Ui, at: &Place, t: &Trade, book: Option<(f64, f64)>, y: i
         let near = pointer.is_some_and(|p| main.contains(p) && (p.y - mid).abs() < 14.0);
         if at.set.controls.now(near, crate::kit::finger()) {
             let res = ui.interact(close, id.with(("cancel", o.ticket)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            at.painter.rect_filled(close, 3.0, if res.hovered() { pal.down } else { pal.panel2 });
-            at.painter.text(close.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), if res.hovered() { pal.panel } else { pal.ink });
+            let over = crate::motion::hover(&res);
+            at.painter.rect_filled(close, 3.0, pal.panel2.lerp_to_gamma(pal.down, over));
+            at.painter.text(close.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink.lerp_to_gamma(pal.panel, over));
             res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Cancel order {}", words(o, o.stop, o.price))));
             if res.on_hover_text("Cancel order").clicked() {
                 ask = Some(Ask::Cancel(o.ticket));
