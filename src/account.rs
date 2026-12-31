@@ -341,8 +341,8 @@ impl App {
                             account: self.trade.account.clone().filter(|_| self.state.phone_account),
                             positions: if self.state.phone_account { self.trade.positions.clone() } else { Vec::new() },
                             login: self.trade.account.as_ref().filter(|_| self.state.phone_switch).map_or(0, |a| a.login),
-                            accounts: if self.state.phone_switch { self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone())).collect() } else { Vec::new() },
-                            names: if self.state.phone_switch { self.trade.prefs.accounts.iter().map(|k| k.name.clone()).collect() } else { Vec::new() },
+                            accounts: if self.state.phone_switch { self.listed_accounts().1.into_iter().map(|k| (k.0, k.1)).collect() } else { Vec::new() },
+                            names: if self.state.phone_switch { self.listed_accounts().1.into_iter().map(|k| k.2).collect() } else { Vec::new() },
                             switched: self.switching.answer.clone(),
                         }),
                     }

@@ -201,12 +201,14 @@ def account(a, t):
 AUTHORIZED = re.compile(r"'(\d+)': authorized on (.+?)(?= through |\r|\n|$)")
 # The journal is one file a day; this many of the newest, and this much of each, are read.
 DAYS, TAIL = 120, 2 * 1024 * 1024
+# And for each one refused: the terminal no longer has that account, or its password.
+REFUSED = re.compile(r"'(\d+)': authorization on (.+?) failed \(Invalid account")
 
 
 def seen_accounts(folder):
     """(number, server) of the accounts this terminal has logged in to, the newest first, from
     its own journal. The file where it keeps passwords is never opened."""
-    out = []
+    out, gone = [], []
     try:
         logs = os.path.join(folder, "logs")
         names = sorted((n for n in os.listdir(logs) if n.endswith(".log")), reverse=True)[:DAYS]
@@ -217,9 +219,12 @@ def seen_accounts(folder):
                 # Two bytes a letter, so the start stays even.
                 f.seek(max(0, size - TAIL) & ~1)
                 text = f.read().decode("utf-16-le" if wide else "utf-8", "replace")
-            for number, server in reversed(AUTHORIZED.findall(text)):
-                if (int(number), server) not in out:
-                    out.append((int(number), server))
+            # Newest first, so that the last word on each account is the one that counts.
+            found = sorted([(m.start(), m, True) for m in AUTHORIZED.finditer(text)] + [(m.start(), m, False) for m in REFUSED.finditer(text)], reverse=True, key=lambda f: f[0])
+            for _, m, ok in found:
+                account = (int(m[1]), m[2])
+                if account not in out and account not in gone:
+                    (out if ok else gone).append(account)
     except OSError:
         pass
     return out[:50]

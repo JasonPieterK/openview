@@ -874,6 +874,10 @@ impl App {
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
                     accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
+                    // The terminal is on it, so it has it.
+                    if let Some(k) = self.trade.prefs.accounts.iter_mut().find(|k| k.login == a.login && k.server == a.server) {
+                        k.hidden = false;
+                    }
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);

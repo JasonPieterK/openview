@@ -13,6 +13,9 @@ pub(crate) struct Known {
     pub server: String,
     #[serde(default)]
     pub name: String,
+    /// Taken off the list by the person; it stays off until the terminal is on it again.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Default)]
@@ -41,8 +44,13 @@ pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str, name: &st
             known.name = name.to_string();
         }
     } else if all.len() < KEPT {
-        all.push(Known { login, server: server.to_string(), name: name.to_string() });
+        all.push(Known { login, server: server.to_string(), name: name.to_string(), hidden: false });
     }
+}
+
+/// Those on the list: all but the ones taken off, though never without the one in use.
+pub(crate) fn shown(all: &[Known], now: u64) -> impl Iterator<Item = &Known> {
+    all.iter().filter(move |k| !k.hidden || k.login == now)
 }
 
 /// The accounts under their servers, both in order: (server, [(number, name)]).
@@ -115,7 +123,8 @@ impl App {
                 (p.login, p.accounts.iter().enumerate().map(|(k, a)| (a.0, a.1.clone(), name(k))).collect())
             })
         } else {
-            (self.trade.account.as_ref().map_or(0, |a| a.login), self.trade.prefs.accounts.iter().map(|k| (k.login, k.server.clone(), k.name.clone())).collect())
+            let now = self.trade.account.as_ref().map_or(0, |a| a.login);
+            (now, shown(&self.trade.prefs.accounts, now).map(|k| (k.login, k.server.clone(), k.name.clone())).collect())
         }
     }
 
@@ -137,7 +146,7 @@ impl App {
         let phone = cfg!(target_os = "android");
         let (now, accounts) = self.listed_accounts();
         let waiting = self.switching.waiting || self.switching.pending.is_some();
-        let (mut open, mut go) = (true, None);
+        let (mut open, mut go, mut off) = (true, None, None);
         dialog(ctx, "MetaTrader account", "accounts", t, &mut open, |ui| {
             kit::width(ui, 360.0);
             if accounts.is_empty() {
@@ -154,10 +163,22 @@ impl App {
                             let text = if name.is_empty() { format!("{}  {login}", icon::USER) } else { format!("{}  {login}: {name}", icon::USER) };
                             let mine = login == now;
                             let text = if mine { RichText::new(text).font(bold(13.0)) } else { RichText::new(text) };
-                            let row = egui::Button::new(text).selected(mine).frame_when_inactive(mine).min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 28.0 })).right_text("");
-                            if ui.add_enabled(!waiting, row).clicked() && !mine {
-                                go = Some((login, server.to_string()));
-                            }
+                            let high = if kit::finger() { 44.0 } else { 28.0 };
+                            ui.horizontal(|ui| {
+                                // The list is the PC's, so only the PC can take from it.
+                                let cross = if mine || phone { 0.0 } else { high + ui.spacing().item_spacing.x };
+                                let row = egui::Button::new(text).selected(mine).frame_when_inactive(mine).min_size(vec2(ui.available_width() - cross, high)).right_text("");
+                                if ui.add_enabled(!waiting, row).clicked() && !mine {
+                                    go = Some((login, server.to_string()));
+                                }
+                                if cross > 0.0 {
+                                    let x = egui::Button::new(RichText::new(icon::X).size(12.0).color(pal.mute)).frame_when_inactive(false).min_size(vec2(high, high));
+                                    let what = format!("Remove {login} from this list");
+                                    if named(ui.add(x).on_hover_text(&what), &what).clicked() {
+                                        off = Some((login, server.to_string()));
+                                    }
+                                }
+                            });
                         }
                     });
                 }
@@ -172,6 +193,11 @@ impl App {
                 ui.label(RichText::new(&self.switching.error).color(pal.down).size(12.0));
             }
         });
+        if let Some((login, server)) = off {
+            if let Some(k) = self.trade.prefs.accounts.iter_mut().find(|k| k.login == login && k.server == server) {
+                k.hidden = true;
+            }
+        }
         if let Some((login, server)) = go {
             self.pick_account(login, &server);
         }
@@ -194,6 +220,17 @@ mod tests {
             remember(&mut all, login, "A", "");
         }
         assert_eq!(all.len(), KEPT);
+    }
+
+    #[test]
+    fn a_removed_account_stays_off_unless_it_is_in_use() {
+        let mut all = Vec::new();
+        remember(&mut all, 1, "A", "");
+        remember(&mut all, 2, "A", "");
+        all[0].hidden = true;
+        remember(&mut all, 1, "A", "");
+        assert_eq!(shown(&all, 2).map(|k| k.login).collect::<Vec<_>>(), [2]);
+        assert_eq!(shown(&all, 1).count(), 2);
     }
 
     #[test]
