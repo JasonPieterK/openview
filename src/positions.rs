@@ -436,7 +436,7 @@ impl App {
                                 stacked(ui, &text, &more, result(pal, g.profit), pal.mute);
                                 return;
                             }
-                            let font = super::super::home::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
+                            let font = super::super::pill::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
                             ui.label(RichText::new(text).font(font).color(result(pal, g.profit)));
                         }
                         _ => {

@@ -415,9 +415,6 @@ impl App {
                 return;
             }
             kit::group(ui, "Start", |ui| {
-                kit::row(ui, icon::HOUSE, "Opens on", "", |ui| {
-                    kit::seg(ui, &mut self.state.start_home, &[(true, "Home"), (false, "Chart")]);
-                });
                 kit::row(ui, icon::CLOCK, "Timeframe", "At start", |ui| {
                     let name = self.state.opening_tf.map_or("Last used".to_string(), openview::core::label);
                     egui::ComboBox::from_id_salt("opening-tf").selected_text(name).show_ui(ui, |ui| {

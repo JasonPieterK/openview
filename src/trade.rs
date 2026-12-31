@@ -1118,11 +1118,6 @@ impl App {
         }
     }
 
-    /// The daily loss limit for the account in use; 0 is none.
-    pub(super) fn loss_limit(&self) -> f64 {
-        if self.trade.rules_on() { self.trade.prefs.loss_limit } else { 0.0 }
-    }
-
     /// Open the window for the daily loss limit and profit target.
     pub(super) fn edit_guards(&mut self) {
         let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };

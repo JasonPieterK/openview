@@ -13,16 +13,6 @@ pub(crate) struct Known {
     pub server: String,
     #[serde(default)]
     pub name: String,
-    /// What it showed when OpenView was last on it, for the dashboard.
-    #[serde(default)]
-    pub balance: f64,
-    #[serde(default)]
-    pub currency: String,
-    #[serde(default)]
-    pub today: f64,
-    /// The day that was, in days since 1970; 0 means never seen.
-    #[serde(default)]
-    pub seen: i64,
 }
 
 #[derive(Default)]
@@ -51,15 +41,7 @@ pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str, name: &st
             known.name = name.to_string();
         }
     } else if all.len() < KEPT {
-        all.push(Known { login, server: server.to_string(), name: name.to_string(), balance: 0.0, currency: String::new(), today: 0.0, seen: 0 });
-    }
-}
-
-/// Keep what the account shows now. It changes only when a trade closes or the day turns.
-pub(crate) fn note(all: &mut [Known], a: &openview::mt5::Account, day: i64) {
-    if let Some(k) = all.iter_mut().find(|k| k.login == a.login && k.server == a.server) {
-        (k.balance, k.today, k.seen) = (a.balance, a.day_closed, day);
-        k.currency.clone_from(&a.currency);
+        all.push(Known { login, server: server.to_string(), name: name.to_string() });
     }
 }
 

@@ -258,12 +258,6 @@ impl App {
     }
 
     fn agent_set_chart(&mut self, a: &Value) -> Result<String, String> {
-        if let Some(n) = a["layout"].as_u64() {
-            if ![1, 2, 4].contains(&n) {
-                return Err("layout is 1, 2 or 4".into());
-            }
-            self.set_count(n as usize);
-        }
         let i = self.pane_arg(a)?;
         self.active = i;
         let source = match a["source"].as_str() {

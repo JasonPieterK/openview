@@ -29,14 +29,11 @@ pub(super) fn head_size() -> egui::Vec2 {
 impl App {
     fn card_shown(&self, card: Card) -> bool {
         match card {
-            // The dashboard takes the first chart's place.
-            Card::Chart(i) if self.home => i == 0,
             Card::Chart(i) => usize::from(i) < self.state.layout.count,
-            Card::Tools => self.state.show_tools && !self.home,
-            // The dashboard has its own open trades, so these two stay with the chart.
-            Card::Trade => self.trade.prefs.panel && !self.home && !cfg!(target_os = "android"),
-            Card::Watch => self.state.show_watch && !self.home,
-            Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !self.home && !cfg!(target_os = "android"),
+            Card::Tools => self.state.show_tools,
+            Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
+            Card::Watch => self.state.show_watch,
+            Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !cfg!(target_os = "android"),
             Card::News | Card::Indicators => false,
         }
     }
@@ -173,20 +170,8 @@ impl App {
             self.card(&mut card, pal, spot.on);
         }
         charts.sort_by_key(|c| c.0);
-        // The dashboard fades in from a visible start, so no frame is blank.
-        let t = motion::presence(ui.ctx(), egui::Id::unique("home-t"), self.home);
-        if self.home {
-            if let Some(&(_, rect)) = charts.first() {
-                let mut page = ui.new_child(egui::UiBuilder::new().id_salt("home-card").max_rect(rect));
-                page.set_clip_rect(rect.intersect(ui.clip_rect()));
-                page.set_opacity(0.6 + 0.4 * t);
-                egui::Frame::new().inner_margin(16).show(&mut page, |ui| self.home_page(ui, pal));
-            }
-        } else {
-            let mut body = ui.new_child(egui::UiBuilder::new().id_salt("charts").max_rect(all));
-            body.set_opacity(1.0 - 0.4 * t);
-            self.charts(&mut body, pal, &charts);
-        }
+        let mut body = ui.new_child(egui::UiBuilder::new().id_salt("charts").max_rect(all));
+        self.charts(&mut body, pal, &charts);
         self.seam_drag(ui, pal, &seams);
     }
 

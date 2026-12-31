@@ -114,8 +114,7 @@ pub struct App {
     /// Up to when releases were announced.
     announced: i64,
     drawing_open: bool,
-    /// The dashboard is shown in place of the charts.
-    home: bool,
+
     magnet: bool,
     picking: Option<Picking>,
     query: String,
@@ -170,8 +169,8 @@ pub(crate) mod accounts;
 mod second;
 #[path = "dock.rs"]
 mod dock;
-#[path = "home.rs"]
-mod home;
+#[path = "pill.rs"]
+mod pill;
 #[path = "settings.rs"]
 pub(super) mod settings;
 #[path = "settings_tabs.rs"]
@@ -485,17 +484,6 @@ fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     });
 }
 
-/// Where one, two or four charts go on a phone.
-fn grid(full: Rect, count: usize) -> Vec<(usize, Rect)> {
-    let (cols, rows) = match count {
-        2 => (2, 1),
-        4 => (2, 2),
-        _ => (1, 1),
-    };
-    let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
-    (0..count).map(|i| (i, Rect::from_min_size(full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0)), size))).collect()
-}
-
 use crate::theme::group_colour;
 
 
@@ -668,7 +656,6 @@ impl App {
         let state = State::load(&path);
         let light = if state.dark { 0.0 } else { 1.0 };
         let mut state = state;
-        let start_home = state.start_home;
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
@@ -752,7 +739,6 @@ impl App {
             sticky: None,
             announced: chrono::Utc::now().timestamp(),
             drawing_open: false,
-            home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
             query: String::new(),
@@ -888,7 +874,6 @@ impl App {
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
                     accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
-                    accounts::note(&mut self.trade.prefs.accounts, &a, chrono::Utc::now().timestamp() / 86_400);
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -1013,7 +998,6 @@ impl App {
     }
 
     fn set_symbol(&mut self, s: Symbol) {
-        self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
         // A ratio of price to candles means nothing at another price.
@@ -1023,12 +1007,6 @@ impl App {
         self.pending.clear();
     }
 
-    fn set_count(&mut self, n: usize) {
-        self.state.layout.count = n;
-        self.state.sanitize();
-        self.active = self.active.min(n - 1);
-        self.views.iter_mut().for_each(|v| v.dirty = true);
-    }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
@@ -1042,20 +1020,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 3.0;
             }
             let i = self.active;
-            if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
-                self.home = !self.home;
-            }
-            if self.home {
-                // The dashboard has no chart, so it has none of the chart's buttons.
-                ui.label(RichText::new("Home").font(bold(15.0)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
-                        self.settings = self.settings.is_none().then_some(self.settings_page);
-                    }
-                    self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
-                });
-                return;
-            }
             let symbol = self.state.layout.panes[i].symbol.clone();
             let res = ui.add(egui::Button::new(RichText::new(format!("      {}", short(&symbol.name))).font(bold(14.0))).fill(pal.panel2)).on_hover_text(format!("Change symbol: {}", symbol.name));
             let res = named(res, &format!("Change symbol, now {}", symbol.name));
@@ -1163,15 +1127,9 @@ impl App {
     }
 
     fn layouts_menu(&mut self, ui: &mut egui::Ui) {
-        for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
-            if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
-                self.set_count(n);
-            }
-        }
-        ui.separator();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
-            if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
+            if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this chart, its indicators and the panels under the name typed").clicked() && !self.layout_name.trim().is_empty() {
                 let name = self.layout_name.trim().to_string();
                 let tiles = self.state.tiles().clone();
                 self.state.saved_tiles.insert(name.clone(), tiles);
@@ -1668,14 +1626,14 @@ impl App {
             let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
             let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
-            home::pill(ui, glyph, rest, color, false).on_hover_text(text);
+            pill::pill(ui, glyph, rest, color, false).on_hover_text(text);
         }
     }
 
     /// The waiting and reached alerts, each with its delete button.
     fn alerts_menu(&mut self, ui: &mut egui::Ui, waiting: usize) {
         ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
-            if !self.home && ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
+            if ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
                 self.alert_open = true;
                 let key = self.key(self.active);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
@@ -2453,9 +2411,6 @@ impl App {
             }
         }
         // Digits then Enter pick a timeframe; a letter opens symbol search.
-        if self.home && hit(Modifiers::NONE, Key::Escape) {
-            self.home = false;
-        }
         if self.open_dialogs() != 0 {
             return;
         }
@@ -2970,16 +2925,8 @@ impl eframe::App for App {
                 self.cards(ui, pal);
                 return;
             }
-            // A phone has one page at a time: the dashboard, or the charts in a grid.
-            let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
-            if self.home {
-                ui.set_opacity(0.6 + 0.4 * t);
-                egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
-            } else {
-                ui.set_opacity(1.0 - 0.4 * t);
-                let cells = grid(ui.available_rect_before_wrap(), self.state.layout.count);
-                self.charts(ui, pal, &cells);
-            }
+            let all = ui.available_rect_before_wrap();
+            self.charts(ui, pal, &[(0, all)]);
         });
         self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
