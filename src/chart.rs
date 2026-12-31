@@ -1047,6 +1047,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     for v in scale.ticks((main.height() / 48.0) as usize) {
         let y = scale.y(v);
         paint.horizontal.draw(&painter, pos2(main.left(), y), pos2(main.right(), y));
+        // The money's name has the top of the scale.
+        if set.scales.units != openview::chart_set::Show::Hidden && y < main.top() + 27.0 {
+            continue;
+        }
         number(y, if pane.percent && base_close != 0.0 { format!("{:+.2}%", (v / base_close - 1.0) * 100.0) } else { label(v) });
     }
     // As far apart as the longest of them needs.
@@ -1423,7 +1427,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         canvas::deals(&clip, &cx.info.deals, set.trading.mark_text, |t| x(index_of(bars, tf, t).floor()), |v| scale.y(v));
     }
     if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
-        let at = trade_lines::Place { painter: &painter, pal, main, index: cx.index, narrow, set: set.trading };
+        let at = trade_lines::Place { painter: &painter, pal, main, index: cx.index, narrow, set: set.trading, right: plot_right - if set.scales.plus && !at_left { if finger { 34.0 } else { 22.0 } } else { 0.0 } };
         if let Some(ask) = order_lines::show(ui, &at, t, cx.bid_ask, |v| scale.y(v), |y| scale.value(y)) {
             actions.push(Action::Trade(ask));
         }
@@ -1715,7 +1719,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let mut pos = pos2(plot_left, rect.top()) + vec2(10.0, 8.0);
     view.logo = set.status.logo.then(|| pos + vec2(10.0, 8.0));
     // A backing, so that zones and level lines do not run through the words.
-    let back = pal.bg.gamma_multiply(if set.status.back { f32::from(set.status.back_alpha) / 100.0 } else { 0.0 });
+    let back = paint.back[0].gamma_multiply(if set.status.back { f32::from(set.status.back_alpha) / 100.0 } else { 0.0 });
     pos.y += status(ui, &painter, &cx, pane, Status { bar: b, before: hovered_index.checked_sub(1).map(|i| bars[i].c), last: last.c, color, back, at: pos, main });
 
     // A grip that moves a block of the chart; it snaps to the edges and the middle.
@@ -2010,15 +2014,14 @@ fn status(ui: &egui::Ui, painter: &egui::Painter, cx: &Ctx, pane: &Pane, s: Stat
     }
     if let Some(before) = s.before.filter(|v| set.change && *v != 0.0) {
         let percent = (b.c / before - 1.0) * 100.0;
-        put(if wide { format!("{}{} ({percent:+.2}%)", if b.c >= before { "+" } else { "-" }, label((b.c - before).abs())) } else { format!("{percent:+.2}%") }, false, s.color);
+        put(if wide { format!("{} ({percent:+.2}%)", canvas::difference(b.c - before, b.c)) } else { format!("{percent:+.2}%") }, false, s.color);
     }
     if set.volume {
         put(format!("Vol {}", compact(b.v)), false, s.color);
     }
     if let Some(c) = cx.change.filter(|_| set.day_change) {
         let by = s.last - s.last / (1.0 + c / 100.0);
-        let sign = if c >= 0.0 { "+" } else { "-" };
-        put(if wide { format!("Day {sign}{} ({c:+.2}%)", label(by.abs())) } else { format!("Day {c:+.2}%") }, false, if c >= 0.0 { pal.up } else { pal.down });
+        put(if wide { format!("Day {} ({c:+.2}%)", canvas::difference(by, s.last)) } else { format!("Day {c:+.2}%") }, false, if c >= 0.0 { pal.up } else { pal.down });
     }
     let first = if set.logo { 24.0 } else { 0.0 };
     if words.is_empty() {
@@ -2077,7 +2080,8 @@ fn plus_menu(ui: &egui::Ui, cx: &Ctx, pane: &Pane, id: egui::Id, (main, at_left)
             ui.separator();
             for buy in [true, false] {
                 // Buying above the price, or selling below it, takes a stop order.
-                let stop = (level > last) == buy;
+                let now = cx.bid_ask.map_or(last, |(bid, ask)| if buy { ask } else { bid });
+                let stop = (level > now) == buy;
                 let text = format!("{} {} {} at {}", if buy { "Buy" } else { "Sell" }, crate::app::trade::lots(t.volume), if stop { "stop" } else { "limit" }, label(level));
                 if item(ui, if buy { icon::ARROW_UP } else { icon::ARROW_DOWN }, text) {
                     actions.push(Action::Trade(crate::app::trade::Ask::Pending { symbol: pane.symbol.name.clone(), buy, stop, volume: t.volume, price: level, sl: 0.0, tp: 0.0 }));

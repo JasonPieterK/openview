@@ -65,7 +65,7 @@ pub fn show(ui: &egui::Ui, at: &Place, t: &Trade, book: Option<(f64, f64)>, y: i
             }
         }
         let text = at.painter.layout_no_wrap(words(o, stop, level), mono(11.0), ink_on(fill));
-        let r = Rect::from_min_size(pos2(main.right() - 12.0 - TAG - text.size().x - 10.0, mid - TAG / 2.0), vec2(text.size().x + 10.0, TAG));
+        let r = Rect::from_min_size(pos2(at.right - 12.0 - TAG - text.size().x - 10.0, mid - TAG / 2.0), vec2(text.size().x + 10.0, TAG));
         at.painter.rect_filled(r, 3.0, fill);
         at.painter.galley(r.min + vec2(5.0, (TAG - text.size().y) / 2.0), text, ink_on(fill));
         let close = Rect::from_min_size(pos2(r.right() + 4.0, r.top()), vec2(TAG, TAG));

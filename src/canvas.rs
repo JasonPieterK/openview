@@ -43,6 +43,12 @@ pub fn label(p: f64) -> String {
     }
 }
 
+/// A difference of two prices, with the decimals of the price `like`.
+pub fn difference(by: f64, like: f64) -> String {
+    let digits = LABELS.get().precision.map_or_else(|| crate::chart::decimals(like), usize::from);
+    format!("{by:+.digits$}")
+}
+
 pub fn local(t: i64) -> Option<chrono::DateTime<chrono::FixedOffset>> {
     use chrono::TimeZone;
     chrono::FixedOffset::east_opt(chart_set::ahead(LABELS.get().zone, t))?.timestamp_opt(t, 0).single()

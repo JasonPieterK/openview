@@ -25,6 +25,8 @@ pub struct Place<'a> {
     /// No room for prices on the tags.
     pub narrow: bool,
     pub set: openview::chart_set::TradingSet,
+    /// Where the tags end: left of the plus button, when that is on.
+    pub right: f32,
 }
 
 /// What a position has won, as the settings say it: money, percent of the price, or both.
@@ -250,7 +252,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
     // The close button is part of a single entry's tag; the others end in line with it.
     let sizes: Vec<f32> = texts.iter().zip(&groups).map(|(text, g)| text.size().x + 14.0 + buttons + if g.all.len() > 1 { ARROW } else { 0.0 }).collect();
     let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| main.contains(*p));
-    let spots = columns(&ys, &sizes, main.right() - 8.0);
+    let spots = columns(&ys, &sizes, at.right - 8.0);
     let mut list: Option<(usize, Rect)> = None;
     for (k, ((g, text), spot)) in groups.iter().zip(texts).zip(spots).enumerate() {
         let tag = Rect::from_min_max(spot.min, pos2(spot.right() - buttons - 4.0, spot.bottom()));
