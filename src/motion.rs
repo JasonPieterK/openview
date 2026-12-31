@@ -122,6 +122,17 @@ pub fn entered(ctx: &egui::Context, age: f32, seconds: f32) -> f32 {
     eased(age, seconds)
 }
 
+/// `entered` for a tint that a price leaves behind: it fades in steps a tenth of a second
+/// apart, too faint to tell from a smooth fade, so that a busy market does not keep the whole
+/// window drawing at the screen's full rate.
+pub fn faded(ctx: &egui::Context, age: f32, seconds: f32) -> f32 {
+    if still(ctx) || age >= seconds {
+        return 1.0;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    eased(age, seconds)
+}
+
 /// The place of what this `Ui` paints next.
 pub fn next_shape(ui: &egui::Ui) -> ShapeIdx {
     ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(ShapeIdx(0), |l| l.next_idx()))
@@ -653,6 +664,8 @@ pub struct Stage {
     popups: HashMap<LayerId, Popup>,
     /// Per chart cell: what it showed, and a fingerprint of it.
     cells: HashMap<usize, (u64, Vec<ClippedShape>)>,
+    /// When each was taken.
+    taken: HashMap<usize, Instant>,
     fading: Vec<(Vec<ClippedShape>, Instant)>,
     /// Menus on their way out: the picture, where it shrinks to, its box.
     leaving: Vec<(Popup, f64)>,
@@ -674,7 +687,16 @@ fn same(a: Rect, b: Rect) -> bool {
 
 impl Stage {
     /// Remember a cell's picture; a new fingerprint sends the old picture away.
-    pub fn cell(&mut self, index: usize, print: u64, mut shapes: Vec<ClippedShape>) {
+    pub fn cell(&mut self, ctx: &egui::Context, index: usize, print: u64, shapes: impl FnOnce() -> Vec<ClippedShape>) {
+        let same = self.cells.get(&index).is_some_and(|c| c.0 == print);
+        // A picture is thousands of shapes, and every change comes from the person or an agent.
+        // While nobody does anything one a second is enough; what moved since is a price.
+        let quiet = ctx.input(|i| i.events.is_empty() && !i.pointer.any_down()) && !ctx.requested_repaint_last_pass();
+        if same && quiet && self.taken.get(&index).is_some_and(|t| t.elapsed().as_secs_f32() < 1.0) {
+            return;
+        }
+        self.taken.insert(index, Instant::now());
+        let mut shapes = shapes();
         // Not its ground: half clear, that would dim what is the same in both pictures.
         shapes.retain(|s| {
             let r = s.shape.visual_bounding_rect();
@@ -1014,13 +1036,14 @@ mod tests {
 
     #[test]
     fn only_changed_or_removed_cells_fade() {
+        let ctx = egui::Context::default();
         let picture = || vec![ClippedShape { clip_rect: Rect::EVERYTHING, shape: Shape::Noop, transform_after_tessellation: TSTransform::IDENTITY }];
         let mut g = Stage::default();
-        g.cell(0, 1, picture());
-        g.cell(0, 1, picture());
+        g.cell(&ctx, 0, 1, picture);
+        g.cell(&ctx, 0, 1, picture);
         assert_eq!(g.fading.len(), 0);
-        g.cell(0, 2, picture());
-        g.cell(1, 7, picture());
+        g.cell(&ctx, 0, 2, picture);
+        g.cell(&ctx, 1, 7, picture);
         g.keep_cells(1);
         assert_eq!(g.fading.len(), 2);
     }
