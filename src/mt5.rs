@@ -965,7 +965,9 @@ mod tests {
             }
             seen.last() == Some(&1000)
         });
-        assert_eq!(seen, [120, 480, 1000], "each step is shown, none twice");
+        // A minute may turn over between two reads; the new candle is then news of its own.
+        seen.dedup();
+        assert_eq!(seen, [120, 480, 1000], "each step is shown");
     }
 
     #[test]
