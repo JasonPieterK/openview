@@ -580,7 +580,7 @@ impl App {
                 note(ui, 0.0, "Order buttons, positions and their lines on the chart");
                 tick(ui, 0.0, &mut t.positions, "Positions and orders");
                 ui.add_enabled_ui(t.positions, |ui| {
-                    tick(ui, 24.0, &mut t.reverse, "Reverse position button");
+                    
                     note(ui, 48.0, "Beside the open position on the chart, while the pointer is on it");
                     line(ui, 24.0, |ui| _ = ui.label("Trading controls"), |ui| _ = pick(ui, "controls", &mut t.controls, &Show::ALL));
                     note(ui, 24.0, "Sets visibility of elements for trade actions");

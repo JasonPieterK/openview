@@ -482,7 +482,6 @@ impl App {
             }
             Some(bars.partition_point(|b| b.t <= t).saturating_sub(1).min(n - 1))
         };
-        self.home = false;
         let v = &mut self.views[i];
         match to {
             None => {

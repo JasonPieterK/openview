@@ -326,3 +326,14 @@ fn charts_off_shows_no_metatrader_price() {
     r.app.request(Ask::Close(1)).unwrap();
     assert_eq!(r.orders(), 1);
 }
+
+#[test]
+fn closing_the_stops_box_unsent_says_the_stop_was_not_set() {
+    let mut r = rig("unsent");
+    r.fresh();
+    r.app.trade.prefs.one_click_login = 0;
+    r.app.request(Ask::Stops { tickets: vec![1], sl: Some(1990.0), tp: None }).unwrap();
+    r.app.drop_edit();
+    assert!(r.app.toast.as_ref().is_some_and(|t| t.0.contains("not changed")));
+    assert_eq!(r.orders(), 0);
+}

@@ -55,7 +55,7 @@ pub fn show(ui: &egui::Ui, at: &Place, t: &Trade, book: Option<(f64, f64)>, y: i
         if lit {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
-        if let Some(p) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+        if let Some(p) = grip.interact_pointer_pos().filter(|_| grip.dragged() && ui.input(|i| i.pointer.is_decidedly_dragging())) {
             ui.data_mut(|d| d.insert_temp(id, (o.ticket, p.y.clamp(main.top(), main.bottom()))));
         }
         if grip.drag_stopped() {
@@ -71,7 +71,7 @@ pub fn show(ui: &egui::Ui, at: &Place, t: &Trade, book: Option<(f64, f64)>, y: i
         let close = Rect::from_min_size(pos2(r.right() + 4.0, r.top()), vec2(TAG, TAG));
         let near = pointer.is_some_and(|p| main.contains(p) && (p.y - mid).abs() < 14.0);
         if at.set.controls.now(near, crate::kit::finger()) {
-            let res = ui.interact(close, id.with(("cancel", o.ticket)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let res = ui.interact(close, id.with(("cancel", o.ticket)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
             let over = crate::motion::hover(&res);
             at.painter.rect_filled(close, 3.0, pal.panel2.lerp_to_gamma(pal.down, over));
             at.painter.text(close.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.0), pal.ink.lerp_to_gamma(pal.panel, over));

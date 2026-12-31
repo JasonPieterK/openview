@@ -556,7 +556,6 @@ kept! {
     past_levels: bool,
     long_levels: bool,
     opening_tf: Option<usize>,
-    start_home: bool,
     show_watch: bool,
     watch_change: bool,
     check_updates: bool,
@@ -742,7 +741,7 @@ mod tests {
         s.smc.watermark.on = true;
         s.look.insert("grid".into(), [1, 1, 1]);
         (s.dark, s.utc, s.grid, s.sound, s.hide_tags, s.hide_ticket) = (false, true, false, false, true, true);
-        (s.size, s.corners, s.theme, s.start_home, s.agent_control) = (2, 2, 3, true, true);
+        (s.size, s.corners, s.theme, s.agent_control) = (2, 2, 3, true);
         (s.layout.panes[0].log, s.layout.panes[0].ratio) = (true, Some(2.0));
         let alert = crate::state::Alert::new(s.watch[0].clone(), 2.0, 1.0);
         s.alerts.push(alert);

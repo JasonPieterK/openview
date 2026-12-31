@@ -118,7 +118,63 @@ enum Do {
     Show(String),
 }
 
+/// A row of a right-click menu; the menu goes away with the press.
+fn entry(ui: &mut egui::Ui, glyph: &str, text: &str) -> bool {
+    let hit = ui.button(format!("{glyph}  {text}")).clicked();
+    if hit {
+        ui.close();
+    }
+    hit
+}
+
 impl App {
+    /// What can be done with an open row. Every one goes the way its button does, so
+    /// confirmations, one-click and the lock hold here too.
+    fn open_menu(&mut self, ui: &mut egui::Ui, g: &Group) -> Option<Do> {
+        let mut act = None;
+        let many = g.tickets.len() > 1;
+        let all = &self.trade.positions;
+        let tickets = |kind: Bulk, symbol: Option<&str>| all.iter().filter(|p| kind.takes(p) && symbol.is_none_or(|s| p.symbol == s)).map(|p| p.ticket).collect::<Vec<_>>();
+        if entry(ui, icon::X, if many { "Close all of these" } else { "Close position" }) {
+            act = Some(Do::Ask(if many { Ask::CloseMany(g.tickets.clone()) } else { Ask::Close(g.tickets[0]) }));
+        }
+        for (kind, symbol, glyph, text) in [
+            (Bulk::CloseAll, Some(g.symbol.as_str()), icon::X_CIRCLE, format!("Close all {}", g.symbol)),
+            (Bulk::CloseProfit, None, icon::TREND_UP, "Close all profitable".to_string()),
+            (Bulk::CloseLoss, None, icon::TREND_DOWN, "Close all losing".to_string()),
+            (Bulk::CloseAll, None, icon::X_CIRCLE, "Close all".to_string()),
+        ] {
+            let fit = tickets(kind, symbol);
+            if ui.add_enabled(!fit.is_empty(), egui::Button::new(format!("{glyph}  {text}"))).clicked() {
+                ui.close();
+                act = Some(Do::Bulk(kind, fit));
+            }
+        }
+        ui.separator();
+        if entry(ui, icon::NOTE_PENCIL, "Set take profit and stop loss") {
+            act = Some(Do::Edit(g.tickets.clone()));
+        }
+        for (set, text, sl, tp) in [(g.sl != Level::None, "Remove stop loss", Some(0.0), None), (g.tp != Level::None, "Remove take profit", None, Some(0.0))] {
+            if ui.add_enabled(set, egui::Button::new(format!("{}  {text}", icon::ERASER))).clicked() {
+                ui.close();
+                act = Some(Do::Ask(Ask::Stops { tickets: g.tickets.clone(), sl, tp }));
+            }
+        }
+        let fit = all.iter().filter(|p| g.tickets.contains(&p.ticket) && Bulk::Breakeven.takes(p)).map(|p| p.ticket).collect::<Vec<_>>();
+        if ui.add_enabled(!fit.is_empty(), egui::Button::new(format!("{}  Breakeven", icon::EQUALS))).clicked() {
+            ui.close();
+            act = Some(Do::Bulk(Bulk::Breakeven, fit));
+        }
+        ui.separator();
+        if entry(ui, icon::CHART_LINE_UP, "Show on chart") {
+            act = Some(Do::Show(g.symbol.clone()));
+        }
+        if entry(ui, icon::COPY, if many { "Copy tickets" } else { "Copy ticket" }) {
+            ui.ctx().copy_text(g.tickets.iter().map(u64::to_string).collect::<Vec<_>>().join(", "));
+        }
+        act
+    }
+
     /// The top bar's pair: every trade on its own, or each side's average. It rules the
     /// chart's lines and the table of open positions alike.
     pub(in crate::app) fn every_switch(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -248,10 +304,7 @@ impl App {
         let act = match self.trade.tab {
             Tab::Open => self.open_table(ui, pal, account.as_ref()),
             Tab::Pending => self.pending_table(ui, pal),
-            Tab::Closed => {
-                self.closed_table(ui, pal);
-                None
-            }
+            Tab::Closed => self.closed_table(ui, pal),
         };
         turn.end(ui);
         match act {
@@ -364,6 +417,13 @@ impl App {
                 if over > 0.0 {
                     ui.painter().rect_filled(line, 0.0, pal.panel2.gamma_multiply(over));
                 }
+                // Under the cells, so that their own buttons stay on top.
+                let row = ui.interact(line, egui::Id::unique(("open-menu", key(g))), Sense::click());
+                row.context_menu(|ui| {
+                    if let Some(picked) = self.open_menu(ui, g) {
+                        act = Some(picked);
+                    }
+                });
                 ui.push_id(g.tickets[0], |ui| cells(ui, HIGH, &w, &right, |ui, k| {
                     if waiting {
                         ui.disable();
@@ -436,7 +496,7 @@ impl App {
                                 stacked(ui, &text, &more, result(pal, g.profit), pal.mute);
                                 return;
                             }
-                            let font = super::super::home::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
+                            let font = super::super::pill::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
                             ui.label(RichText::new(text).font(font).color(result(pal, g.profit)));
                         }
                         _ => {
@@ -492,7 +552,20 @@ impl App {
                 let digits = usize::from(self.digits(&o.symbol, o.price));
                 let now = self.books.get(&Symbol::new(Source::Mt5, &o.symbol)).map(|&(bid, ask)| if o.buy { ask } else { bid });
                 let waiting = self.trade.sent.values().any(|s| s.ticket == o.ticket);
-                moves.show(ui, o.ticket, |ui| ui.push_id(o.ticket, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
+                moves.show(ui, o.ticket, |ui| {
+                let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HIGH));
+                ui.interact(line, egui::Id::unique(("pending-menu", o.ticket)), Sense::click()).context_menu(|ui| {
+                    if entry(ui, icon::X, "Cancel order") {
+                        act = Some(Do::Ask(Ask::Cancel(o.ticket)));
+                    }
+                    if entry(ui, icon::CHART_LINE_UP, "Show on chart") {
+                        act = Some(Do::Show(o.symbol.clone()));
+                    }
+                    if entry(ui, icon::COPY, "Copy ticket") {
+                        ui.ctx().copy_text(o.ticket.to_string());
+                    }
+                });
+                ui.push_id(o.ticket, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
                     if waiting {
                         ui.disable();
                     }
@@ -523,14 +596,16 @@ impl App {
                             }
                         }
                     }
-                })));
+                }));
+                });
             }
             moves.end(ui);
         });
         act
     }
 
-    fn closed_table(&mut self, ui: &mut egui::Ui, pal: Palette) {
+    fn closed_table(&mut self, ui: &mut egui::Ui, pal: Palette) -> Option<Do> {
+        let mut act = None;
         let before = self.trade.days;
         let (mut sum, mut wins, mut losses, mut volume) = (0.0, 0, 0, 0.0);
         for d in &self.trade.deals {
@@ -573,6 +648,15 @@ impl App {
                 let d = &self.trade.deals[n - 1 - i];
                 let total = d.profit + d.commission + d.swap;
                 let digits = usize::from(self.digits(&d.symbol, d.price));
+                let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HIGH));
+                ui.interact(line, egui::Id::unique(("closed-menu", d.ticket)), Sense::click()).context_menu(|ui| {
+                    if entry(ui, icon::CHART_LINE_UP, "Show on chart") {
+                        act = Some(Do::Show(d.symbol.clone()));
+                    }
+                    if entry(ui, icon::COPY, "Copy ticket") {
+                        ui.ctx().copy_text(d.ticket.to_string());
+                    }
+                });
                 ui.push_id(i, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
                     let small = |v: f64| if v.abs() < 0.005 { "0".into() } else { money(v) };
                     match k {
@@ -604,5 +688,6 @@ impl App {
                 }));
             }
         });
+        act
     }
 }

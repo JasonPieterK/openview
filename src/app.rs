@@ -114,8 +114,7 @@ pub struct App {
     /// Up to when releases were announced.
     announced: i64,
     drawing_open: bool,
-    /// The dashboard is shown in place of the charts.
-    home: bool,
+
     magnet: bool,
     picking: Option<Picking>,
     query: String,
@@ -170,8 +169,8 @@ pub(crate) mod accounts;
 mod second;
 #[path = "dock.rs"]
 mod dock;
-#[path = "home.rs"]
-mod home;
+#[path = "pill.rs"]
+mod pill;
 #[path = "settings.rs"]
 pub(super) mod settings;
 #[path = "settings_tabs.rs"]
@@ -485,17 +484,6 @@ fn fib_controls(ui: &mut egui::Ui, style: &mut openview::smc::FibStyle) {
     });
 }
 
-/// Where one, two or four charts go on a phone.
-fn grid(full: Rect, count: usize) -> Vec<(usize, Rect)> {
-    let (cols, rows) = match count {
-        2 => (2, 1),
-        4 => (2, 2),
-        _ => (1, 1),
-    };
-    let size = vec2((full.width() - (cols - 1) as f32 * 2.0) / cols as f32, (full.height() - (rows - 1) as f32 * 2.0) / rows as f32);
-    (0..count).map(|i| (i, Rect::from_min_size(full.min + vec2((i % cols) as f32 * (size.x + 2.0), (i / cols) as f32 * (size.y + 2.0)), size))).collect()
-}
-
 use crate::theme::group_colour;
 
 
@@ -580,7 +568,18 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         true => 0.94,
         false => 1.0,
     });
-    let clear = from.opacity(t);
+    // A box opened without a press has no picture yet. It stays unseen for the frames the
+    // picture takes, or it would be in it.
+    let now = ctx.cumulative_frame_nr();
+    let since_id = origin_id.with("since");
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        ctx.data_mut(|d| d.insert_temp(since_id, now));
+    }
+    let waiting = blur_on(ctx) && !blur::ready(ctx) && ctx.data(|d| d.get_temp::<u64>(since_id)).is_some_and(|s| now - s < 3);
+    if waiting {
+        ctx.request_repaint();
+    }
+    let clear = if waiting { 0.0 } else { from.opacity(t) };
     let frame = frame.multiply_with_opacity(clear);
     let (glyph, sub) = kit::about(id);
     let screen = ctx.content_rect();
@@ -668,7 +667,6 @@ impl App {
         let state = State::load(&path);
         let light = if state.dark { 0.0 } else { 1.0 };
         let mut state = state;
-        let start_home = state.start_home;
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
@@ -752,7 +750,6 @@ impl App {
             sticky: None,
             announced: chrono::Utc::now().timestamp(),
             drawing_open: false,
-            home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
             query: String::new(),
@@ -888,7 +885,10 @@ impl App {
                 Event::Pc(pc) => self.pc_told(pc.map(|p| *p)),
                 Event::Account(a) => {
                     accounts::remember(&mut self.trade.prefs.accounts, a.login, &a.server, &a.name);
-                    accounts::note(&mut self.trade.prefs.accounts, &a, chrono::Utc::now().timestamp() / 86_400);
+                    // The terminal is on it, so it has it.
+                    if let Some(k) = self.trade.prefs.accounts.iter_mut().find(|k| k.login == a.login && k.server == a.server) {
+                        k.hidden = false;
+                    }
                     self.trade.one_click_follows(a.login);
                     self.trade.prefs.seen = true;
                     self.trade.account = Some(a);
@@ -1013,7 +1013,6 @@ impl App {
     }
 
     fn set_symbol(&mut self, s: Symbol) {
-        self.home = false;
         let p = &mut self.state.layout.panes[self.active];
         p.symbol = s;
         // A ratio of price to candles means nothing at another price.
@@ -1023,12 +1022,6 @@ impl App {
         self.pending.clear();
     }
 
-    fn set_count(&mut self, n: usize) {
-        self.state.layout.count = n;
-        self.state.sanitize();
-        self.active = self.active.min(n - 1);
-        self.views.iter_mut().for_each(|v| v.dirty = true);
-    }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.horizontal(|ui| {
@@ -1042,20 +1035,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 3.0;
             }
             let i = self.active;
-            if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
-                self.home = !self.home;
-            }
-            if self.home {
-                // The dashboard has no chart, so it has none of the chart's buttons.
-                ui.label(RichText::new("Home").font(bold(15.0)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
-                        self.settings = self.settings.is_none().then_some(self.settings_page);
-                    }
-                    self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
-                });
-                return;
-            }
             let symbol = self.state.layout.panes[i].symbol.clone();
             let res = ui.add(egui::Button::new(RichText::new(format!("      {}", short(&symbol.name))).font(bold(14.0))).fill(pal.panel2)).on_hover_text(format!("Change symbol: {}", symbol.name));
             let res = named(res, &format!("Change symbol, now {}", symbol.name));
@@ -1098,18 +1077,6 @@ impl App {
                 self.query.clear();
             }
             self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
-            let replaying = self.views[i].replay.is_some() || self.views[i].pick;
-            if named(ui.selectable_label(replaying, label(icon::CLOCK_COUNTER_CLOCKWISE, "Replay")).on_hover_text("Click a bar, then play from there"), "Replay").clicked() {
-                let v = &mut self.views[i];
-                v.pick = !replaying;
-                v.replay = None;
-                v.playing = false;
-                v.dirty = true;
-            }
-            // The phone has this in its own menu.
-            if !cfg!(target_os = "android") {
-                self.every_switch(ui, pal);
-            }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
             const WANTED: [Extra; 3] = [Layouts, Setup, Tags];
@@ -1118,7 +1085,9 @@ impl App {
                 Setup if roomy => 112.0,
                 _ => 42.0,
             });
-            let shown = &WANTED[..fitting(ui.available_width(), &widths)];
+            // The All / Average pair stands beside My setup, and takes its room first.
+            let pair = if cfg!(target_os = "android") { 0.0 } else { 76.0 };
+            let shown = &WANTED[..fitting(ui.available_width() - pair, &widths)];
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
@@ -1126,6 +1095,10 @@ impl App {
                 const ORDER: [Extra; 3] = [Tags, Layouts, Setup];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
+                }
+                // The phone has this in its own menu.
+                if !cfg!(target_os = "android") {
+                    self.every_switch(ui, pal);
                 }
                 if shown.len() < ORDER.len() {
                     let more = ui.menu_button(RichText::new(icon::DOTS_THREE).size(18.0), |ui| {
@@ -1163,15 +1136,9 @@ impl App {
     }
 
     fn layouts_menu(&mut self, ui: &mut egui::Ui) {
-        for (n, glyph, label) in [(1, icon::SQUARE, "1 chart"), (2, icon::SQUARE_SPLIT_HORIZONTAL, "2 charts"), (4, icon::SQUARES_FOUR, "4 charts")] {
-            if ui.selectable_label(self.state.layout.count == n, format!("{glyph}  {label}")).clicked() {
-                self.set_count(n);
-            }
-        }
-        ui.separator();
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
-            if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this set of charts under the name typed").clicked() && !self.layout_name.trim().is_empty() {
+            if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this chart, its indicators and the panels under the name typed").clicked() && !self.layout_name.trim().is_empty() {
                 let name = self.layout_name.trim().to_string();
                 let tiles = self.state.tiles().clone();
                 self.state.saved_tiles.insert(name.clone(), tiles);
@@ -1668,14 +1635,14 @@ impl App {
             let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
             let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
-            home::pill(ui, glyph, rest, color, false).on_hover_text(text);
+            pill::pill(ui, glyph, rest, color, false).on_hover_text(text);
         }
     }
 
     /// The waiting and reached alerts, each with its delete button.
     fn alerts_menu(&mut self, ui: &mut egui::Ui, waiting: usize) {
         ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
-            if !self.home && ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
+            if ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
                 self.alert_open = true;
                 let key = self.key(self.active);
                 self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
@@ -1822,7 +1789,6 @@ impl App {
                 // No separator here: a standing one stretches the window to the whole screen.
                 ui.add_space(8.0);
                 }
-                let dark = self.state.dark;
                 let mut list: Vec<_> = ALL.iter().filter(|i| {
                     let here = match self.category {
                         "All" => !self.state.archived(i.id),
@@ -1840,36 +1806,25 @@ impl App {
                 ui.set_width(right);
                 egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
                     let turn = motion::Page::start(ui, "indicator-list", nth);
-                    for ind in &list {
-                        let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
-                        ui.horizontal(|ui| {
-                            let favorites = &mut self.state.favorites;
-                            let starred = favorites.iter().position(|f| f == ind.id);
-                            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
-                            if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
-                                match starred {
-                                    Some(at) => _ = favorites.remove(at),
-                                    None => favorites.push(ind.id.to_string()),
-                                }
-                            }
-                            kind_icon(ui, ind);
-                            // From the right edge: the Archive button, the group, then the name in what is left.
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let away = self.state.archived(ind.id);
-                                let (glyph, tip) = if away { (icon::TRAY_ARROW_UP, "Take out of the Archive") } else { (icon::ARCHIVE, "Move to the Archive") };
-                                let button = egui::Button::new(RichText::new(glyph).color(pal.mute.gamma_multiply(0.7))).frame(false).min_size(star_size);
-                                if named(ui.add(button).on_hover_text(tip), &format!("{tip}: {}", ind.name)).clicked() {
-                                    self.state.set_archived(ind.id, !away);
-                                }
-                                group_tag(ui, ind.category, dark, used, width > 460.0, pal);
-                                let room = vec2(ui.available_width().max(80.0), high);
-                                let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
-                                // A chart takes any number of indicators.
-                                if ui.add_sized(room, row).clicked() {
-                                    self.add_study(Study::standard(ind.id), !ind.params.is_empty() || openview::indicators::specs(ind.id).is_some());
+                    let wide = width > 460.0;
+                    if self.category == "Archive" && q.is_empty() {
+                        // Folders by group, so that a long Archive can be looked through.
+                        let mut folders: std::collections::BTreeMap<&str, Vec<_>> = Default::default();
+                        for ind in &list {
+                            folders.entry(ind.category).or_default().push(*ind);
+                        }
+                        for (group, inside) in folders {
+                            let head = RichText::new(format!("{}  {group}  {}", icon::FOLDER, inside.len())).font(bold(13.0));
+                            egui::CollapsingHeader::new(head).id_salt(("archive", group)).show(ui, |ui| {
+                                for ind in inside {
+                                    self.indicator_row(ui, ind, pal, star_size, high, wide);
                                 }
                             });
-                        });
+                        }
+                    } else {
+                        for ind in &list {
+                            self.indicator_row(ui, ind, pal, star_size, high, wide);
+                        }
                     }
                     if list.is_empty() {
                         ui.label(RichText::new(if q.is_empty() { "Press a star to keep an indicator here." } else { "No indicator matches." }).color(pal.mute));
@@ -1884,6 +1839,42 @@ impl App {
             self.editing = edit;
             self.indicators_open = false;
         }
+    }
+
+    /// One indicator in the list: star, name, group and the Archive button.
+    fn indicator_row(&mut self, ui: &mut egui::Ui, ind: &openview::indicators::Indicator, pal: Palette, star_size: egui::Vec2, high: f32, wide: bool) {
+        let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
+        let dark = self.state.dark;
+        ui.horizontal(|ui| {
+            let favorites = &mut self.state.favorites;
+            let starred = favorites.iter().position(|f| f == ind.id);
+            let star = RichText::new(icon::STAR).color(if starred.is_some() { Color32::from_rgb(245, 190, 60) } else { pal.mute.gamma_multiply(0.6) });
+            if named(ui.add(egui::Button::new(star).frame(false).min_size(star_size)).on_hover_text("Favorite"), &format!("Favorite {}", ind.name)).clicked() {
+                match starred {
+                    Some(at) => _ = favorites.remove(at),
+                    None => favorites.push(ind.id.to_string()),
+                }
+            }
+            kind_icon(ui, ind);
+            // From the right edge: the Archive button, the group, then the name in what is left.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let away = self.state.archived(ind.id);
+                let (glyph, tip) = if away { (icon::TRAY_ARROW_UP, "Take out of the Archive") } else { (icon::ARCHIVE, "Move to the Archive") };
+                let button = egui::Button::new(RichText::new(glyph).color(pal.mute.gamma_multiply(0.7))).frame(false).min_size(star_size);
+                if named(ui.add(button).on_hover_text(tip), &format!("{tip}: {}", ind.name)).clicked() {
+                    self.state.set_archived(ind.id, !away);
+                }
+                group_tag(ui, ind.category, dark, used, wide, pal);
+                let room = vec2(ui.available_width().max(80.0), high);
+                let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
+                // A chart takes any number of indicators.
+                if ui.add_sized(room, row).clicked() {
+                    // The ready-made averages are chosen by their length: nothing to ask.
+                    let ready = matches!(ind.id, "ema9" | "ema21" | "ema34" | "ema90");
+                    self.add_study(Study::standard(ind.id), !ready && (!ind.params.is_empty() || openview::indicators::specs(ind.id).is_some()));
+                }
+            });
+        });
     }
 
     /// Puts an indicator on the active chart. One with inputs shows them first, and is on
@@ -2453,9 +2444,6 @@ impl App {
             }
         }
         // Digits then Enter pick a timeframe; a letter opens symbol search.
-        if self.home && hit(Modifiers::NONE, Key::Escape) {
-            self.home = false;
-        }
         if self.open_dialogs() != 0 {
             return;
         }
@@ -2717,7 +2705,10 @@ impl App {
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
         self.switching.open &= !on(20);
-        self.trade.close(on(10), on(11), on(12), on(13), on(18));
+        if on(18) {
+            self.drop_edit();
+        }
+        self.trade.close(on(10), on(11), on(12), on(13), false);
         self.trade.sheet &= !on(19);
         self.trade.ask_one_click &= !on(14);
         self.news_open &= !on(15);
@@ -2736,9 +2727,15 @@ impl App {
         let toast_up = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("toast-up"))) == Some(ctx.cumulative_pass_nr());
         let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
         let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up, &self.stage.glass(ctx)) || fading;
-        if self.shown == 0 && now != 0 {
+        // The press that opens a box or a menu is the last moment without it on screen.
+        let (pressed, held) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down() || i.pointer.any_released()));
+        if self.state.blur && pressed && now == 0 && !egui::Popup::is_any_open(ctx) {
             blur::request(ctx);
-        } else if now == 0 && !more {
+        } else if self.shown == 0 && now != 0 {
+            if !blur::ready(ctx) {
+                blur::request(ctx);
+            }
+        } else if now == 0 && !more && !held {
             blur::forget(ctx);
         }
         if new != 0 {
@@ -2967,16 +2964,8 @@ impl eframe::App for App {
                 self.cards(ui, pal);
                 return;
             }
-            // A phone has one page at a time: the dashboard, or the charts in a grid.
-            let t = motion::presence(&ctx, egui::Id::unique("home-t"), self.home);
-            if self.home {
-                ui.set_opacity(0.6 + 0.4 * t);
-                egui::Frame::new().inner_margin(16).show(ui, |ui| self.home_page(ui, pal));
-            } else {
-                ui.set_opacity(1.0 - 0.4 * t);
-                let cells = grid(ui.available_rect_before_wrap(), self.state.layout.count);
-                self.charts(ui, pal, &cells);
-            }
+            let all = ui.available_rect_before_wrap();
+            self.charts(ui, pal, &[(0, all)]);
         });
         self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);

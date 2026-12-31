@@ -244,11 +244,9 @@ The indicator list shows the ones that match TradingView first: `sma`, `ema`, `e
 - Daily loss limit, profit target and split take profits. These act by themselves, so they are off until you set them and work only while the app is open.
 - Demo and real accounts are labelled on every confirmation. Start with a demo account.
 
-## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Home and settings
+## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Settings
 
-A dashboard of your accounts, what is at risk at your stops, room to your daily loss limit, the next big news, open trades and near alerts; one settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
-
-<p align="center"><img src="assets/screenshots/home.jpg" width="820" alt="Home dashboard"></p>
+One settings window for the whole app; TradingView's mouse and keys; symbols grouped by market with icons; Inputs, Style and Visibility for each indicator; automatic Fibonacci retracement and extension.
 
 ## <img src="assets/icons/stack.svg" width="22" height="22" alt=""> Structure, drawn for you
 
@@ -270,11 +268,10 @@ Old marks can change as new bars confirm swings.
 
 <p align="center"><img src="assets/screenshots/draw.jpg" width="820" alt="Drawings"></p>
 
-## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Four charts, light or dark
+## <img src="assets/icons/squares-four.svg" width="22" height="22" alt=""> Light or dark
 
-1, 2 or 4 charts, crypto, gold and forex side by side, saved layouts, and your own colours for candles, background and lines, saved as looks.
+Saved layouts and your own colours for candles, background and lines, saved as looks.
 
-<p align="center"><img src="assets/screenshots/light.jpg" width="820" alt="Four charts, light mode"></p>
 
 ## <img src="assets/icons/list-checks.svg" width="22" height="22" alt=""> And the rest
 

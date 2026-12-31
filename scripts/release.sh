@@ -54,8 +54,8 @@ publish)
     "$signer" sign --ks "$keys/android.keystore" --ks-key-alias openview --out "$out/OpenView.apk" "$apk"
     android=$(printf ',"android":{"file":"OpenView.apk","sha256":"%s"}' "$(sum "$out/OpenView.apk")")
   fi
-  # Notes go in as plain text: quotes and backslashes are dropped so the list stays valid.
-  notes=$(printf '%s' "$said" | tr -d '"\\\n\r')
+  # Notes go in as plain text, line by line: quotes and backslashes are dropped so the list stays valid.
+  notes=$(printf '%s\n' "$said" | tr -d '"\\\r' | tr '\t' ' ' | awk '{printf "%s%s", (NR>1 ? "\\n" : ""), $0}')
   printf '{"version":"%s","notes":"%s","windows":{"file":"OpenView-Setup.exe","sha256":"%s"}%s}\n' \
     "$version" "$notes" "$(sum "$out/OpenView-Setup.exe")" "$android" > "$out/update.json"
   openssl pkeyutl -sign -rawin -inkey "$keys/update.pem" -in "$out/update.json" | base64 | tr -d '\n' > "$out/update.json.sig"

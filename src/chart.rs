@@ -1055,6 +1055,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         if at > 0.0 && item(ui, icon::COPY, format!("Copy price {}", price(at))) {
             ui.ctx().copy_text(price(at));
         }
+        if item(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Replay from a bar".into()) {
+            view.pick = true;
+            view.replay = None;
+            view.playing = false;
+            view.dirty = true;
+        }
         if item(ui, icon::ARROW_COUNTER_CLOCKWISE, "Reset chart   Alt+R".into()) {
             view.home();
         }

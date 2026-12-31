@@ -226,7 +226,6 @@ pub struct State {
     pub opening_tf: Option<usize>,
     /// Timeframes the person made, in the picker's order.
     pub custom_tfs: Vec<usize>,
-    pub start_home: bool,
     /// The day's move under each price in the watchlist.
     pub watch_change: bool,
     pub check_updates: bool,
@@ -340,7 +339,6 @@ impl Default for State {
             long_levels: true,
             opening_tf: None,
             custom_tfs: Vec::new(),
-            start_home: false,
             watch_change: true,
             check_updates: true,
             pivot_day: 2,
@@ -369,12 +367,18 @@ impl State {
 
     /// Whether an indicator sits in the Archive group: where it starts, unless it was moved.
     pub fn archived(&self, id: &str) -> bool {
-        self.archive.get(id).copied().unwrap_or_else(|| crate::indicators::archived(id))
+        self.archive.get(id).copied().unwrap_or_else(|| self.put_away(id))
+    }
+
+    /// Whether it lies in the Archive with no word from the person: not one that is a
+    /// favorite or on the chart.
+    fn put_away(&self, id: &str) -> bool {
+        crate::indicators::archived(id) && !self.favorites.iter().any(|f| f == id) && !self.layout.panes.iter().any(|p| p.studies.iter().any(|s| s.id == id))
     }
 
     /// Move an indicator into the Archive group or out of it.
     pub fn set_archived(&mut self, id: &str, away: bool) {
-        if crate::indicators::archived(id) == away {
+        if self.put_away(id) == away {
             self.archive.remove(id);
         } else {
             self.archive.insert(id.to_string(), away);
@@ -407,12 +411,12 @@ impl State {
         self.opening_tf = self.opening_tf.filter(|k| crate::core::known(*k));
         self.custom_tfs.retain(|k| *k >= crate::core::TIMEFRAMES.len() && crate::core::known(*k));
         let l = &mut self.layout;
-        if ![1, 2, 4].contains(&l.count) {
-            l.count = 1;
-        }
-        while l.panes.len() < l.count {
-            let p = l.panes.last().cloned().unwrap_or_default();
-            l.panes.push(p);
+        // One chart. A file from when there could be more keeps its first; drawings are kept
+        // by symbol, so none goes with the others.
+        l.count = 1;
+        l.panes.truncate(1);
+        if l.panes.is_empty() {
+            l.panes.push(Pane::default());
         }
         for p in &mut l.panes {
             // Written by a newer version, or by hand.
@@ -467,10 +471,11 @@ mod tests {
         let path = dir.join("state.json");
         let mut s = State { dark: false, ..State::default() };
         s.layout.count = 4;
+        s.layout.panes = vec![Pane::default(); 4];
         s.save(&path).unwrap();
         let back = State::load(&path);
         assert!(!back.dark);
-        assert_eq!(back.layout.panes.len(), 4);
+        assert_eq!((back.layout.count, back.layout.panes.len()), (1, 1), "several charts open as one");
         std::fs::write(&path, "{nonsense").unwrap();
         assert!(State::load(&path).dark);
         assert!(path.with_extension("bad").exists());
@@ -487,6 +492,11 @@ mod tests {
         assert!(!back.archived("volume") && back.archived("rsi"));
         back.set_archived("rsi", false);
         assert_eq!(back.archive.len(), 1, "back at its start needs no note");
+        assert!(back.archived("sma") && back.archived("autofib_ext") && !back.archived("autofib"));
+        back.favorites.push("sma".into());
+        assert!(!back.archived("sma"), "a favorite stays in reach");
+        back.set_archived("sma", true);
+        assert!(back.archived("sma"));
     }
 
     #[test]
@@ -495,7 +505,7 @@ mod tests {
         let text = format!(r#"{{"layout":{{"count":1,"panes":[{{"tf":10}},{{"tf":{seven}}},{{"tf":77}}]}},"opening_tf":12,"custom_tfs":[{seven},5,999999]}}"#);
         let mut s: State = serde_json::from_str(&text).unwrap();
         s.sanitize();
-        assert_eq!(s.layout.panes.iter().map(|p| crate::core::label(p.tf)).collect::<Vec<_>>(), ["1D", "7m", "15m"]);
+        assert_eq!(s.layout.panes.iter().map(|p| crate::core::label(p.tf)).collect::<Vec<_>>(), ["1D"]);
         assert_eq!((s.opening_tf, s.custom_tfs), (Some(12), vec![seven]));
     }
 

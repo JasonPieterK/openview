@@ -89,7 +89,7 @@ fn card(ui: &mut egui::Ui, pal: Palette, e: &Event, market: &Market, now: i64) {
             ui.horizontal_wrapped(|ui| {
                 for (market, way) in moves {
                     let (arrow, color) = if way > 0 { (icon::ARROW_UP, pal.up) } else { (icon::ARROW_DOWN, pal.down) };
-                    home::pill(ui, arrow, &market, color, false);
+                    pill::pill(ui, arrow, &market, color, false);
                 }
             });
         }

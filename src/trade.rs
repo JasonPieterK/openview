@@ -685,10 +685,12 @@ impl App {
             }
         }
         if let Some(text) = text {
-            let refused = text.contains("[OV-");
+            let refused = text.contains("[OV-") || text.contains(" failed");
             self.cue(if refused { Cue::Rejected } else { Cue::Filled });
             if refused || !self.state.chart.trading.only_rejections {
                 self.say(text);
+                // A refusal stays until it is closed: its reason is the point.
+                self.sticky = self.toast.as_ref().filter(|_| refused).map(|t| t.1);
             }
         }
     }
@@ -1060,8 +1062,12 @@ impl App {
             self.say(openview::errors::ORDER.report(why));
             return;
         }
-        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp }).ok()).collect();
-        self.say(format!("{} request(s) sent to MetaTrader", ids.len()));
+        let mut refused = None;
+        let ids: HashSet<u64> = stops.iter().filter_map(|&(ticket, sl, tp)| self.post(Order::Modify { ticket, sl, tp }).map_err(|why| refused = Some(why)).ok()).collect();
+        match refused {
+            Some(why) => self.say(openview::errors::ORDER.report(why)),
+            None => self.say(format!("{} request(s) sent to MetaTrader", ids.len())),
+        }
         if !ids.is_empty() {
             self.trade.batches.push(Batch { left: ids, verb: "changed", ..Batch::default() });
         }
@@ -1110,11 +1116,6 @@ impl App {
             }
             self.trade.batches.push(batch);
         }
-    }
-
-    /// The daily loss limit for the account in use; 0 is none.
-    pub(super) fn loss_limit(&self) -> f64 {
-        if self.trade.rules_on() { self.trade.prefs.loss_limit } else { 0.0 }
     }
 
     /// Open the window for the daily loss limit and profit target.

@@ -14,23 +14,17 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = 44.0;
             let symbol = self.state.layout.panes[i].symbol.clone();
-            if self.home {
-                ui.label(RichText::new(format!("{}  Home", icon::HOUSE)).font(bold(16.0)));
-            } else {
-                let text = RichText::new(format!("      {}", short(&symbol.name))).font(bold(15.0));
-                let res = ui.add(egui::Button::new(text).fill(pal.panel2).min_size(vec2(0.0, 44.0)));
-                let res = named(res, &format!("Change symbol, now {}", symbol.name));
-                let path = self.path_of(&symbol).to_string();
-                self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
-                if res.clicked() {
-                    self.picking = Some(Picking::Main);
-                    self.query.clear();
-                }
+            let text = RichText::new(format!("      {}", short(&symbol.name))).font(bold(15.0));
+            let res = ui.add(egui::Button::new(text).fill(pal.panel2).min_size(vec2(0.0, 44.0)));
+            let res = named(res, &format!("Change symbol, now {}", symbol.name));
+            let path = self.path_of(&symbol).to_string();
+            self.marks.paint(ui.painter(), res.rect.left_center() + vec2(16.0, 0.0), &symbol, &path);
+            if res.clicked() {
+                self.picking = Some(Picking::Main);
+                self.query.clear();
             }
             let tf = self.state.layout.panes[i].tf;
-            if !self.home {
-                self.timeframe_menu(ui, i, format!("{}  {}", openview::core::label(tf), icon::CARET_DOWN));
-            }
+            self.timeframe_menu(ui, i, format!("{}  {}", openview::core::label(tf), icon::CARET_DOWN));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let big = |glyph: &str| egui::Button::new(RichText::new(glyph).size(20.0)).min_size(vec2(44.0, 44.0));
                 ui.spacing_mut().button_padding.x = 12.0;
@@ -40,10 +34,6 @@ impl App {
                     let high = ui.ctx().content_rect().height() - 90.0;
                     egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
                         let item = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(vec2(210.0, 44.0))).clicked();
-                        if item(ui, &format!("{}  {}", icon::HOUSE, if self.home { "Back to chart" } else { "Home dashboard" })) {
-                            self.home = !self.home;
-                            ui.close();
-                        }
                         if item(ui, &format!("{}  {}", icon::NEWSPAPER, "News")) {
                             self.news_open = true;
                             ui.close();
@@ -90,7 +80,7 @@ impl App {
                     });
                 });
                 named(menu.response, "Menu");
-                if !self.home && named(ui.add(big(icon::FUNCTION)).on_hover_text("Indicators"), "Indicators").clicked() {
+                if named(ui.add(big(icon::FUNCTION)).on_hover_text("Indicators"), "Indicators").clicked() {
                     self.indicators_open = true;
                 }
                 if kit::short(ui.ctx()) {
