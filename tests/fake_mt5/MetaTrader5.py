@@ -322,3 +322,19 @@ def _order(req):
                              price_open=req["price"], price_current=req["price"], sl=req.get("sl", 0.0),
                              tp=req.get("tp", 0.0), profit=0.0, swap=0.0, time=int(time.time())))
     return NS(retcode=10009, comment="")
+
+
+def history_orders_get(position=None):
+    return []
+
+
+def copy_rates_range(symbol, frame, start, end):
+    """A made-up wave, the same every time."""
+    step = _SECS[frame]
+    first, last = int(start.timestamp()) // step * step, int(min(end.timestamp(), time.time() + step))
+    out = []
+    for k, t in enumerate(range(first, last, step)):
+        o = 2000.0 + 3 * math.sin(k / 9) + math.sin(k / 3)
+        c = 2000.0 + 3 * math.sin((k + 1) / 9) + math.sin((k + 1) / 3)
+        out.append(dict(time=t, open=o, high=max(o, c) + 0.4, low=min(o, c) - 0.4, close=c))
+    return out
