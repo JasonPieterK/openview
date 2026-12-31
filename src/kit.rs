@@ -93,6 +93,7 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "guards" => (icon::SHIELD_CHECK, "Closes everything at a limit"),
         "split" => (icon::ARROWS_SPLIT, "Three targets, a third each"),
         "ticket" => (icon::RECEIPT, "New order"),
+        "stops" => (icon::CROSSHAIR, "Take profit and stop loss"),
         "update" => (icon::DOWNLOAD_SIMPLE, "OpenView"),
         _ => (icon::INFO, ""),
     }
@@ -364,7 +365,7 @@ mod tests {
 
     #[test]
     fn every_popup_has_an_icon() {
-        for id in ["app-settings", "indicators", "settings", "alert", "fib", "news", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "update"] {
+        for id in ["app-settings", "indicators", "settings", "alert", "fib", "news", "colours", "levels", "symbols", "drawing", "pine", "agent", "one-click", "bulk", "guards", "split", "ticket", "stops", "update"] {
             assert_ne!(super::about(id).0, egui_phosphor::regular::INFO, "{id}");
         }
     }

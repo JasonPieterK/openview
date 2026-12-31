@@ -271,7 +271,7 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
             let mut close = Rect::from_min_size(pos2(tag.right() + 4.0, tag.top()), vec2(TAG, TAG));
             if at.set.reverse {
                 if reverse_button(ui, at.painter, pal, close, id.with(("reverse", first)), g.all[0]) {
-                    ask = Some(Ask::Reverse(first));
+                    ask = Some(Ask::Reverse(vec![first]));
                 }
                 close = close.translate(vec2(TAG + 3.0, 0.0));
             }

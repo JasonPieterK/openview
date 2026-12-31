@@ -287,11 +287,14 @@ pub struct TradingSet {
     /// Arrows where trades were done.
     pub marks: bool,
     pub mark_text: bool,
+    /// Buy and sell, wherever an order or a position is drawn. None is blue and red.
+    pub buy: Option<Rgba>,
+    pub sell: Option<Rgba>,
 }
 
 impl Default for TradingSet {
     fn default() -> Self {
-        TradingSet { flip: false, sound: true, volume: 1.0, tone: 1, only_rejections: false, positions: true, reverse: true, controls: Show::Hover, result: 0, full: true, marks: false, mark_text: true }
+        TradingSet { flip: false, sound: true, volume: 1.0, tone: 1, only_rejections: false, positions: true, reverse: true, controls: Show::Always, result: 0, full: true, marks: false, mark_text: true, buy: None, sell: None }
     }
 }
 

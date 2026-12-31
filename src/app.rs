@@ -593,7 +593,8 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             if let Some(wide) = ui.ctx().data(|d| d.get_temp::<f32>(wide_id)).filter(|_| !phone) {
                 ui.set_max_width(wide);
             }
-            if kit::header(ui, glyph, title, sub, None) {
+            // A box without a title brings a head of its own.
+            if !title.is_empty() && kit::header(ui, glyph, title, sub, None) {
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
@@ -2468,6 +2469,7 @@ impl App {
             self.news_open,
             self.drawing_open,
             self.pine.is_some(),
+            self.trade.has_edit(),
         ]
         .iter()
         .enumerate()
@@ -2492,7 +2494,7 @@ impl App {
         self.colours_open &= !on(7);
         self.agent_open &= !on(8);
         self.account_open &= !on(9);
-        self.trade.close(on(10), on(11), on(12), on(13));
+        self.trade.close(on(10), on(11), on(12), on(13), on(18));
         self.trade.ask_one_click &= !on(14);
         self.news_open &= !on(15);
         self.drawing_open &= !on(16);
@@ -2682,6 +2684,8 @@ impl eframe::App for App {
         openview::cloud::drawn();
         theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
         crate::canvas::begin(&self.state);
+        let t = &self.state.chart.trading;
+        theme::set_sides(t.sell, t.buy);
         self.news_tick(&ctx);
         if cfg!(target_os = "android") && ctx.input(|i| i.pointer.any_click()) {
             self.cue(Cue::Tap);
@@ -2752,6 +2756,7 @@ impl eframe::App for App {
         self.account_window(&ctx);
         self.ticket_window(&ctx, pal);
         self.one_click_window(&ctx, pal);
+        self.stops_window(&ctx, pal);
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);

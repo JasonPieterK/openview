@@ -71,8 +71,49 @@ const fn rgb(v: u32) -> Color32 {
 pub const BUY: Color32 = rgb(0x2962FF);
 pub const SELL: Color32 = rgb(0xF23645);
 
+/// The person's own colours for sell and buy, as 0xRRGGBB; over 24 bits is none.
+static SIDES: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(u32::MAX) }; 2];
+
+pub fn set_sides(sell: Option<[u8; 4]>, buy: Option<[u8; 4]>) {
+    for (at, c) in SIDES.iter().zip([sell, buy]) {
+        at.store(c.map_or(u32::MAX, |c| u32::from_be_bytes([0, c[0], c[1], c[2]])), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn own_side(buy: bool) -> Option<Color32> {
+    let v = SIDES[usize::from(buy)].load(std::sync::atomic::Ordering::Relaxed);
+    (v <= 0xFF_FFFF).then(|| rgb(v))
+}
+
+/// Buy or sell as a fill or a line, in the person's colour.
+pub fn side(buy: bool) -> Color32 {
+    own_side(buy).unwrap_or(if buy { BUY } else { SELL })
+}
+
+/// WCAG 2 contrast ratio of two opaque colours.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let f = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    };
+    let (x, y) = (light(a), light(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `c` moved towards white or black just enough to be read as text.
+pub fn readable(c: Color32, dark: bool) -> Color32 {
+    let (ground, end) = if dark { (rgb(0x24372F), Color32::WHITE) } else { (rgb(0xECF5F0), Color32::BLACK) };
+    (0..=20).map(|k| c.lerp_to_gamma(end, k as f32 / 20.0)).find(|c| contrast(*c, ground) >= 4.5).unwrap_or(end)
+}
+
 /// Buy and sell as small text or a badge: `BUY` and `SELL` are fills under white ink, too dim to read as text.
 pub fn side_text(buy: bool, dark: bool) -> Color32 {
+    if let Some(c) = own_side(buy) {
+        return readable(c, dark);
+    }
     rgb(match (buy, dark) {
         (true, true) => 0x85ACFF,
         (false, true) => 0xFF8791,
@@ -412,17 +453,18 @@ mod tests {
         assert!(!gray(chart.panel) && chart.candle[0][0].b() > chart.candle[0][0].r());
     }
 
-    /// WCAG 2 contrast ratio of two opaque colours.
-    fn contrast(a: eframe::egui::Color32, b: eframe::egui::Color32) -> f32 {
-        let light = |c: eframe::egui::Color32| {
-            let f = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-        };
-        let (x, y) = (light(a), light(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    use super::contrast;
+
+    #[test]
+    fn any_buy_or_sell_colour_reads_as_text() {
+        for v in [0x000000, 0xFFFFFF, 0x2962FF, 0xF23645, 0xFFEB3B, 0x808080, 0x089981] {
+            for dark in [true, false] {
+                let p = super::themed(0, dark, false);
+                for ground in [p.bg, p.panel, p.panel2] {
+                    assert!(contrast(super::readable(super::rgb(v), dark), ground) >= 4.5, "{v:06X} dark={dark}");
+                }
+            }
+        }
     }
 
     #[test]

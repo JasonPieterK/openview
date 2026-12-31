@@ -92,11 +92,6 @@ impl App {
         }
     }
 
-    /// The room the fold and close buttons take.
-    pub(super) fn head_width(&self) -> f32 {
-        2.0 * (head_size().x + 6.0) + 6.0
-    }
-
     /// Fold (or unfold) and close, from left to right.
     pub(super) fn head_buttons(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
         self.fold_button(ui, pal, card, head_size());
@@ -105,12 +100,20 @@ impl App {
         }
     }
 
+    /// The same two where a line is laid out from its right end.
+    pub(super) fn head_buttons_back(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
+        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
+            self.close_card(card, false);
+        }
+        self.fold_button(ui, pal, card, head_size());
+    }
+
     fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
         let Some(folded) = self.folded(card) else { return };
         let (away, back) = match card {
             Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
             Card::Watch => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
-            _ => (icon::CARET_DOUBLE_DOWN, icon::CARET_DOUBLE_UP),
+            _ => (icon::CARET_DOWN, icon::CARET_UP),
         };
         let (glyph, tip) = if *folded { (back, "Unfold") } else { (away, "Fold to a strip") };
         *folded ^= head_button(ui, pal, size, glyph, tip);
@@ -214,11 +217,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // From the right edge, so in the reverse of `head_buttons`.
-                        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
-                            self.close_card(card, false);
-                        }
-                        self.fold_button(ui, pal, card, head_size());
+                        self.head_buttons_back(ui, pal, card);
                         if head_button(ui, pal, head_size(), icon::PLUS, "Add symbol") {
                             self.picking = Some(Picking::Watch);
                             self.query.clear();

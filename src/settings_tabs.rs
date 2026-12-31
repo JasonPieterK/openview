@@ -576,10 +576,18 @@ impl App {
                 return;
             }
             kit::group(ui, "APPEARANCE", |ui| {
+                named_line(ui, "Buy and sell", |ui| {
+                    swatch(ui, "Buy", &mut t.buy, theme::BUY, false, None);
+                    ui.label("Buy");
+                    ui.add_space(10.0);
+                    swatch(ui, "Sell", &mut t.sell, theme::SELL, false, None);
+                    ui.label("Sell");
+                });
+                note(ui, 0.0, "Order buttons, positions and their lines on the chart");
                 tick(ui, 0.0, &mut t.positions, "Positions and orders");
                 ui.add_enabled_ui(t.positions, |ui| {
                     tick(ui, 24.0, &mut t.reverse, "Reverse position button");
-                    note(ui, 48.0, "Adds the reverse button next to the open position on the chart");
+                    note(ui, 48.0, "Beside the open position on the chart, while the pointer is on it");
                     line(ui, 24.0, |ui| _ = ui.label("Trading controls"), |ui| _ = pick(ui, "controls", &mut t.controls, &Show::ALL));
                     note(ui, 24.0, "Sets visibility of elements for trade actions");
                     line(ui, 24.0, |ui| _ = ui.label("Profit and loss"), |ui| _ = pick(ui, "result", &mut t.result, &[(0, "Money"), (1, "Percent"), (2, "Money and percent")]));

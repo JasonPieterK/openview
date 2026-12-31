@@ -2,7 +2,7 @@
 //! Always opaque, so the chart never shows through what is about to be pressed.
 
 use crate::chart::{price, Trade};
-use crate::theme::{bold, Palette, BUY, SELL};
+use crate::theme::{bold, Palette};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 /// Volumes one press away.
@@ -123,7 +123,7 @@ pub fn show(ui: &mut egui::Ui, pal: Palette, min: egui::Pos2, s: Size, t: &Trade
         out.volume = Some(v);
     }
 
-    for (c, name, value, fill) in [(0, "SELL", bid, SELL), (2, "BUY", ask, BUY)] {
+    for (c, name, value, fill) in [(0, "SELL", bid, crate::theme::side(false)), (2, "BUY", ask, crate::theme::side(true))] {
         let at = cell(c, top, s.main);
         if press(ui, at, name, fill) {
             out.order = Some(c == 2);

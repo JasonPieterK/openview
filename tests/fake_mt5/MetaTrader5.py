@@ -21,7 +21,7 @@ for _n in _SECS:
 
 def _ctl():
     """What a test changes while the helper runs, from the file named in FAKE_CONTROL:
-    login, server, out (logged out), symbols, bars (candles downloaded so far; a list grows by one
+    login, server, balance, out (logged out), symbols, bars (candles downloaded so far; a list grows by one
     entry per read), ticks (false: the broker keeps none), slow (seconds each history read takes)."""
     try:
         with open(os.environ["FAKE_CONTROL"]) as f:
@@ -113,8 +113,8 @@ def account_info():
     c = _ctl()
     if c.get("out"):
         return None
-    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=10000.0, equity=10000.0,
-              margin=0.0, margin_free=10000.0, profit=0.0, trade_mode=0, trade_allowed=True)
+    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
+              equity=c.get("balance", 10000.0) + sum(p.profit for p in _positions), margin=0.0, margin_free=c.get("balance", 10000.0), profit=sum(p.profit for p in _positions), trade_mode=0, trade_allowed=True)
 
 
 def terminal_info():
@@ -124,11 +124,11 @@ def terminal_info():
 _selected = set()
 
 
-def _symbol(name, trade_mode=4, path="", visible=True, dead=False, quiet=False):
+def _symbol(name, trade_mode=4, path="", visible=True, dead=False, quiet=False, digits=2):
     """`dead`: no price for weeks. `quiet`: outside Market Watch the terminal tells no time."""
     then = int(time.time()) - (30 * 86400 if dead else 0)
     visible = visible or name in _selected
-    return NS(name=name, path=path or "Metals\\" + name, description=name + " test", digits=2, volume_min=0.01, volume_max=50.0, volume_step=0.01,
+    return NS(name=name, path=path or "Metals\\" + name, description=name + " test", digits=digits, volume_min=0.01, volume_max=50.0, volume_step=0.01,
               filling_mode=2, trade_mode=trade_mode, visible=visible, time=0 if quiet and not visible else then, dead=dead)
 
 

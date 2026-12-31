@@ -34,6 +34,7 @@ mod chart;
 mod cue;
 mod cursor;
 mod extras;
+mod form;
 mod motion;
 mod order_lines;
 mod order_pad;
