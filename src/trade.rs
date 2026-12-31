@@ -6,6 +6,14 @@ use std::collections::HashSet;
 use openview::mt5::{Account, By, Deal, Gate, Order, Position, Resting, Spec, Switches, MAGIC};
 use serde::{Deserialize, Serialize};
 
+#[path = "order_card.rs"]
+mod order_card;
+pub(crate) use order_card::Draft;
+#[path = "positions.rs"]
+mod positions;
+#[path = "stops_box.rs"]
+mod stops_box;
+
 /// Kept in `trade.json`, apart from the synced settings, so neither the account
 /// nor an agent can change them.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -35,6 +43,14 @@ pub(super) struct Prefs {
     per_position: bool,
     /// Whether OpenView reads MetaTrader's charts, and whether it may trade there.
     pub mt5: Switches,
+    /// What stops are typed in, in the box that changes them.
+    stop_unit: openview::sides::Unit,
+    /// The panel shows every trade, not one row for each symbol and side.
+    every: bool,
+    /// The order ticket beside the chart is open. It shows once MetaTrader was ever there.
+    pub order: bool,
+    pub seen: bool,
+    ticket: order_card::Choices,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
@@ -45,21 +61,27 @@ struct Split {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default() }
+        Prefs { one_click_login: 0, agent_trade: false, lots: 0.01, panel: true, rules_login: 0, loss_limit: 0.0, profit_target: 0.0, locked_day: 0, splits: BTreeMap::new(), risk: 0.0, in_money: true, agent_max_lots: 0.1, per_position: false, mt5: Switches::default(), stop_unit: Default::default(), every: false, order: true, seen: false, ticket: Default::default() }
     }
 }
 
 /// What a chart or a row asks for.
 pub(crate) enum Ask {
     /// `volume` is given only by the agent. `sl` and `tp` are prices, 0 for none.
-    Open { symbol: String, buy: bool, volume: Option<f64>, sl: f64, tp: f64 },
+    Open { symbol: String, buy: bool, volume: Option<f64>, sl: f64, tp: f64, deviation: Option<u32> },
     Pending { symbol: String, buy: bool, stop: bool, volume: f64, price: f64, sl: f64, tp: f64 },
     Cancel(u64),
     /// Another price for a waiting order, which may turn from a limit into a stop order.
     Move { ticket: u64, price: f64, stop: bool },
     Close(u64),
-    /// Close it and open the same volume the other way.
-    Reverse(u64),
+    /// All of these at once.
+    CloseMany(Vec<u64>),
+    /// Close them and open the same volume the other way.
+    Reverse(Vec<u64>),
+    /// Open the box with their stop and target.
+    Edit(Vec<u64>),
+    /// Take the stop loss (or the take profit) off them.
+    Drop { tickets: Vec<u64>, stop: bool },
     Modify { ticket: u64, sl: f64, tp: f64 },
     /// One stop loss or take profit price for several positions; None keeps each one's own.
     Stops { tickets: Vec<u64>, sl: Option<f64>, tp: Option<f64> },
@@ -137,6 +159,38 @@ struct BulkBox {
     tp: String,
     /// Whether `sl` and `tp` are typed as money.
     in_money: bool,
+    /// Asked for from one row or tag: just these, so there is nothing to choose.
+    set: bool,
+}
+
+impl BulkBox {
+    /// One action on these very positions.
+    fn of(kind: Bulk, tickets: Vec<u64>, all: &[Position]) -> BulkBox {
+        let first = all.iter().find(|p| tickets.contains(&p.ticket));
+        let one = |f: &dyn Fn(&Position) -> bool| all.iter().filter(|p| tickets.contains(&p.ticket)).all(f);
+        let symbol = first.filter(|f| one(&|p| p.symbol == f.symbol)).map(|p| p.symbol.clone());
+        let side = first.filter(|f| one(&|p| p.buy == f.buy)).map(|p| p.buy);
+        BulkBox { kind, tickets, symbol, side, sl: String::new(), tp: String::new(), in_money: false, set: true }
+    }
+
+    /// "Close all XAUUSD sells".
+    fn title(&self) -> String {
+        let name = self.kind.name();
+        if !self.set {
+            return name.into();
+        }
+        let many = self.tickets.len() > 1;
+        let side = self.side.map_or(if many { "positions" } else { "position" }, |b| match (b, many) {
+            (true, true) => "buys",
+            (true, false) => "buy",
+            (false, true) => "sells",
+            (false, false) => "sell",
+        });
+        let all = (many && self.kind != Bulk::CloseAll).then_some("all");
+        let name = if many { name } else { name.trim_end_matches(" all") };
+        let words = [Some(name), all, self.symbol.as_deref(), Some(side)];
+        words.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// The positions an action applies to: the ticked ones, or all when none is ticked.
@@ -292,7 +346,9 @@ pub(super) struct Trading {
     ticket: Option<Ticket>,
     shown: Option<Ticket>,
     bulk: Option<BulkBox>,
-    bulk_last: &'static str,
+    bulk_last: String,
+    /// The box that sets stop and target.
+    edit: Option<stops_box::StopsBox>,
     batches: Vec<Batch>,
     /// Ticked rows; bulk actions then touch only these.
     ticked: HashSet<u64>,
@@ -304,9 +360,16 @@ pub(super) struct Trading {
     /// Loss limit and profit target as typed.
     typed: [String; 2],
     split: Option<(u64, [String; 3])>,
-    history: bool,
+    tab: positions::Tab,
     days: u32,
     pub ask_one_click: bool,
+    /// The terminal's last answer on what an order would take.
+    pub cost: Option<openview::mt5::Cost>,
+    form: order_card::Form,
+    /// The ticket's order on the chart of this symbol.
+    pub draft: (String, Vec<Draft>),
+    /// The ticket is open as a sheet, on a phone.
+    pub sheet: bool,
 }
 
 /// A typed amount of money; empty means none.
@@ -342,27 +405,6 @@ fn widths(all: f32, shares: &[f32]) -> Vec<f32> {
     shares.iter().map(|s| s * each).collect()
 }
 
-/// One table line of height `h`; a column of no width is left out. A cell too narrow for its
-/// text cuts it and shows the whole on hover.
-fn line(ui: &mut egui::Ui, h: f32, widths: &[f32], mut cell: impl FnMut(&mut egui::Ui, usize)) {
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
-        for (k, &w) in widths.iter().enumerate() {
-            if w > 0.0 {
-                ui.allocate_ui_with_layout(vec2(w, h), Layout::left_to_right(Align::Center), |ui| {
-                    ui.set_min_size(vec2(w, h));
-                    ui.set_clip_rect(ui.max_rect().expand(2.0).intersect(ui.clip_rect()));
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    cell(ui, k);
-                });
-            }
-        }
-    });
-}
-
-fn head(ui: &mut egui::Ui, pal: Palette, text: &str) {
-    ui.label(RichText::new(text).font(bold(12.0)).color(pal.mute));
-}
-
 /// Height of a table row, and of the toolbar controls.
 const ROW: f32 = 24.0;
 
@@ -384,10 +426,6 @@ fn figure(pal: Palette, name: &str, value: &str, color: Color32, size: f32) -> e
 /// A volume with no floating-point tail: 0.1 + 0.2 reads 0.3.
 pub(crate) fn lots(v: f64) -> String {
     ((v * 1e8).round() / 1e8).to_string()
-}
-
-fn when(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0).map(|t| t.format("%d %b %H:%M").to_string()).unwrap_or_default()
 }
 
 /// A result, always with its sign.
@@ -497,7 +535,13 @@ impl Trading {
     pub fn has_split(&self) -> bool {
         self.split.is_some()
     }
-    pub fn close(&mut self, ticket: bool, bulk: bool, guards: bool, split: bool) {
+    pub fn has_edit(&self) -> bool {
+        self.edit.is_some()
+    }
+    pub fn close(&mut self, ticket: bool, bulk: bool, guards: bool, split: bool, edit: bool) {
+        if edit {
+            self.edit = None;
+        }
         if ticket {
             self.shown = self.ticket.take().or(self.shown.take());
         }
@@ -722,28 +766,47 @@ impl App {
             self.say(text.clone());
             return Err(text);
         }
-        if let Ask::Reverse(ticket) = ask {
-            find(ticket)?;
-            self.bulk_or_run(BulkBox { kind: Bulk::Reverse, tickets: vec![ticket], symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: false });
-            return Ok("sent, or waiting for your confirmation on screen".into());
-        }
+        let waits = "sent, or waiting for your confirmation on screen".to_string();
+        let ask = match ask {
+            Ask::Reverse(tickets) => {
+                self.bulk_or_run(BulkBox::of(Bulk::Reverse, tickets, &self.trade.positions));
+                return Ok(waits);
+            }
+            Ask::CloseMany(tickets) => {
+                self.bulk_or_run(BulkBox::of(Bulk::CloseAll, tickets, &self.trade.positions));
+                return Ok(waits);
+            }
+            Ask::Edit(tickets) => {
+                self.edit_stops(tickets, None, None);
+                return Ok(waits);
+            }
+            Ask::Drop { tickets, stop } => {
+                let of = |p: &Position| if stop { (p.ticket, 0.0, p.tp) } else { (p.ticket, p.sl, 0.0) };
+                let stops: Vec<_> = self.trade.positions.iter().filter(|p| tickets.contains(&p.ticket)).map(of).collect();
+                self.send_stops(&stops);
+                return Ok("sent".into());
+            }
+            Ask::Modify { ticket, sl, tp } => {
+                find(ticket)?;
+                Ask::Stops { tickets: vec![ticket], sl: Some(sl), tp: Some(tp) }
+            }
+            other => other,
+        };
         if let Ask::Stops { tickets, sl, tp } = ask {
             if self.trade.one_click() {
                 let stops: Vec<(u64, f64, f64)> = self.trade.positions.iter().filter(|p| tickets.contains(&p.ticket)).map(|p| (p.ticket, sl.unwrap_or(p.sl), tp.unwrap_or(p.tp))).collect();
                 self.send_stops(&stops);
                 return Ok("sent".into());
             }
-            let symbol = self.trade.positions.iter().find(|p| tickets.contains(&p.ticket)).map(|p| p.symbol.clone());
-            let text = |v: Option<f64>| v.map(price).unwrap_or_default();
-            self.trade.bulk = Some(BulkBox { kind: Bulk::Stops, tickets, symbol, side: None, sl: text(sl), tp: text(tp), in_money: false });
+            self.edit_stops(tickets, sl, tp);
             return Ok("waiting for your confirmation on screen".into());
         }
         let fixed = matches!(ask, Ask::Open { volume: Some(_), .. } | Ask::Pending { .. });
         let (order, title, volume, sl, tp) = match ask {
-            Ask::Open { symbol, buy, volume, sl, tp } => {
+            Ask::Open { symbol, buy, volume, sl, tp, deviation } => {
                 let v = volume.unwrap_or_else(|| self.trade.volume_for(&symbol));
                 let title = format!("{} {symbol} at market", if buy { "Buy" } else { "Sell" });
-                (Order::Market { symbol, buy, volume: v, sl, tp }, title, v, sl, tp)
+                (Order::Market { symbol, buy, volume: v, sl, tp, deviation }, title, v, sl, tp)
             }
             Ask::Pending { symbol, buy, stop, volume, price: at, sl, tp } => {
                 let title = format!("{} {} {symbol} at {}", if buy { "Buy" } else { "Sell" }, if stop { "stop" } else { "limit" }, price(at));
@@ -764,18 +827,13 @@ impl App {
                 let title = format!("Close {} {} {}", if p.buy { "buy" } else { "sell" }, lots(p.volume), p.symbol);
                 (Order::Close { ticket, volume: 0.0 }, title, p.volume, 0.0, 0.0)
             }
-            Ask::Modify { ticket, sl, tp } => {
-                let p = find(ticket)?;
-                (Order::Modify { ticket, sl, tp }, format!("Change stops on {}", p.symbol), p.volume, sl, tp)
-            }
             // Answered above.
-            Ask::Stops { .. } | Ask::Reverse(_) => return Ok(String::new()),
+            Ask::Stops { .. } | Ask::Reverse(_) | Ask::CloseMany(_) | Ask::Edit(_) | Ask::Drop { .. } | Ask::Modify { .. } => return Ok(String::new()),
         };
         if self.trade.one_click() {
             return Ok(self.send_order(order));
         }
         let (sl, tp, in_money) = match &order {
-            Order::Modify { ticket, .. } => self.stop_texts(*ticket, sl, tp),
             // Stops that came with the order are shown as the prices they are.
             _ if sl > 0.0 || tp > 0.0 || matches!(order, Order::Pending { .. }) => {
                 let text = |v: f64| if v > 0.0 { price(v) } else { String::new() };
@@ -787,19 +845,6 @@ impl App {
         Ok("waiting for your confirmation on screen".into())
     }
 
-    /// A position's stop and target as the box shows them: money or price.
-    fn stop_texts(&self, ticket: u64, sl: f64, tp: f64) -> (String, String, bool) {
-        let found = self.trade.positions.iter().find(|p| p.ticket == ticket);
-        let per_unit = found.and_then(|p| self.trade.values.get(&p.symbol)).copied().unwrap_or(0.0);
-        let in_money = self.trade.prefs.in_money && per_unit > 0.0;
-        let text = |at: f64, stop: bool| match found {
-            _ if at <= 0.0 => String::new(),
-            Some(p) if in_money => money_text(gain_at(p.open, p.buy, p.volume, per_unit, at), stop),
-            _ => price(at),
-        };
-        (text(sl, true), text(tp, false), in_money)
-    }
-
     fn open_bulk(&mut self, kind: Bulk) {
         let tickets = pick(&self.trade.positions, kind, &self.trade.ticked);
         // Stop prices belong to one symbol.
@@ -807,7 +852,7 @@ impl App {
         let symbol = (kind == Bulk::Stops)
             .then(|| self.trade.positions.iter().find(|p| p.symbol == shown).or(self.trade.positions.first()).map(|p| p.symbol.clone()))
             .flatten();
-        self.bulk_or_run(BulkBox { kind, tickets, symbol, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
+        self.bulk_or_run(BulkBox { kind, tickets, symbol, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money, set: false });
     }
 
     /// With one-click on, every action but typing stops runs on the press.
@@ -858,15 +903,15 @@ impl App {
             return;
         }
         let Some(mut b) = self.trade.bulk.take() else {
-            let title = self.trade.bulk_last;
-            dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
+            let title = self.trade.bulk_last.clone();
+            dialog(ctx, &title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
                 kit::width(ui, 340.0);
                 ui.label(" ");
             });
             return;
         };
-        let title = b.kind.name();
-        self.trade.bulk_last = title;
+        let title = b.title();
+        self.trade.bulk_last.clone_from(&title);
         let account = self.trade.account.clone().unwrap_or_default();
         let positions = self.trade.positions.clone();
         let (mut open, mut confirm, mut cancel) = (true, false, false);
@@ -876,26 +921,28 @@ impl App {
         let per_unit = b.symbol.as_ref().and_then(|s| self.trade.values.get(s)).copied().unwrap_or(0.0);
         let digits = b.symbol.as_ref().and_then(|s| self.trade.specs.get(s)).map_or(0, |s| s.digits);
         let mut stops: Vec<(u64, f64, f64)> = Vec::new();
-        dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, &title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             kit::width(ui, 340.0);
             let kind = if account.demo { "Demo account" } else { "REAL ACCOUNT: real money" };
             ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if account.demo { pal.mute } else { pal.down }).font(bold(12.0)));
-            let mut symbols: Vec<String> = positions.iter().map(|p| p.symbol.clone()).collect();
-            symbols.sort_unstable();
-            symbols.dedup();
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("bulk-symbol").selected_text(b.symbol.clone().unwrap_or_else(|| "All symbols".into())).show_ui(ui, |ui| {
-                    if b.kind != Bulk::Stops {
-                        ui.selectable_value(&mut b.symbol, None, format!("{}  All symbols", icon::SQUARES_FOUR));
-                    }
-                    for s in symbols {
-                        ui.selectable_value(&mut b.symbol, Some(s.clone()), s);
+            if !b.set {
+                let mut symbols: Vec<String> = positions.iter().map(|p| p.symbol.clone()).collect();
+                symbols.sort_unstable();
+                symbols.dedup();
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("bulk-symbol").selected_text(b.symbol.clone().unwrap_or_else(|| "All symbols".into())).show_ui(ui, |ui| {
+                        if b.kind != Bulk::Stops {
+                            ui.selectable_value(&mut b.symbol, None, format!("{}  All symbols", icon::SQUARES_FOUR));
+                        }
+                        for s in symbols {
+                            ui.selectable_value(&mut b.symbol, Some(s.clone()), s);
+                        }
+                    });
+                    for (side, label) in [(None, format!("{}  Both", icon::ARROWS_DOWN_UP)), (Some(true), format!("{}  Buys", icon::ARROW_UP)), (Some(false), format!("{}  Sells", icon::ARROW_DOWN))] {
+                        ui.selectable_value(&mut b.side, side, label);
                     }
                 });
-                for (side, label) in [(None, format!("{}  Both", icon::ARROWS_DOWN_UP)), (Some(true), format!("{}  Buys", icon::ARROW_UP)), (Some(false), format!("{}  Sells", icon::ARROW_DOWN))] {
-                    ui.selectable_value(&mut b.side, side, label);
-                }
-            });
+            }
             if b.kind == Bulk::Stops {
                 if mode_row(ui, &mut in_money) {
                     b.sl.clear();
@@ -929,11 +976,11 @@ impl App {
             stops.clear();
             let mut usable = true;
             if b.kind == Bulk::Stops {
-                let lots: f64 = chosen.iter().map(|p| p.volume).sum();
+                let together: f64 = chosen.iter().map(|p| p.volume).sum();
                 let (mut at_stop, mut at_target) = (0.0, 0.0);
                 for p in &chosen {
                     // All together, every position shares the same price distance.
-                    let volume = if each { p.volume } else { lots };
+                    let volume = if each { p.volume } else { together };
                     let sl = stop_price(&b.sl, in_money, true, p.open, p.buy, volume, per_unit, digits);
                     let tp = stop_price(&b.tp, in_money, false, p.open, p.buy, volume, per_unit, digits);
                     let (Some(sl), Some(tp)) = (sl, tp) else {
@@ -963,7 +1010,9 @@ impl App {
                     ui.label(RichText::new(if !in_money { openview::core::PRICE_HELP } else if per_unit > 0.0 { "That amount puts the price below zero or is not a number. Type it like 10,312.90 or 50.5." } else { "Waiting for MetaTrader to value this symbol." }).color(pal.down).size(12.0));
                 }
             }
-            ui.label(RichText::new(format!("{} position(s), now {} {}", chosen.len(), money(total), account.currency)).font(bold(13.0)));
+            let volume: f64 = chosen.iter().map(|p| p.volume).sum();
+            let many = if chosen.len() == 1 { "position" } else { "positions" };
+            ui.label(RichText::new(format!("{} {many}, {} lots, now {} {}", chosen.len(), lots(volume), money(total), account.currency)).font(bold(13.0)));
             if b.kind == Bulk::Reverse {
                 ui.label(RichText::new("Each one is closed, then opened the other way with the same volume and no stops.").size(12.0));
             }
@@ -1029,7 +1078,7 @@ impl App {
             if let Ok(id) = self.post(order) {
                 ids.insert(id);
                 if kind == Bulk::Reverse {
-                    self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0 });
+                    self.trade.after.insert(id, Order::Market { symbol: p.symbol.clone(), buy: !p.buy, volume: p.volume, sl: 0.0, tp: 0.0, deviation: None });
                 }
             }
         }
@@ -1190,18 +1239,12 @@ impl App {
         let quote = self.books.get(&Symbol::new(Source::Mt5, &symbol)).copied();
         let (mut open, mut confirm, mut cancel) = (true, false, false);
         let per_unit = self.trade.values.get(&symbol).copied().unwrap_or(0.0);
-        let position = match &ticket.order {
-            Order::Close { ticket: id, .. } | Order::Modify { ticket: id, .. } => self.trade.positions.iter().find(|p| p.ticket == *id).cloned(),
-            Order::Market { .. } | Order::Pending { .. } | Order::Cancel { .. } | Order::Move { .. } => None,
-        };
-        // What the stops are measured from: the open price, or the price an order would get now.
-        let (entry, buy) = match (&ticket.order, &position) {
-            (Order::Market { buy, .. }, _) => (quote.map_or(0.0, |(bid, ask)| if *buy { ask } else { bid }), *buy),
-            (Order::Pending { buy, price, .. }, _) => (*price, *buy),
-            (_, Some(p)) => (p.open, p.buy),
+        // What the stops are measured from: the price an order would get now.
+        let (entry, buy) = match &ticket.order {
+            Order::Market { buy, .. } => (quote.map_or(0.0, |(bid, ask)| if *buy { ask } else { bid }), *buy),
+            Order::Pending { buy, price, .. } => (*price, *buy),
             _ => (0.0, true),
         };
-        let held = position.as_ref().map(|p| p.volume);
         let mut in_money = ticket.in_money;
         let mut stops = None;
         let mut switched = false;
@@ -1237,7 +1280,7 @@ impl App {
                 }
                 _ => {}
             }
-            if !matches!(ticket.order, Order::Modify { .. } | Order::Cancel { .. } | Order::Move { .. }) {
+            if !matches!(ticket.order, Order::Cancel { .. } | Order::Move { .. }) {
                 ui.horizontal(|ui| {
                     ui.add_sized([100.0, 22.0], egui::Label::new("Volume (lots)"));
                     let step = if spec.step > 0.0 { spec.step } else { 0.01 };
@@ -1248,7 +1291,7 @@ impl App {
             let mut ok = true;
             if editing {
                 let was = in_money;
-                let volume = held.unwrap_or(ticket.volume);
+                let volume = ticket.volume;
                 let read = |text: &str, stop: bool| stop_price(text, was, stop, entry, buy, volume, per_unit, spec.digits);
                 if mode_row(ui, &mut in_money) && was != in_money && (read(&ticket.sl, true).is_none() || read(&ticket.tp, false).is_none()) {
                     // A box that cannot be read stays, with its message: emptying it would drop the stop.
@@ -1332,34 +1375,23 @@ impl App {
             self.trade.prefs.in_money = in_money;
         }
         if confirm {
-            let [mut sl, mut tp] = stops.unwrap_or_default();
-            // A box left as it was keeps the exact price, not one rounded through money.
-            if let Order::Modify { sl: old_sl, tp: old_tp, .. } = ticket.order {
-                let cent = 0.006 / (per_unit * held.unwrap_or(0.0)).max(f64::MIN_POSITIVE);
-                if in_money && (sl - old_sl).abs() <= cent {
-                    sl = old_sl;
-                }
-                if in_money && (tp - old_tp).abs() <= cent {
-                    tp = old_tp;
-                }
-            }
+            let [sl, tp] = stops.unwrap_or_default();
             let order = match ticket.order.clone() {
-                Order::Market { symbol, buy, .. } => {
+                Order::Market { symbol, buy, deviation, .. } => {
                     let volume = if spec.name.is_empty() { ticket.volume } else { spec.clamp(ticket.volume) };
                     self.trade.prefs.lots = volume;
-                    Order::Market { symbol, buy, volume, sl, tp }
+                    Order::Market { symbol, buy, volume, sl, tp, deviation }
                 }
                 // The whole position unless a smaller volume was typed.
                 Order::Close { ticket: id, .. } => {
                     let held = self.trade.positions.iter().find(|p| p.ticket == id).map_or(0.0, |p| p.volume);
                     Order::Close { ticket: id, volume: if ticket.volume < held { ticket.volume } else { 0.0 } }
                 }
-                Order::Modify { ticket: id, .. } => Order::Modify { ticket: id, sl, tp },
                 Order::Pending { symbol, buy, stop, price, .. } => {
                     let volume = if spec.name.is_empty() { ticket.volume } else { spec.clamp(ticket.volume) };
                     Order::Pending { symbol, buy, stop, volume, price, sl, tp }
                 }
-                order @ (Order::Cancel { .. } | Order::Move { .. }) => order,
+                order @ (Order::Cancel { .. } | Order::Move { .. } | Order::Modify { .. }) => order,
             };
             self.send_order(order);
         }
@@ -1367,359 +1399,6 @@ impl App {
             self.trade.shown = Some(ticket);
         } else {
             self.trade.ticket = Some(ticket);
-        }
-    }
-
-    /// Every action on the open positions; each close button says how many it would touch.
-    /// Neutral, but for Close all.
-    fn action_bar(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let mut bulk = None;
-        // Counted up front, so the buttons below may change the trading state.
-        let counts = Bulk::ALL.map(|(kind, ..)| (kind, pick(&self.trade.positions, kind, &self.trade.ticked).len()));
-        ui.horizontal_wrapped(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = pal.panel2;
-            let mut act = |ui: &mut egui::Ui, kind: Bulk, label: &str, counted: bool, none: &str| {
-                let n = counts.iter().find(|x| x.0 == kind).map_or(0, |x| x.1);
-                let glyph = Bulk::ALL.iter().find(|x| x.0 == kind).map_or("", |x| x.1);
-                let all = kind == Bulk::CloseAll;
-                let ink = if all { pal.down } else { ui.visuals().text_color() };
-                let mut text = egui::text::LayoutJob::default();
-                text.append(glyph, 0.0, egui::TextFormat { font_id: theme::ui_font(14.0), color: ink, valign: Align::Center, ..Default::default() });
-                text.append(label, 5.0, egui::TextFormat { font_id: bold(12.5), color: ink, valign: Align::Center, ..Default::default() });
-                if counted {
-                    text.append(&n.to_string(), 6.0, egui::TextFormat { font_id: mono(12.0), color: if all { ink } else { pal.mute }, valign: Align::Center, ..Default::default() });
-                }
-                let mut button = egui::Button::new(text).corner_radius(8);
-                if all {
-                    button = button.fill(pal.down.gamma_multiply(0.14));
-                }
-                if ui.add_enabled(n > 0, button).on_hover_text(kind.name()).on_disabled_hover_text(none).clicked() {
-                    bulk = Some(kind);
-                }
-            };
-            act(ui, Bulk::Stops, "Set SL / TP", false, "No open positions");
-            act(ui, Bulk::Breakeven, "Breakeven", true, "No position is in profit yet");
-            ui.add_space(8.0);
-            ui.label(RichText::new("Close").size(12.0).color(pal.mute));
-            act(ui, Bulk::CloseProfit, "Winners", true, "No position is winning right now");
-            act(ui, Bulk::CloseLoss, "Losers", true, "No position is losing right now");
-            act(ui, Bulk::Half, "Half", false, "No position is large enough to halve");
-            act(ui, Bulk::CloseAll, "Close all", true, "No open positions");
-            ui.add_space(8.0);
-            act(ui, Bulk::Reverse, "Reverse", false, "No open positions");
-            let armed = self.trade.rules_on() && (self.trade.prefs.loss_limit > 0.0 || self.trade.prefs.profit_target > 0.0);
-            let label = if self.trade.locked() { "Locked today" } else if armed { "Auto close on" } else { "Auto close" };
-            let text = RichText::new(format!("{}  {label}", icon::SHIELD_CHECK)).font(bold(12.5));
-            let button = egui::Button::new(text).corner_radius(8).selected(armed);
-            if ui.add_enabled(self.trade.account.is_some(), button).on_hover_text("Daily loss limit and profit target").clicked() {
-                self.trade.guards = true;
-                let text = |v: f64| if v > 0.0 && self.trade.rules_on() { openview::core::money(v) } else { String::new() };
-                self.trade.typed = [text(self.trade.prefs.loss_limit), text(self.trade.prefs.profit_target)];
-            }
-            let ticked = self.trade.ticked.len();
-            if ticked > 0 {
-                ui.label(RichText::new(format!("Only the {ticked} ticked")).size(12.0).color(pal.accent));
-            }
-        });
-        if let Some(kind) = bulk {
-            self.open_bulk(kind);
-        }
-    }
-
-    /// The bottom panel, as MetaTrader's Toolbox: open positions and past deals.
-    pub(super) fn trade_panel(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let folded = self.state.folded.trade;
-        let account = self.trade.account.clone();
-        // Low and tight, so the rows get the height.
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.spacing_mut().interact_size.y = ROW;
-        ui.spacing_mut().button_padding = vec2(8.0, 3.0);
-        // Line 1: what you are trading and what it is worth now.
-        ui.horizontal_wrapped(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            if ui.selectable_label(!self.trade.history, format!("{}  Trade {}", icon::BRIEFCASE, self.trade.positions.len())).clicked() {
-                self.trade.history = false;
-            }
-            if ui.selectable_label(self.trade.history, format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE)).clicked() {
-                self.trade.history = true;
-            }
-            ui.add_space(10.0);
-            let ends = self.head_width();
-            let Some(a) = &account else {
-                ui.label(RichText::new(if self.trade.prefs.mt5.any() { "MetaTrader 5 not connected" } else { "MetaTrader 5 is off in Settings" }).color(pal.mute));
-                ui.add_space((ui.available_size_before_wrap().x - ends).max(0.0));
-                self.head_buttons(ui, pal, openview::tiles::Card::Trade);
-                return;
-            };
-            let kind = if a.demo { RichText::new("Demo").size(12.0).color(pal.mute) } else { RichText::new(format!("{}  Real money", icon::SEAL_WARNING)).font(bold(12.0)).color(pal.down) };
-            ui.label(kind).on_hover_text(format!("{} on {}", a.login, a.server));
-            ui.add_space(6.0);
-            let tone = if a.profit.abs() < 0.005 { pal.mute } else if a.profit > 0.0 { pal.up } else { pal.down };
-            let (balance, free) = (openview::core::money(a.balance), openview::core::money(a.free));
-            let mut all = format!("Balance {balance} {cur}\nFree margin {free} {cur}", cur = a.currency);
-            if a.ping > 0.0 {
-                all += &format!("\nTime to your broker {:.0} ms", a.ping);
-            }
-            ui.label(figure(pal, "Profit", &format!("{} {}", money(a.profit), a.currency), tone, 14.0)).on_hover_text(&all);
-            ui.add_space(6.0);
-            ui.label(figure(pal, "Equity", &openview::core::money(a.equity), pal.ink, 12.5)).on_hover_text(&all);
-            let mut on = self.trade.one_click();
-            let text = format!("{}  One-click {}", icon::LIGHTNING, if on { "on" } else { "off" });
-            let toggle = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), bold(12.0), pal.ink)).size().x + 16.0 + ends;
-            // The rest only where it fits on this line; hovering Profit or Equity always has it.
-            let ping = if a.ping > 0.0 { format!("{:.0} ms", a.ping) } else { String::new() };
-            for (name, value) in [("Balance", balance), ("Free", free), ("Ping", ping)] {
-                if value.is_empty() {
-                    continue;
-                }
-                let job = figure(pal, name, &value, pal.ink, 12.5);
-                let wide = ui.fonts_mut(|f| f.layout_job(job.clone())).size().x;
-                if wide + toggle + 24.0 <= ui.available_size_before_wrap().x {
-                    ui.add_space(6.0);
-                    ui.label(job);
-                }
-            }
-            let gap = ui.available_size_before_wrap().x - toggle - 2.0;
-            if gap > 0.0 {
-                ui.add_space(gap);
-            }
-            let res = ui.toggle_value(&mut on, RichText::new(text).font(bold(12.0))).on_hover_text("On: every button acts on one press, with no confirmation box. You read a warning first. It switches off when the MetaTrader account changes.");
-            if res.changed() {
-                self.trade.want_one_click(on);
-            }
-            self.head_buttons(ui, pal, openview::tiles::Card::Trade);
-        });
-        if folded {
-            return;
-        }
-        if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
-            egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{}  {why}", icon::WARNING)).font(bold(12.0)).color(AMBER));
-            });
-        }
-        // Line 2: the actions, or the period and its totals.
-        if self.trade.history {
-            let before = self.trade.days;
-            let (mut sum, mut wins, mut losses, mut lots) = (0.0, 0, 0, 0.0);
-            for d in &self.trade.deals {
-                let total = d.profit + d.commission + d.swap;
-                sum += total;
-                lots += d.volume;
-                if !d.entry {
-                    wins += u32::from(total > 0.0);
-                    losses += u32::from(total < 0.0);
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                for (days, label) in [(1, format!("{}  Today", icon::SUN)), (7, format!("{}  Week", icon::CALENDAR_BLANK)), (30, format!("{}  Month", icon::CALENDAR_DOTS)), (365, format!("{}  Year", icon::CALENDAR_STAR))] {
-                    ui.selectable_value(&mut self.trade.days, days, label);
-                }
-                ui.add_space(10.0);
-                let color = if sum < 0.0 { pal.down } else { pal.up };
-                ui.label(figure(pal, "Total for this period", &money(sum), color, 14.0));
-                ui.add_space(10.0);
-                ui.label(RichText::new(format!("{} deals · {:.2} lots · {wins} won · {losses} lost", self.trade.deals.len(), lots)).color(pal.mute).size(12.0));
-            });
-            if before != self.trade.days {
-                self.feeds.history(self.trade.days);
-            }
-        } else {
-            self.action_bar(ui, pal);
-        }
-        ui.add_space(2.0);
-        let mut ask = None;
-        let mut show = None;
-        let mut one = None;
-        let mut splitting = None;
-        // A narrow card drops the columns that matter least; below this width it scrolls sideways.
-        let avail = ui.available_width().max(420.0);
-        // Only the rows in view are drawn.
-        let table = egui::ScrollArea::vertical().id_salt(("trade-rows", self.trade.history)).auto_shrink([false, false]);
-        if self.trade.history {
-            let (all, when_too) = (avail > 660.0, avail > 480.0);
-            let at = |shown: bool, share: f32| if shown { share } else { 0.0 };
-            let w = widths(avail, &[at(when_too, 1.3), 1.1, at(all, 1.1), 0.7, at(all, 0.8), 0.7, 1.0, at(all, 1.0), 1.1]);
-            line(ui, 18.0, &w, |ui, k| {
-                head(ui, pal, ["Time", "Symbol", "Ticket", "Side", "Deal", "Volume", "Price", "Result", "Profit"][k]);
-            });
-            let n = self.trade.deals.len();
-            table.show_rows(ui, ROW, n, |ui, rows| {
-                for i in rows {
-                    // Newest first.
-                    let d = &self.trade.deals[n - 1 - i];
-                    let total = d.profit + d.commission + d.swap;
-                    line(ui, ROW, &w, |ui, k| {
-                        let number = |ui: &mut egui::Ui, text: String| _ = ui.label(RichText::new(text).font(mono(12.0)));
-                        let quiet = |ui: &mut egui::Ui, text: &str| _ = ui.label(RichText::new(text).size(12.0).color(pal.mute));
-                        match k {
-                            0 => number(ui, when(d.time)),
-                            1 => _ = ui.horizontal(|ui| {
-                                self.marks.mt5(ui, &self.trade.specs, &d.symbol);
-                                ui.label(RichText::new(&d.symbol).font(bold(12.0)));
-                            }),
-                            2 => _ = ui.label(RichText::new(d.ticket.to_string()).font(mono(12.0)).color(pal.mute)),
-                            3 => badge(ui, if d.buy { "BUY" } else { "SELL" }, theme::side_text(d.buy, ui.visuals().dark_mode)),
-                            4 => quiet(ui, if d.entry { "Opened" } else { "Closed" }),
-                            5 => number(ui, lots(d.volume)),
-                            6 => number(ui, price(d.price)),
-                            7 => {
-                                if !d.entry && total != 0.0 {
-                                    quiet(ui, if total > 0.0 { "Win" } else { "Loss" });
-                                }
-                            }
-                            _ => {
-                                let color = if total.abs() < 0.005 { pal.mute } else if total < 0.0 { pal.down } else { pal.up };
-                                ui.label(RichText::new(money(total)).font(mono(12.0)).color(color));
-                            }
-                        }
-                    });
-                }
-            });
-        } else if self.trade.positions.is_empty() {
-            ui.label(RichText::new("No open positions. Pick a MetaTrader symbol and press Buy or Sell on the chart.").color(pal.mute));
-        } else {
-            // Narrow windows drop the ticket and time first, then the stops, then the prices,
-            // and keep three of the five row buttons in a menu. Side, Profit and Close stay.
-            let at = |width: f32, share: f32| if avail > width { share } else { 0.0 };
-            let every = avail > 720.0;
-            let currency = account.as_ref().map_or("", |a| a.currency.as_str());
-            let tools = if every { 5.0 * ROW + 16.0 } else { 3.0 * ROW + 8.0 };
-            // The tick box, Buy or Sell and the row buttons keep a fixed width; the figures share the rest.
-            let side = 44.0;
-            let mut w = widths(avail - ROW - side - tools - 16.0, &[1.4, at(1100.0, 1.0), at(1000.0, 1.1), 0.7, at(560.0, 0.9), at(660.0, 1.9), at(660.0, 1.9), at(620.0, 0.9), 1.1]);
-            w.insert(0, ROW);
-            w.insert(4, side);
-            w.push(tools);
-            line(ui, 18.0, &w, |ui, k| {
-                head(ui, pal, ["", "Symbol", "Ticket", "Time", "Type", "Volume", "Price", "S / L", "T / P", "Current", "Profit", ""][k]);
-            });
-            table.show_rows(ui, ROW, self.trade.positions.len(), |ui, rows| {
-                for i in rows {
-                    let p = &self.trade.positions[i];
-                    let total = p.profit + p.swap;
-                    let per_unit = self.trade.values.get(&p.symbol).copied().unwrap_or(0.0);
-                    let spec = self.trade.specs.get(&p.symbol).cloned().unwrap_or_default();
-                    let waiting = self.trade.sent.values().any(|s| s.ticket == p.ticket);
-                    line(ui, ROW, &w, |ui, k| {
-                        let number = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).font(mono(12.0)));
-                        if waiting {
-                            ui.disable();
-                        }
-                        match k {
-                            0 => {
-                                let mut on = self.trade.ticked.contains(&p.ticket);
-                                let res = ui.checkbox(&mut on, "");
-                                res.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !waiting, on, format!("Select {} {}", p.symbol, p.ticket)));
-                                if res.changed() {
-                                    if on {
-                                        self.trade.ticked.insert(p.ticket);
-                                    } else {
-                                        self.trade.ticked.remove(&p.ticket);
-                                    }
-                                }
-                            }
-                            1 => {
-                                ui.horizontal(|ui| {
-                                    self.marks.mt5(ui, &self.trade.specs, &p.symbol);
-                                    let name = RichText::new(&p.symbol).color(ui.visuals().hyperlink_color);
-                                    if ui.add(egui::Button::new(name).frame(false).truncate()).on_hover_text(format!("Show {} on the chart", p.symbol)).clicked() {
-                                        show = Some(p.symbol.clone());
-                                    }
-                                });
-                            }
-                            2 => _ = number(ui, p.ticket.to_string()),
-                            3 => _ = number(ui, when(p.time)),
-                            4 => badge(ui, if p.buy { "BUY" } else { "SELL" }, theme::side_text(p.buy, ui.visuals().dark_mode)),
-                            5 => _ = number(ui, lots(p.volume)),
-                            6 => _ = number(ui, price(p.open)),
-                            7 | 8 => {
-                                let at = if k == 7 { p.sl } else { p.tp };
-                                if at > 0.0 {
-                                    // The price, and beside it what the position makes if it hits.
-                                    let gain = (per_unit > 0.0).then(|| gain_at(p.open, p.buy, p.volume, per_unit, at));
-                                    let text = worth(at, gain, currency);
-                                    let font = super::home::fit(ui.painter(), &text, mono(12.0), ui.available_width());
-                                    let mut job = egui::text::LayoutJob::default();
-                                    let (level, rest) = text.split_once(" · ").map_or((text.as_str(), String::new()), |(a, b)| (a, format!(" · {b}")));
-                                    job.append(level, 0.0, egui::TextFormat { font_id: font.clone(), color: ui.visuals().text_color(), ..Default::default() });
-                                    job.append(&rest, 0.0, egui::TextFormat { font_id: font, color: if gain.is_some_and(|g| g < 0.0) { pal.down } else { pal.up }, ..Default::default() });
-                                    ui.label(job).on_hover_text(format!("{text} if it hits, an estimate"));
-                                } else {
-                                    number(ui, "-".into());
-                                }
-                            }
-                            9 => _ = number(ui, price(p.now)),
-                            10 if waiting => badge(ui, "SENDING", pal.accent),
-                            // An amount gets smaller before it is cut.
-                            10 => {
-                                let text = money(total);
-                                let font = super::home::fit(ui.painter(), &text, mono(12.5), ui.available_width());
-                                ui.label(RichText::new(text).font(font).color(if total >= 0.0 { pal.up } else { pal.down }));
-                            }
-                            // Laid out from the right edge, so the last button sits flush against it.
-                            _ => _ = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.spacing_mut().button_padding = vec2(4.0, 2.0);
-                                if tool(ui, icon::X, "Close position", &p.symbol, true, false) {
-                                    ask = Some(Ask::Close(p.ticket));
-                                }
-                                let armed = self.trade.prefs.splits.contains_key(&p.ticket);
-                                let halves = half(p.volume, &spec).is_some();
-                                if every {
-                                    if tool(ui, icon::STAIRS, "Split take profit", &p.symbol, true, armed) {
-                                        splitting = Some(p.ticket);
-                                    }
-                                    if tool(ui, icon::ARROWS_LEFT_RIGHT, "Reverse", &p.symbol, true, false) {
-                                        one = Some((Bulk::Reverse, p.ticket));
-                                    }
-                                    if tool(ui, icon::DIVIDE, "Close half", &p.symbol, halves, false) {
-                                        one = Some((Bulk::Half, p.ticket));
-                                    }
-                                }
-                                if tool(ui, icon::PENCIL_SIMPLE, "Stop loss and take profit", &p.symbol, true, false) {
-                                    ask = Some(Ask::Modify { ticket: p.ticket, sl: p.sl, tp: p.tp });
-                                }
-                                if !every {
-                                    let more = ui.menu_button(icon::DOTS_THREE, |ui| {
-                                        if ui.button(format!("{}  Split take profit", icon::STAIRS)).clicked() {
-                                            splitting = Some(p.ticket);
-                                        }
-                                        if ui.button(format!("{}  Reverse", icon::ARROWS_LEFT_RIGHT)).clicked() {
-                                            one = Some((Bulk::Reverse, p.ticket));
-                                        }
-                                        if ui.add_enabled(halves, egui::Button::new(format!("{}  Close half", icon::DIVIDE))).clicked() {
-                                            one = Some((Bulk::Half, p.ticket));
-                                        }
-                                    });
-                                    named(more.response.on_hover_text("More"), &format!("More for {}", p.symbol));
-                                }
-                            }),
-                        }
-                    });
-                }
-            });
-        }
-        if let Some(a) = ask {
-            // Editing stops always opens the box, one-click or not.
-            if let Ask::Modify { ticket, sl, tp } = a {
-                let symbol = self.trade.positions.iter().find(|p| p.ticket == ticket).map(|p| p.symbol.clone()).unwrap_or_default();
-                let (sl_text, tp_text, in_money) = self.stop_texts(ticket, sl, tp);
-                self.trade.ticket = Some(Ticket { order: Order::Modify { ticket, sl, tp }, title: format!("Change stops on {symbol}"), sl: sl_text, tp: tp_text, volume: 0.0, in_money, fixed: false });
-            } else {
-                let _ = self.request(a);
-            }
-        }
-        if let Some((kind, ticket)) = one {
-            self.bulk_or_run(BulkBox { kind, tickets: vec![ticket], symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
-        }
-        if let Some(ticket) = splitting {
-            self.trade.split = Some((ticket, Default::default()));
-        }
-        if let Some(s) = show {
-            self.set_symbol(Symbol::new(Source::Mt5, &s));
         }
     }
 
@@ -1777,7 +1456,7 @@ impl App {
         if !self.trade.prefs.agent_trade {
             return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
         }
-        if self.trade.ticket.is_some() || self.trade.bulk.is_some() {
+        if self.trade.ticket.is_some() || self.trade.bulk.is_some() || self.trade.edit.is_some() {
             return Err("an order box is already open in OpenView; the person has to confirm or cancel it first".into());
         }
         Ok(())
@@ -1809,7 +1488,7 @@ impl App {
                 let (sl, tp) = (level("sl", 0.0), level("tp", 0.0));
                 let entry = self.books.get(&Symbol::new(Source::Mt5, &symbol)).map_or(0.0, |&(bid, ask)| if buy { ask } else { bid });
                 check_stops(buy, entry, sl, tp)?;
-                Ask::Open { symbol, buy, volume: Some(volume), sl, tp }
+                Ask::Open { symbol, buy, volume: Some(volume), sl, tp, deviation: None }
             }
             "close" => Ask::Close(ticket()?),
             "modify" => {
@@ -1908,7 +1587,7 @@ impl App {
         }
         let n = chosen.len();
         let at_once = self.trade.one_click();
-        self.bulk_or_run(BulkBox { kind, tickets: chosen.iter().map(|p| p.ticket).collect(), symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money });
+        self.bulk_or_run(BulkBox { kind, tickets: chosen.iter().map(|p| p.ticket).collect(), symbol: None, side: None, sl: String::new(), tp: String::new(), in_money: self.trade.prefs.in_money, set: false });
         Ok(if at_once { format!("sent for {n} position(s)") } else { format!("waiting for your confirmation on screen: {n} position(s)") })
     }
 }
@@ -1969,7 +1648,7 @@ mod tests {
     #[test]
     fn a_reverse_counts_once_and_never_reopens_what_was_gone() {
         let mut t = waiting("reversed", 2);
-        let open = || Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 0.3, sl: 0.0, tp: 0.0 };
+        let open = || Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 0.3, sl: 0.0, tp: 0.0, deviation: None };
         t.after.insert(1, open());
         t.after.insert(2, open());
         let (text, next) = t.answered(1, true, "");
@@ -2010,6 +1689,16 @@ mod tests {
         assert_eq!(pick(&all, Bulk::CloseAll, &HashSet::from([3])), [3]);
         // A ticked position that has since closed does not limit the rest to nothing.
         assert_eq!(pick(&all, Bulk::CloseAll, &HashSet::from([9])), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_question_says_what_it_is_about() {
+        let all = [Position { symbol: "XAUUSD".into(), ..p(1, 0.0, 0.0) }, Position { symbol: "XAUUSD".into(), ..p(2, 0.0, 0.0) }, Position { symbol: "EURUSD".into(), buy: false, ..p(3, 0.0, 0.0) }];
+        let say = |kind, tickets: &[u64]| BulkBox::of(kind, tickets.to_vec(), &all).title();
+        assert_eq!(say(Bulk::CloseAll, &[1, 2]), "Close all XAUUSD buys");
+        assert_eq!(say(Bulk::Reverse, &[1, 2]), "Reverse all XAUUSD buys");
+        assert_eq!(say(Bulk::Half, &[3]), "Close half EURUSD sell");
+        assert_eq!(say(Bulk::Breakeven, &[1, 3]), "Breakeven all positions");
     }
 
     #[test]

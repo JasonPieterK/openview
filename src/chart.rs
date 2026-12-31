@@ -189,6 +189,8 @@ pub struct Trade {
     pub currency: String,
     /// Limit and stop orders waiting at the broker.
     pub resting: Vec<openview::mt5::Resting>,
+    /// The order being filled in.
+    pub draft: Vec<crate::app::trade::Draft>,
 }
 
 pub struct Ctx<'a> {
@@ -1018,10 +1020,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         };
         if cx.trade.is_some() {
             if item(ui, icon::ARROW_UP, "Buy at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0 }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: true, volume: None, sl: 0.0, tp: 0.0, deviation: None }));
             }
             if item(ui, icon::ARROW_DOWN, "Sell at market".into()) {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0 }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy: false, volume: None, sl: 0.0, tp: 0.0, deviation: None }));
             }
             ui.separator();
         }
@@ -1388,6 +1390,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
         }
     }
     list.extend(level_tags);
+    if let Some(t) = cx.trade.as_ref().filter(|_| view.replay.is_none() && set.trading.positions) {
+        for d in t.draft.iter().filter(|d| inside(d.at)) {
+            let y = scale.y(d.at);
+            extras::stroked(&painter, vec![pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(1.0, d.color), 1);
+            list.push(Tag { y, text: label(d.at), name: d.name.to_string(), fill: d.color, ink: canvas::ink_on(d.color) });
+        }
+        for (v, fill) in trade_lines::marks(t, pal, |v| scale.y(v)).into_iter().filter(|m| inside(m.0)) {
+            list.push(Tag { y: scale.y(v), text: label(v), name: String::new(), fill, ink: canvas::ink_on(fill) });
+        }
+    }
     let on_axis = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p) && !main.contains(p) && (axis.x_range().contains(p.x)));
     let finger = crate::kit::finger();
     let mut top = main.top();
@@ -1695,8 +1707,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if let Some(p) = hover {
         let i = index_at(p.x).round();
         let px = x(i);
-        paint.cursor.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
-        paint.cursor.draw(&painter, pos2(plot.left(), p.y), pos2(plot_right, p.y));
+        if !(cx.trade.is_some() && trade_lines::busy(&ctx, cx.index, p)) {
+            paint.cursor.draw(&painter, pos2(px, plot.top()), pos2(px, plot.bottom()));
+            paint.cursor.draw(&painter, pos2(plot.left(), p.y), pos2(plot_right, p.y));
+        }
         if i >= 0.0 && (i as usize) < n {
             hovered_index = i as usize;
         }
@@ -1746,7 +1760,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
                 actions.push(Action::Volume(v));
             }
             if let Some(buy) = done.order {
-                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy, volume: None, sl: 0.0, tp: 0.0 }));
+                actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy, volume: None, sl: 0.0, tp: 0.0, deviation: None }));
             }
             // It stops at the edges, so the pointer's own way is kept apart.
             if let Some(by) = done.moved {

@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 import MetaTrader5 as mt5
 
 MAGIC = 560142
+# Points the price may move against a market order that names no limit of its own.
+DEVIATION = 20
 FRAMES = {
     60: "M1", 120: "M2", 180: "M3", 240: "M4", 300: "M5", 360: "M6", 600: "M10", 720: "M12", 900: "M15",
     1200: "M20", 1800: "M30", 3600: "H1", 7200: "H2", 10800: "H3", 14400: "H4", 21600: "H6", 28800: "H8",
@@ -182,6 +184,16 @@ def per_unit(symbol, ask):
     return -got / move if got is not None and got < 0 else 0.0
 
 
+def margin(symbol, buy, volume, price):
+    """The margin an order would take, or None when the terminal cannot say."""
+    if not price:
+        tick = mt5.symbol_info_tick(symbol)
+        price = (tick.ask if buy else tick.bid) if tick is not None else 0
+    if not price:
+        return None
+    return mt5.order_calc_margin(mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL, symbol, float(volume), float(price))
+
+
 def positions():
     return [{
         "ticket": p.ticket, "symbol": p.symbol, "buy": p.type == 0, "volume": p.volume,
@@ -199,6 +211,7 @@ def resting():
     return [{
         "ticket": o.ticket, "symbol": o.symbol, "buy": kinds[o.type][0], "stop": kinds[o.type][1],
         "volume": o.volume_current, "price": o.price_open, "sl": o.sl, "tp": o.tp, "magic": o.magic,
+        "time": int(getattr(o, "time_setup", 0)),
     } for o in (mt5.orders_get() or []) if o.type in kinds]
 
 
@@ -235,7 +248,7 @@ def send(request, info):
     return answer(result)
 
 
-def market(symbol, buy, volume, position=None, sl=0.0, tp=0.0):
+def market(symbol, buy, volume, position=None, sl=0.0, tp=0.0, deviation=None):
     info = mt5.symbol_info(symbol)
     tick = mt5.symbol_info_tick(symbol)
     if info is None or tick is None:
@@ -243,7 +256,7 @@ def market(symbol, buy, volume, position=None, sl=0.0, tp=0.0):
     request = {
         "action": mt5.TRADE_ACTION_DEAL, "symbol": symbol, "volume": float(volume),
         "type": mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL,
-        "price": tick.ask if buy else tick.bid, "deviation": 20, "magic": MAGIC,
+        "price": tick.ask if buy else tick.bid, "deviation": DEVIATION if deviation is None else int(deviation), "magic": MAGIC,
         "comment": "OpenView", "type_time": mt5.ORDER_TIME_GTC,
     }
     if position is not None:
@@ -329,7 +342,7 @@ def trade(q):
     cmd = q["cmd"]
     if cmd == "order":
         mt5.symbol_select(q["symbol"], True)
-        return market(q["symbol"], q["side"] == "buy", q["volume"], sl=q.get("sl", 0), tp=q.get("tp", 0))
+        return market(q["symbol"], q["side"] == "buy", q["volume"], sl=q.get("sl", 0), tp=q.get("tp", 0), deviation=q.get("deviation"))
     if cmd == "pending":
         return pending(q)
     if cmd == "move":
@@ -531,6 +544,9 @@ class Bridge:
             self.next_slow = 0.0
         elif cmd == "refresh":
             self.next_slow = 0.0
+        elif cmd == "cost":
+            got = margin(q["symbol"], q["side"] == "buy", q["volume"], q.get("price")) if self.up else None
+            emit("cost", symbol=q["symbol"], side=q["side"], volume=q["volume"], margin=got)
 
 
 class History:

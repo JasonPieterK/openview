@@ -101,16 +101,18 @@ fn gold() -> String {
 
 /// By the person or an agent. The chart, the pad, the menus, the tables and the drags all ask
 /// through `request`; the boxes confirm through `send_order`, `send_stops` and `send_bulk`.
-const ASKED: [Path; 27] = [
-    ("open", |a| _ = a.request(Ask::Open { symbol: gold(), buy: true, volume: None, sl: 0.0, tp: 0.0 })),
+const ASKED: [Path; 29] = [
+    ("open", |a| _ = a.request(Ask::Open { symbol: gold(), buy: true, volume: None, sl: 0.0, tp: 0.0, deviation: None })),
     ("pending", |a| _ = a.request(Ask::Pending { symbol: gold(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 0.0, tp: 0.0 })),
     ("cancel", |a| _ = a.request(Ask::Cancel(9))),
     ("move", |a| _ = a.request(Ask::Move { ticket: 9, price: 1910.0, stop: false })),
     ("close", |a| _ = a.request(Ask::Close(1))),
-    ("reverse", |a| _ = a.request(Ask::Reverse(1))),
+    ("reverse", |a| _ = a.request(Ask::Reverse(vec![1]))),
+    ("close many", |a| _ = a.request(Ask::CloseMany(vec![1, 2]))),
+    ("drop stop", |a| _ = a.request(Ask::Drop { tickets: vec![1], stop: true })),
     ("modify", |a| _ = a.request(Ask::Modify { ticket: 1, sl: 1990.0, tp: 0.0 })),
     ("stops", |a| _ = a.request(Ask::Stops { tickets: vec![1, 2], sl: Some(1990.0), tp: None })),
-    ("box confirmed", |a| _ = a.send_order(Order::Market { symbol: gold(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0 })),
+    ("box confirmed", |a| _ = a.send_order(Order::Market { symbol: gold(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation: None })),
     ("stops confirmed", |a| a.send_stops(&[(1, 1990.0, 0.0)])),
     ("bulk confirmed", |a| {
         let all = a.trade.positions.clone();
@@ -201,7 +203,7 @@ fn the_last_gate_holds_by_itself() {
     use openview::mt5::{LOCKED, TRADING_OFF};
     let (mut feeds, sent) = Feeds::probe();
     let orders = [
-        Order::Market { symbol: gold(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0 },
+        Order::Market { symbol: gold(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation: None },
         Order::Close { ticket: 1, volume: 0.0 },
         Order::Modify { ticket: 1, sl: 0.0, tp: 0.0 },
         Order::Pending { symbol: gold(), buy: true, stop: false, volume: 0.1, price: 1.0, sl: 0.0, tp: 0.0 },

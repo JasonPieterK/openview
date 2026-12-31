@@ -1,20 +1,23 @@
-//! Open positions on a chart: entry, stop and target lines with their money, thinner as
-//! they grow in number. Ones that would lie on each other share a line and a tag, which
-//! opens into a list.
+//! Open positions on a chart. Each side has one line at its average price with a tag: lots,
+//! what it has won, and a close button. Beside it wait the tags that pull out a stop or a
+//! target; once set, those have a line and a tag of their own with what they bring.
 
 use crate::app::trade::{cash, gain_at, lots, Ask};
 use crate::canvas::label as price;
 use crate::chart::Trade;
-use crate::theme::{mono, ui_font, Palette};
-use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, Pos2, Rect, Sense, Stroke};
+use crate::theme::{self, bold, mono, ui_font, Palette};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind};
 use egui_phosphor::regular as icon;
 use openview::mt5::Position;
+use openview::sides::{self, beyond};
 
 /// Tags are this high, and lines closer than `NEAR` share one.
-const TAG: f32 = 18.0;
-const NEAR: f32 = 20.0;
-/// Room for the arrow on a shared tag.
-const ARROW: f32 = 12.0;
+fn high() -> f32 {
+    if crate::kit::finger() { 32.0 } else { 20.0 }
+}
+const NEAR: f32 = 22.0;
+/// How often the dots of an unset stop's tag repeat.
+const DOTS: f32 = 3.0;
 
 pub struct Place<'a> {
     pub painter: &'a egui::Painter,
@@ -22,22 +25,28 @@ pub struct Place<'a> {
     /// The price pane without its axis.
     pub main: Rect,
     pub index: usize,
-    /// No room for prices on the tags.
+    /// No room for long tags.
     pub narrow: bool,
     pub set: openview::chart_set::TradingSet,
     /// Where the tags end: left of the plus button, when that is on.
     pub right: f32,
 }
 
-/// What a position has won, as the settings say it: money, percent of the price, or both.
+/// What positions have won, as the settings say it: money, percent of the price, or both.
 fn gained(all: &[&Position], total: f64, currency: &str, way: u8) -> String {
     let volume: f64 = all.iter().map(|p| p.volume).sum();
     let percent = all.iter().map(|p| (p.now / p.open - 1.0) * if p.buy { 100.0 } else { -100.0 } * p.volume).sum::<f64>() / volume.max(1e-9);
     match way {
         1 => format!("{percent:+.2}%"),
-        2 => format!("{} ({percent:+.2}%)", cash(total, currency)),
-        _ => cash(total, currency),
+        2 => format!("{} ({percent:+.2}%)", won(total, currency)),
+        _ => won(total, currency),
     }
+}
+
+/// "+7,364.58 USD"
+fn won(v: f64, currency: &str) -> String {
+    let text = openview::core::money(v);
+    format!("{}{text} {currency}", if v >= 0.005 { "+" } else { "" }).trim_end().to_string()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -47,7 +56,6 @@ enum Kind {
     Target,
 }
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Entry, Kind::Stop, Kind::Target];
     fn value(self, p: &Position) -> f64 {
         match self {
             Kind::Entry => p.open,
@@ -57,21 +65,31 @@ impl Kind {
     }
     fn name(self) -> &'static str {
         match self {
-            Kind::Entry => "",
+            Kind::Entry => "Position",
             Kind::Stop => "SL",
             Kind::Target => "TP",
         }
     }
+    fn color(self, buy: bool, pal: Palette) -> Color32 {
+        match self {
+            Kind::Entry => theme::side(buy),
+            // Orange, so that it is not taken for a sell.
+            Kind::Stop if pal.bg.r() > 128 => Color32::from_rgb(0xB4, 0x53, 0x09),
+            Kind::Stop => Color32::from_rgb(0xFF, 0x98, 0x00),
+            Kind::Target => pal.up,
+        }
+    }
 }
 
-/// Positions whose lines are drawn as one.
+/// Positions of one side whose lines are drawn as one.
 struct Group<'a> {
     kind: Kind,
     all: Vec<&'a Position>,
+    level: f64,
     y: f32,
 }
 
-/// A line the person is dragging: what it was when they took hold of it, and where it is.
+/// A line the person is dragging: what it sets, for which positions, and where it is.
 #[derive(Clone)]
 struct Held {
     kind: Kind,
@@ -103,18 +121,12 @@ fn joined(ys: &[f32], near: f32) -> Vec<(Vec<usize>, f32)> {
     }
 }
 
-/// Width and strength of a line among `count` open positions: full up to 3, least from 20.
-fn weight(count: usize) -> (f32, f32) {
-    let k = ((count as f32 - 3.0) / 17.0).clamp(0.0, 1.0);
-    (1.2 - 0.7 * k, 1.0 - 0.6 * k)
-}
-
 /// The rects of tags `sizes` wide at heights `ys`, right-aligned at `right`: one that would
 /// cover an earlier one moves left of it.
 fn columns(ys: &[f32], sizes: &[f32], right: f32) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
     for (&y, &w) in ys.iter().zip(sizes) {
-        let mut r = Rect::from_min_size(pos2(right - w, y - TAG / 2.0), vec2(w, TAG));
+        let mut r = Rect::from_min_size(pos2(right - w, y - high() / 2.0), vec2(w, high()));
         while let Some(o) = out.iter().find(|o| o.expand2(vec2(3.0, 0.0)).intersects(r)) {
             r = r.translate(vec2(o.left() - 4.0 - r.right(), 0.0));
         }
@@ -123,41 +135,89 @@ fn columns(ys: &[f32], sizes: &[f32], right: f32) -> Vec<Rect> {
     out
 }
 
-/// What all of them win at `level`, in the account's money. None until the terminal has valued the symbol.
-fn money(all: &[&Position], per_unit: f64, level: impl Fn(&Position) -> f64) -> Option<f64> {
-    (per_unit > 0.0).then(|| all.iter().map(|p| gain_at(p.open, p.buy, p.volume, per_unit, level(p))).sum())
+
+/// Lots with the sign of the order they are: a sell is below 0, and so is what closes a buy.
+fn signed(all: &[&Position], kind: Kind) -> String {
+    let volume: f64 = all.iter().map(|p| p.volume).sum();
+    let buy = all.first().is_some_and(|p| p.buy);
+    format!("{}{}", if buy == (kind == Kind::Entry) { "" } else { "−" }, lots(volume))
 }
 
-/// "3 Buy", or "5 trades" when both ways are among them.
+/// "Buy", or "3 Buy".
 fn count(all: &[&Position]) -> String {
-    let side = |b: bool| if b { "Buy" } else { "Sell" };
-    match all {
-        [one] => side(one.buy).to_string(),
-        [first, rest @ ..] if rest.iter().all(|p| p.buy == first.buy) => format!("{} {}", all.len(), side(first.buy)),
-        _ => format!("{} trades", all.len()),
-    }
-}
-
-/// The words on a tag; `moved` is the price it is being dragged to.
-fn words(g: &Group, t: &Trade, narrow: bool, way: u8, moved: Option<f64>) -> String {
-    let result = |v: f64| cash(v, &t.currency);
-    if g.kind == Kind::Entry {
-        let volume: f64 = g.all.iter().map(|p| p.volume).sum();
-        let total: f64 = g.all.iter().map(|p| p.profit + p.swap).sum();
-        return format!("{} {}   {}", count(&g.all), lots(volume), gained(&g.all, total, &t.currency, way));
-    }
-    let many = if g.all.len() > 1 { format!(" ×{}", g.all.len()) } else { String::new() };
-    let first = g.kind.value(g.all[0]);
-    // One price only where they all share it.
-    let at = moved.or(g.all.iter().all(|p| g.kind.value(p) == first).then_some(first));
-    let gain = money(&g.all, t.per_unit, |p| moved.unwrap_or(g.kind.value(p)));
-    let parts: Vec<String> = at.filter(|_| !narrow || gain.is_none()).map(price).into_iter().chain(gain.map(result)).collect();
-    format!("{}{many} {}", g.kind.name(), parts.join(" · "))
+    let side = if all.first().is_some_and(|p| p.buy) { "Buy" } else { "Sell" };
+    if all.len() == 1 { side.into() } else { format!("{} {side}", all.len()) }
 }
 
 /// Which stop an entry line dragged to `to` sets: the target on the winning side.
 fn pulled(buy: bool, open: f64, to: f64) -> Kind {
     if (to > open) == buy { Kind::Target } else { Kind::Stop }
+}
+
+/// `at` where the broker takes it: a stop or target never crosses the price now.
+fn held_back(kind: Kind, buy: bool, now: f64, at: f64) -> f64 {
+    if kind == Kind::Entry || beyond(buy, kind == Kind::Stop, now, at) { at } else { now }
+}
+
+/// The lines of all positions: for each side its average, then its stops and its targets,
+/// those at one price or near each other taken together.
+fn lines<'a>(all: &'a [Position], y: &impl Fn(f64) -> f32) -> Vec<Group<'a>> {
+    let mut out = Vec::new();
+    for buy in [true, false] {
+        let mine: Vec<&Position> = all.iter().filter(|p| p.buy == buy).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let level = sides::joined(&mine).open;
+        for kind in [Kind::Stop, Kind::Target] {
+            let set: Vec<&Position> = mine.iter().copied().filter(|p| kind.value(p) > 0.0).collect();
+            let ys: Vec<f32> = set.iter().map(|p| y(kind.value(p))).collect();
+            out.extend(joined(&ys, NEAR).into_iter().map(|(who, y)| {
+                let all: Vec<&Position> = who.into_iter().map(|i| set[i]).collect();
+                let volume: f64 = all.iter().map(|p| p.volume).sum();
+                Group { kind, level: all.iter().map(|p| kind.value(p) * p.volume).sum::<f64>() / volume.max(1e-9), all, y }
+            }));
+        }
+        out.push(Group { kind: Kind::Entry, y: y(level), level, all: mine });
+    }
+    out
+}
+
+/// The prices of those lines and their colours, for the scale.
+pub fn marks(t: &Trade, pal: Palette, y: impl Fn(f64) -> f32) -> Vec<(f64, Color32)> {
+    lines(&t.positions, &y).iter().map(|g| (g.level, g.kind.color(g.all[0].buy, pal))).collect()
+}
+
+/// A tag's parts from left to right: lots, result, close.
+struct Tag {
+    lots: std::sync::Arc<egui::Galley>,
+    result: std::sync::Arc<egui::Galley>,
+    close: bool,
+}
+
+impl Tag {
+    fn wide(&self) -> f32 {
+        self.lots.size().x + 16.0 + if self.result.size().x > 0.0 { self.result.size().x + 14.0 } else { 0.0 } + if self.close { high() + 2.0 } else { 0.0 }
+    }
+    /// Where each part is in `r`.
+    fn parts(&self, r: Rect) -> [Rect; 3] {
+        let a = r.left() + self.lots.size().x + 16.0;
+        let b = if self.close { r.right() - high() - 2.0 } else { r.right() };
+        let part = |from: f32, to: f32| Rect::from_x_y_ranges(from..=to, r.y_range());
+        [part(r.left(), a), part(a, b), part(b, r.right())]
+    }
+}
+
+/// A rounded box of dots, as the outline of what is not there yet.
+fn dotted(painter: &egui::Painter, r: Rect, color: Color32) {
+    let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    painter.extend(egui::Shape::dotted_line(&path, color, DOTS, 0.8));
+}
+
+/// Whether the pointer is on a tag or drags a line, so that the cross would only be in the way.
+pub fn busy(ctx: &egui::Context, index: usize, pointer: Pos2) -> bool {
+    let id = egui::Id::unique(("trade-lines", index));
+    ctx.data(|d| d.get_temp::<Held>(id.with("held")).is_some() || d.get_temp::<Vec<Rect>>(id.with("spots")).is_some_and(|s| s.iter().any(|r| r.contains(pointer))))
 }
 
 pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, value: impl Fn(f32) -> f64) -> Option<Ask> {
@@ -166,134 +226,225 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
     let id = egui::Id::unique(("trade-lines", at.index));
     let mut ask = None;
     let held: Option<Held> = ctx.data(|d| d.get_temp(id.with("held")));
-    let mut groups: Vec<Group> = Vec::new();
-    for kind in Kind::ALL {
-        let is_held = |p: &Position| held.as_ref().is_some_and(|h| h.kind == kind && h.tickets.contains(&p.ticket));
-        let set: Vec<&Position> = t.positions.iter().filter(|p| kind.value(p) > 0.0).collect();
-        let moving: Vec<&Position> = set.iter().copied().filter(|p| is_held(p)).collect();
-        if let (Some(h), false) = (&held, moving.is_empty()) {
-            groups.push(Group { kind, all: moving, y: h.y });
+    let holds = |p: &Position, kind: Kind| held.as_ref().is_some_and(|h| h.kind == kind && h.tickets.contains(&p.ticket));
+    let mut groups = lines(&t.positions, &y);
+    groups.retain(|g| main.y_range().contains(g.y) || holds(g.all[0], g.kind));
+    // The one being dragged is where the pointer has it, whether it was there before or not.
+    let mut dragged = None;
+    if let Some(h) = &held {
+        groups.retain(|g| !holds(g.all[0], g.kind) || h.kind == Kind::Entry);
+        let all: Vec<&Position> = t.positions.iter().filter(|p| h.tickets.contains(&p.ticket)).collect();
+        if let Some(first) = all.first() {
+            let open = sides::joined(&all).open;
+            let kind = if h.kind == Kind::Entry { pulled(first.buy, open, value(h.y)) } else { h.kind };
+            let to = held_back(kind, first.buy, first.now, value(h.y));
+            dragged = Some(groups.len());
+            groups.push(Group { kind, all, level: to, y: y(to) });
         }
-        let still: Vec<(&Position, f32)> = set.into_iter().filter(|p| !is_held(p)).map(|p| (p, y(kind.value(p)))).filter(|p| main.y_range().contains(p.1)).collect();
-        let ys: Vec<f32> = still.iter().map(|s| s.1).collect();
-        groups.extend(joined(&ys, NEAR).into_iter().map(|(who, y)| Group { kind, all: who.into_iter().map(|i| still[i].0).collect(), y }));
     }
-    let (thin, faint) = weight(t.positions.len());
-    let color = |k: Kind| match k {
-        Kind::Entry => pal.accent,
-        Kind::Stop => pal.down,
-        Kind::Target => pal.up,
-    };
+    let count_lines = groups.len();
     let mut open: Option<Open> = ctx.data(|d| d.get_temp(id.with("open")));
     let is_open = |open: &Option<Open>, g: &Group| g.all.len() > 1 && open.as_ref().is_some_and(|o| o.kind == g.kind && g.all.iter().any(|p| o.tickets.contains(&p.ticket)));
 
     // The lines first, so that no line runs over a tag.
     let start = if at.set.full { main.left() } else { main.right() - main.width() * 0.3 };
-    let mut moved: Vec<Option<(Kind, f64)>> = Vec::new();
-    for g in &groups {
-        let first = g.all.iter().map(|p| p.ticket).min().unwrap_or(0);
-        let same_side = g.all.iter().all(|p| p.buy == g.all[0].buy);
-        let line = Rect::from_x_y_ranges(start.max(main.left() + 180.0)..=main.right(), g.y - 5.0..=g.y + 5.0);
-        // An entry line pulls out a stop or a target, which buys and sells do not share.
-        let grip = g.kind != Kind::Entry || same_side;
-        let res = ui.interact(line, id.with((g.kind, first)), if grip { Sense::drag() } else { Sense::hover() });
-        let dragging = held.as_ref().is_some_and(|h| h.kind == g.kind && h.tickets.iter().any(|x| *x == first));
-        let average = g.all.iter().map(|p| p.open * p.volume).sum::<f64>() / g.all.iter().map(|p| p.volume).sum::<f64>().max(1e-9);
-        let to = value(g.y);
-        let becomes = if g.kind == Kind::Entry { pulled(g.all[0].buy, average, to) } else { g.kind };
-        moved.push(dragging.then_some((becomes, to)));
-        if grip && (res.hovered() || res.dragged()) {
+    let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| main.contains(*p));
+    let mut hold: Option<(Kind, Vec<u64>, f32)> = None;
+    // Once held it follows the pointer: the line or tag it was taken by may be gone.
+    let mut let_go = false;
+    if let Some(h) = &held {
+        ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+        if ctx.input(|i| i.pointer.any_down()) {
+            let y = ctx.input(|i| i.pointer.latest_pos()).map_or(h.y, |p| p.y.clamp(main.top(), main.bottom()));
+            hold = Some((h.kind, h.tickets.clone(), y));
+        } else {
+            let_go = ctx.input(|i| i.pointer.any_released());
+        }
+    }
+    let mut grab = |res: &egui::Response, kind: Kind, tickets: &dyn Fn() -> Vec<u64>| {
+        if res.hovered() || res.dragged() {
             ctx.set_cursor_icon(CursorIcon::ResizeVertical);
         }
-        if res.dragged() {
-            if let Some(p) = res.interact_pointer_pos() {
-                let tickets = g.all.iter().map(|p| p.ticket).collect();
-                ctx.data_mut(|d| d.insert_temp(id.with("held"), Held { kind: g.kind, tickets, y: p.y.clamp(main.top(), main.bottom()) }));
-            }
+        if let Some(p) = res.interact_pointer_pos().filter(|_| res.dragged() && held.is_none()) {
+            hold = Some((kind, tickets(), p.y.clamp(main.top(), main.bottom())));
         }
-        if res.drag_stopped() {
-            ctx.data_mut(|d| d.remove::<Held>(id.with("held")));
-            let (sl, tp) = if becomes == Kind::Stop { (Some(to), None) } else { (None, Some(to)) };
-            ask = Some(match g.all[..] {
-                [p] => Ask::Modify { ticket: p.ticket, sl: sl.unwrap_or(p.sl), tp: tp.unwrap_or(p.tp) },
-                _ => Ask::Stops { tickets: g.all.iter().map(|p| p.ticket).collect(), sl, tp },
-            });
+    };
+    for (k, g) in groups.iter().enumerate() {
+        let first = g.all.iter().map(|p| p.ticket).min().unwrap_or(0);
+        let moving = dragged == Some(k);
+        let line = Rect::from_x_y_ranges(start.max(main.left() + 180.0)..=main.right(), g.y - 5.0..=g.y + 5.0);
+        let tickets = || g.all.iter().map(|p| p.ticket).collect::<Vec<_>>();
+        let mut lit = moving;
+        if !moving {
+            let res = ui.interact(line, id.with((g.kind, first)), Sense::drag());
+            lit |= res.hovered();
+            grab(&res, g.kind, &tickets);
         }
-        let lit = res.hovered() || dragging;
-        let ink = color(if dragging { becomes } else { g.kind });
+        let ink = g.kind.color(g.all[0].buy, pal);
         let across = |y: f32, stroke: Stroke| _ = at.painter.line_segment([pos2(start, y), pos2(main.right(), y)], stroke);
         if is_open(&open, g) {
             // Opened: each one at its own price.
+            let thin = Stroke::new(if g.all.len() > 10 { 0.5 } else { 0.8 }, ink.gamma_multiply(if g.all.len() > 10 { 0.5 } else { 0.8 }));
             for p in &g.all {
-                across(y(g.kind.value(p)), Stroke::new(thin, ink));
+                across(y(g.kind.value(p)), thin);
             }
-        } else {
-            across(g.y, if lit { Stroke::new(1.8, ink) } else { Stroke::new(thin, ink.gamma_multiply(faint)) });
         }
-    }
-    // A drag whose position has closed meanwhile is over.
-    if held.is_some() && ask.is_none() && !ctx.input(|i| i.pointer.any_down()) {
-        ctx.data_mut(|d| d.remove::<Held>(id.with("held")));
+        across(g.y, Stroke::new(if lit { 1.8 } else if count_lines > 8 { 0.8 } else { 1.0 }, ink));
     }
 
-    let texts: Vec<_> = groups
+    let tags: Vec<Tag> = groups
         .iter()
-        .zip(&moved)
-        .map(|(g, to)| {
-            let text = match to {
-                Some((kind, to)) => words(&Group { kind: *kind, all: g.all.clone(), y: g.y }, t, at.narrow, at.set.result, Some(*to)),
-                None => words(g, t, at.narrow, at.set.result, None),
+        .enumerate()
+        .map(|(k, g)| {
+            let ink = g.kind.color(g.all[0].buy, pal);
+            let entry = g.kind == Kind::Entry;
+            let (text, color) = if entry {
+                let total: f64 = g.all.iter().map(|p| p.profit).sum();
+                (gained(&g.all, total, &t.currency, at.set.result), if total < 0.0 { pal.down } else { pal.up })
+            } else {
+                let gain: f64 = g.all.iter().map(|p| gain_at(p.open, p.buy, p.volume, t.per_unit, if dragged == Some(k) { g.level } else { g.kind.value(p) })).sum();
+                (if t.per_unit > 0.0 { won(gain, &t.currency) } else { String::new() }, if g.kind == Kind::Target { ink } else if gain < 0.0 { pal.down } else { pal.up })
             };
-            at.painter.layout_no_wrap(text, mono(11.0), pal.panel)
+            let text = match (at.narrow, dragged == Some(k)) {
+                // While it moves, the price it would have.
+                (false, true) => format!("{} {}  {text}", g.kind.name(), price(g.level)),
+                (true, false) if entry => text.split(' ').next().unwrap_or_default().to_string(),
+                _ => text,
+            };
+            let near = pointer.is_some_and(|p| (p.y - g.y).abs() < 14.0);
+            Tag {
+                lots: at.painter.layout_no_wrap(signed(&g.all, g.kind), if entry { bold(11.5) } else { ui_font(11.5) }, if entry { crate::canvas::ink_on(ink) } else { ink }),
+                result: at.painter.layout_no_wrap(text, ui_font(11.5), color),
+                close: dragged != Some(k) && at.set.controls.now(near, crate::kit::finger()),
+            }
         })
         .collect();
     let ys: Vec<f32> = groups.iter().map(|g| g.y).collect();
-    let buttons = TAG + if at.set.reverse { TAG + 3.0 } else { 0.0 };
-    // The close button is part of a single entry's tag; the others end in line with it.
-    let sizes: Vec<f32> = texts.iter().zip(&groups).map(|(text, g)| text.size().x + 14.0 + buttons + if g.all.len() > 1 { ARROW } else { 0.0 }).collect();
-    let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| main.contains(*p));
-    let spots = columns(&ys, &sizes, at.right - 8.0);
+    let sizes: Vec<f32> = tags.iter().map(Tag::wide).collect();
+    let spots = columns(&ys, &sizes, at.right - if at.narrow { 6.0 } else { 24.0 });
+    ctx.data_mut(|d| d.insert_temp(id.with("spots"), spots.clone()));
     let mut list: Option<(usize, Rect)> = None;
-    for (k, ((g, text), spot)) in groups.iter().zip(texts).zip(spots).enumerate() {
-        let tag = Rect::from_min_max(spot.min, pos2(spot.right() - buttons - 4.0, spot.bottom()));
+    for (k, ((g, tag), spot)) in groups.iter().zip(&tags).zip(spots).enumerate() {
         let first = g.all.iter().map(|p| p.ticket).min().unwrap_or(0);
-        let fill = color(moved[k].map_or(g.kind, |m| m.0));
-        at.painter.rect_filled(tag, 3.0, fill);
-        at.painter.galley(pos2(tag.right() - 5.0 - text.size().x, tag.center().y - text.size().y / 2.0), text.clone(), pal.panel);
-        if g.all.len() > 1 {
-            // An arrow that points at the list while it is open.
-            let c = pos2(tag.left() + 9.0, tag.center().y);
-            let tip = if is_open(&open, g) { [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 3.0)] } else { [vec2(-2.0, -3.5), vec2(3.0, 0.0), vec2(-2.0, 3.5)] };
-            at.painter.add(egui::Shape::convex_polygon(tip.map(|d| c + d).to_vec(), pal.panel, Stroke::NONE));
+        let tickets = || g.all.iter().map(|p| p.ticket).collect::<Vec<u64>>();
+        let ink = g.kind.color(g.all[0].buy, pal);
+        let entry = g.kind == Kind::Entry;
+        let moving = dragged == Some(k);
+        let [a, b, c] = tag.parts(spot);
+        let name = |what: &str| format!("{what} {} {} {}: {}", count(&g.all), tag.lots.text(), g.all[0].symbol, tag.result.text());
+        let p = at.painter;
+        p.rect_filled(spot, 4.0, pal.panel.to_opaque());
+        if entry {
+            p.rect_filled(a, egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, ink);
         }
-        let near = pointer.is_some_and(|p| (p.y - tag.center().y).abs() < 14.0);
-        if g.kind == Kind::Entry && g.all.len() == 1 && at.set.controls.now(near, crate::kit::finger()) {
-            let mut close = Rect::from_min_size(pos2(tag.right() + 4.0, tag.top()), vec2(TAG, TAG));
-            if at.set.reverse {
-                if reverse_button(ui, at.painter, pal, close, id.with(("reverse", first)), g.all[0]) {
-                    ask = Some(Ask::Reverse(first));
+        let middle = |r: Rect, g: &std::sync::Arc<egui::Galley>| p.galley(r.center() - g.size() / 2.0, g.clone(), ink);
+        middle(a, &tag.lots);
+        middle(b, &tag.result);
+        let hair = Stroke::new(1.0, ink.gamma_multiply(0.55));
+        if !entry && b.width() > 0.0 {
+            p.vline(a.right(), spot.y_range(), hair);
+        }
+        if !moving {
+            if !entry {
+                // The whole tag moves with its line.
+                let res = ui.interact(Rect::from_min_max(a.min, b.max), id.with((g.kind, "move", first)), Sense::drag());
+                grab(&res, g.kind, &tickets);
+            }
+            if g.all.len() > 1 && held.is_none() {
+                let res = ui.interact(a, id.with((g.kind, "tag", first)), if entry { Sense::click() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::PointingHand);
+                if !entry {
+                    grab(&res, g.kind, &tickets);
                 }
-                close = close.translate(vec2(TAG + 3.0, 0.0));
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("List")));
+                let mine = is_open(&open, g);
+                if res.clicked() {
+                    let pinned = !(mine && open.as_ref().is_some_and(|o| o.pinned));
+                    open = pinned.then(|| Open { kind: g.kind, tickets: tickets(), pinned });
+                } else if res.hovered() && !mine && open.as_ref().is_none_or(|o| !o.pinned) {
+                    open = Some(Open { kind: g.kind, tickets: tickets(), pinned: false });
+                }
+                if is_open(&open, g) {
+                    list = Some((k, spot));
+                }
             }
-            if close_button(ui, at.painter, pal, close, id.with(("close", first)), g.all[0]) {
-                ask = Some(Ask::Close(first));
+            if entry {
+                let res = ui.interact(b, id.with((g.kind, "edit", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Stop and target of")));
+                if res.on_hover_text(format!("Average price {}. Press to set take profit and stop loss", price(g.level))).clicked() {
+                    ask = Some(Ask::Edit(tickets()));
+                }
             }
         }
-        if g.all.len() > 1 && held.is_none() {
-            let res = ui.interact(tag, id.with((g.kind, "tag", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.text()));
-            let mine = is_open(&open, g);
-            let tickets = || g.all.iter().map(|p| p.ticket).collect();
-            if res.clicked() {
-                let pinned = !(mine && open.as_ref().is_some_and(|o| o.pinned));
-                open = pinned.then(|| Open { kind: g.kind, tickets: tickets(), pinned });
-            } else if res.hovered() && !mine && open.as_ref().is_none_or(|o| !o.pinned) {
-                open = Some(Open { kind: g.kind, tickets: tickets(), pinned: false });
+        if tag.close {
+            let res = ui.interact(c, id.with((g.kind, "close", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if res.hovered() {
+                p.rect_filled(c, egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 }, ink.gamma_multiply(0.35));
             }
-            if is_open(&open, g) {
-                list = Some((k, tag));
+            p.vline(c.left(), spot.y_range(), hair);
+            p.text(c.center(), Align2::CENTER_CENTER, icon::X, ui_font(11.5), if entry { theme::readable(ink, pal.bg.r() < 128) } else { ink });
+            let what = match g.kind {
+                Kind::Entry if g.all.len() > 1 => "Close all of these",
+                Kind::Entry => "Close position",
+                Kind::Stop => "Remove stop loss",
+                Kind::Target => "Remove take profit",
+            };
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name(what)));
+            if res.on_hover_text(what).clicked() {
+                ask = Some(match g.all[..] {
+                    [one] if entry => Ask::Close(one.ticket),
+                    _ if entry => Ask::CloseMany(tickets()),
+                    _ => Ask::Drop { tickets: tickets(), stop: g.kind == Kind::Stop },
+                });
             }
         }
+        p.rect_stroke(spot, 4.0, Stroke::new(1.0, ink), StrokeKind::Inside);
+
+        // Left of the position: what is not set yet, to be pulled out; and Reverse.
+        if !entry || moving || at.set.controls == openview::chart_set::Show::Hidden {
+            continue;
+        }
+        let mut x = spot.left() - 8.0;
+        for kind in [Kind::Stop, Kind::Target] {
+            if g.all.iter().any(|p| kind.value(p) > 0.0) || held.as_ref().is_some_and(|h| h.kind == kind && h.tickets.contains(&first)) {
+                continue;
+            }
+            let color = kind.color(g.all[0].buy, pal);
+            let r = Rect::from_min_size(pos2(x - 28.0, spot.top()), vec2(28.0, high()));
+            x = r.left() - 5.0;
+            let res = ui.interact(r, id.with((kind, "pull", first)), Sense::drag());
+            p.rect_filled(r, 4.0, pal.panel.to_opaque());
+            if res.hovered() {
+                p.rect_filled(r, 4.0, color.gamma_multiply(0.2));
+            }
+            dotted(p, r.shrink(0.5), color);
+            p.text(r.center(), Align2::CENTER_CENTER, kind.name(), ui_font(11.5), color);
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Drag out a {}", if kind == Kind::Stop { "stop loss" } else { "take profit" })));
+            grab(&res, kind, &tickets);
+            res.on_hover_text(if kind == Kind::Stop { "Drag to set a stop loss" } else { "Drag to set a take profit" });
+        }
+        let over = pointer.is_some_and(|p| (p.y - g.y).abs() < 14.0 && p.x > x - 60.0);
+        if at.set.reverse && over && held.is_none() {
+            let r = Rect::from_min_size(pos2(x - high(), spot.top()), vec2(high(), high()));
+            let res = ui.interact(r, id.with(("reverse", first)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            p.rect_filled(r, 4.0, if res.hovered() { pal.accent } else { pal.panel2 });
+            p.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), if res.hovered() { pal.on } else { pal.ink });
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name("Reverse")));
+            if res.on_hover_text("Reverse: close and open the other way").clicked() {
+                ask = Some(Ask::Reverse(tickets()));
+            }
+        }
+    }
+    match hold {
+        Some((kind, tickets, y)) => _ = ctx.data_mut(|d| d.insert_temp(id.with("held"), Held { kind, tickets, y })),
+        // Let go, or its position has closed meanwhile.
+        None if held.is_some() => {
+            ctx.data_mut(|d| d.remove::<Held>(id.with("held")));
+            if let Some(g) = dragged.map(|k| &groups[k]).filter(|g| g.level > 0.0 && let_go && beyond(g.all[0].buy, g.kind == Kind::Stop, g.all[0].now, g.level)) {
+                let tickets = g.all.iter().map(|p| p.ticket).collect();
+                ask = Some(if g.kind == Kind::Stop { Ask::Stops { tickets, sl: Some(g.level), tp: None } } else { Ask::Stops { tickets, sl: None, tp: Some(g.level) } });
+            }
+        }
+        None => {}
     }
     if let Some((k, tag)) = list {
         let g = &groups[k];
@@ -309,18 +460,12 @@ pub fn show(ui: &mut egui::Ui, at: &Place, t: &Trade, y: impl Fn(f64) -> f32, va
         open = None;
     }
     ctx.data_mut(|d| match open {
-        Some(o) => _ = d.insert_temp(id.with("open"), o),
-        None => _ = d.remove::<Open>(id.with("open")),
+        Some(o) => {
+            d.insert_temp(id.with("open"), o);
+        }
+        None => d.remove::<Open>(id.with("open")),
     });
     ask
-}
-
-fn reverse_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
-    let res = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    painter.rect_filled(r, 3.0, if res.hovered() { pal.accent } else { pal.panel2 });
-    painter.text(r.center(), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, ui_font(12.0), if res.hovered() { pal.on } else { pal.ink });
-    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reverse position {} {} {}", count(&[p]), lots(p.volume), p.symbol)));
-    res.on_hover_text("Reverse position").clicked()
 }
 
 fn close_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, id: egui::Id, p: &Position) -> bool {
@@ -335,12 +480,12 @@ fn close_button(ui: &egui::Ui, painter: &egui::Painter, pal: Palette, r: Rect, i
 /// close and the ground the list covers.
 fn rows(ctx: &egui::Context, id: egui::Id, at: &Place, t: &Trade, g: &Group, tag: Rect) -> (Option<u64>, Rect) {
     let pal = at.pal;
-    let high = if crate::kit::finger() { 40.0 } else { 24.0 };
+    let high: f32 = if crate::kit::finger() { 40.0 } else { 24.0 };
     let mut all = g.all.clone();
     all.sort_by(|a, b| g.kind.value(b).total_cmp(&g.kind.value(a)).then(a.ticket.cmp(&b.ticket)));
     let line = |p: &Position| {
         let level = g.kind.value(p);
-        let gain = if g.kind == Kind::Entry { Some(p.profit + p.swap) } else { money(&[p], t.per_unit, |_| level) };
+        let gain = if g.kind == Kind::Entry { Some(p.profit) } else { (t.per_unit > 0.0).then(|| gain_at(p.open, p.buy, p.volume, t.per_unit, level)) };
         [format!("{} {}", count(&[p]), lots(p.volume)), price(level), gain.map_or_else(String::new, |v| cash(v, &t.currency))]
     };
     let cells: Vec<[String; 3]> = all.iter().map(|p| line(p)).collect();
@@ -397,10 +542,7 @@ mod tests {
     use super::*;
 
     fn p(ticket: u64, buy: bool, open: f64, sl: f64) -> Position {
-        Position { ticket, buy, open, sl, volume: 0.1, profit: 5.0, ..Position::default() }
-    }
-    fn trade() -> Trade {
-        Trade { positions: Vec::new(), volume: 0.01, step: 0.01, per_unit: 100.0, currency: "USD".into(), resting: Vec::new() }
+        Position { ticket, buy, open, sl, volume: 0.1, profit: 5.0, now: 2000.0, ..Position::default() }
     }
 
     #[test]
@@ -417,12 +559,21 @@ mod tests {
     }
 
     #[test]
-    fn more_trades_make_quieter_lines() {
-        assert_eq!(weight(1), weight(3));
-        let all: Vec<_> = [3, 6, 12, 20].map(weight).to_vec();
-        assert!(all.windows(2).all(|w| w[1].0 < w[0].0 && w[1].1 < w[0].1));
-        assert_eq!(weight(20), weight(500));
-        assert!(weight(500).0 >= 0.4 && weight(500).1 >= 0.3);
+    fn a_hundred_trades_have_one_line_at_their_average() {
+        let mut all: Vec<Position> = (0..100).map(|k| p(k, false, 1950.0 + k as f64, 2100.0)).collect();
+        all.push(p(200, true, 1990.0, 0.0));
+        let got = lines(&all, &|v| 3000.0 - v as f32);
+        let say: Vec<_> = got.iter().map(|g| (g.kind, g.all.len(), g.level)).collect();
+        assert_eq!(say.len(), 3);
+        assert_eq!((say[0].0, say[0].1), (Kind::Entry, 1));
+        assert_eq!((say[1].0, say[1].1, say[1].2.round()), (Kind::Stop, 100, 2100.0));
+        assert!(say[2].0 == Kind::Entry && say[2].1 == 100 && (say[2].2 - 1999.5).abs() < 1e-6);
+        // Targets far apart keep a line each.
+        for (k, p) in all.iter_mut().enumerate() {
+            p.tp = if k < 40 { 1900.0 } else if k < 100 { 1800.0 } else { 0.0 };
+        }
+        let got = lines(&all, &|v| 3000.0 - v as f32);
+        assert_eq!(got.iter().filter(|g| g.kind == Kind::Target).map(|g| g.all.len()).collect::<Vec<_>>(), [40, 60]);
     }
 
     #[test]
@@ -436,22 +587,15 @@ mod tests {
     }
 
     #[test]
-    fn tags_say_count_lots_and_money() {
+    fn tags_say_lots_with_their_sign_and_money() {
         let (a, b, c) = (p(1, true, 2000.0, 1990.0), p(2, true, 2001.0, 1990.0), p(3, false, 2000.5, 2010.0));
-        let say = |kind, all: Vec<&Position>, narrow, to| words(&Group { kind, all, y: 0.0 }, &trade(), narrow, 0, to);
-        assert_eq!(say(Kind::Entry, vec![&a], false, None), "Buy 0.1   +$5.00");
-        assert_eq!(say(Kind::Entry, vec![&a, &b], false, None), "2 Buy 0.2   +$10.00");
-        assert_eq!(say(Kind::Entry, vec![&a, &b, &c], false, None), "3 trades 0.3   +$15.00");
-        assert_eq!(say(Kind::Stop, vec![&a], false, None), "SL 1990.00 · -$100.00");
-        assert_eq!(say(Kind::Stop, vec![&a, &b], false, None), "SL ×2 1990.00 · -$210.00");
-        assert_eq!(say(Kind::Stop, vec![&a], true, None), "SL -$100.00");
-        // Dragged: the money follows the line.
-        assert_eq!(say(Kind::Target, vec![&a], false, Some(2010.0)), "TP 2010.00 · +$100.00");
-        let won = Position { now: 2010.0, ..a.clone() };
-        assert_eq!(gained(&[&won], 100.0, "USD", 1), "+0.50%");
-        assert_eq!(gained(&[&won], 100.0, "USD", 2), "+$100.00 (+0.50%)");
-        let unknown = Trade { per_unit: 0.0, ..trade() };
-        assert_eq!(words(&Group { kind: Kind::Stop, all: vec![&a], y: 0.0 }, &unknown, true, 0, None), "SL 1990.00");
+        assert_eq!((signed(&[&a, &b], Kind::Entry), signed(&[&a, &b], Kind::Target)), ("0.2".into(), "−0.2".into()));
+        assert_eq!((signed(&[&c], Kind::Entry), signed(&[&c], Kind::Stop)), ("−0.1".into(), "0.1".into()));
+        assert_eq!((won(7364.58, "USD"), won(-25.0, "USD"), won(0.0, "")), ("+7,364.58 USD".into(), "-25.00 USD".into(), "0.00".into()));
+        assert_eq!((count(&[&a, &b]), count(&[&c])), ("2 Buy".into(), "Sell".into()));
+        let far = Position { now: 2010.0, ..a.clone() };
+        assert_eq!(gained(&[&far], 100.0, "USD", 1), "+0.50%");
+        assert_eq!(gained(&[&far], 100.0, "USD", 2), "+100.00 USD (+0.50%)");
     }
 
     #[test]
@@ -460,5 +604,14 @@ mod tests {
         assert_eq!(pulled(true, 100.0, 90.0), Kind::Stop);
         assert_eq!(pulled(false, 100.0, 110.0), Kind::Stop);
         assert_eq!(pulled(false, 100.0, 90.0), Kind::Target);
+    }
+
+    #[test]
+    fn a_dragged_stop_stays_on_its_side() {
+        assert_eq!(held_back(Kind::Stop, true, 100.0, 110.0), 100.0);
+        assert_eq!(held_back(Kind::Stop, true, 100.0, 90.0), 90.0);
+        assert_eq!(held_back(Kind::Target, false, 100.0, 110.0), 100.0);
+        // The broker has not said the price: nothing to hold it back by.
+        assert_eq!(held_back(Kind::Stop, false, 0.0, 90.0), 90.0);
     }
 }

@@ -399,7 +399,7 @@ pub fn deals(p: &egui::Painter, deals: &[Deal], words: bool, x: impl Fn(i64) -> 
             continue;
         }
         let way = if d.buy { 1.0 } else { -1.0 };
-        let fill = if d.buy { theme::BUY } else { theme::SELL };
+        let fill = theme::side(d.buy);
         let tip = at + vec2(0.0, 2.0 * way);
         p.add(Shape::convex_polygon(vec![tip, tip + vec2(5.0, 8.0 * way), tip + vec2(-5.0, 8.0 * way)], fill, Stroke::NONE));
         p.vline(at.x, (tip.y + 8.0 * way).min(tip.y + 15.0 * way)..=(tip.y + 8.0 * way).max(tip.y + 15.0 * way), Stroke::new(2.0, fill));

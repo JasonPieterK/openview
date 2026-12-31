@@ -21,7 +21,7 @@ for _n in _SECS:
 
 def _ctl():
     """What a test changes while the helper runs, from the file named in FAKE_CONTROL:
-    login, server, out (logged out), symbols, bars (candles downloaded so far; a list grows by one
+    login, server, balance, out (logged out), symbols, bars (candles downloaded so far; a list grows by one
     entry per read), ticks (false: the broker keeps none), slow (seconds each history read takes)."""
     try:
         with open(os.environ["FAKE_CONTROL"]) as f:
@@ -43,11 +43,26 @@ def _load():
         with open(_FILE) as f:
             got = json.load(f)
     except (OSError, ValueError):
+        # An account that starts with trades: "seed" in the control file lists them.
+        seed = _ctl().get("seed")
+        if seed and not _positions:
+            for k, s in enumerate(seed):
+                _positions.append(NS(**dict(dict(ticket=5000 + k, symbol="XAUUSD", type=0, volume=0.1, price_open=2000.0, price_current=2000.0, sl=0.0, tp=0.0,
+                                                 profit=0.0, swap=0.0, time=int(time.time()) - 3600 + k), **s)))
+            _next[0] = 5000 + len(seed)
         return
     _positions[:] = [NS(**p) for p in got["positions"]]
     _deals[:] = [NS(**d) for d in got["deals"]]
     _orders[:] = [NS(**o) for o in got.get("orders", [])]
     _next[0] = got["next"]
+
+
+def _follow():
+    """Prices and profits as they are now."""
+    now = _price(int(time.time() * 1000))
+    for p in _positions:
+        p.price_current = now if p.type == 0 else now + 0.5
+        p.profit = round((p.price_current - p.price_open) * (1 if p.type == 0 else -1) * 100.0 * p.volume, 2)
 
 
 def _save():
@@ -67,6 +82,8 @@ def _locked(change):
             time.sleep(0.001)
     try:
         _load()
+        if os.environ.get("FAKE_MOVE"):
+            _follow()
         got = change()
         _save()
         return got
@@ -96,8 +113,8 @@ def account_info():
     c = _ctl()
     if c.get("out"):
         return None
-    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=10000.0, equity=10000.0,
-              margin=0.0, margin_free=10000.0, profit=0.0, trade_mode=0, trade_allowed=True)
+    return NS(login=c.get("login", 1), server=c.get("server", "Demo-Server"), currency="USD", leverage=100, balance=c.get("balance", 10000.0),
+              equity=c.get("balance", 10000.0) + sum(p.profit for p in _positions), margin=0.0, margin_free=c.get("balance", 10000.0), profit=sum(p.profit for p in _positions), trade_mode=0, trade_allowed=True)
 
 
 def terminal_info():
@@ -107,11 +124,11 @@ def terminal_info():
 _selected = set()
 
 
-def _symbol(name, trade_mode=4, path="", visible=True, dead=False, quiet=False):
+def _symbol(name, trade_mode=4, path="", visible=True, dead=False, quiet=False, digits=2):
     """`dead`: no price for weeks. `quiet`: outside Market Watch the terminal tells no time."""
     then = int(time.time()) - (30 * 86400 if dead else 0)
     visible = visible or name in _selected
-    return NS(name=name, path=path or "Metals\\" + name, description=name + " test", digits=2, volume_min=0.01, volume_max=50.0, volume_step=0.01,
+    return NS(name=name, path=path or "Metals\\" + name, description=name + " test", digits=digits, volume_min=0.01, volume_max=50.0, volume_step=0.01,
               filling_mode=2, trade_mode=trade_mode, visible=visible, time=0 if quiet and not visible else then, dead=dead)
 
 
@@ -204,8 +221,15 @@ def order_calc_profit(kind, symbol, volume, open_price, close_price):
     return (close_price - open_price) * 100.0 * volume
 
 
+def order_calc_margin(kind, symbol, volume, price):
+    """100 ounces a lot at 1:100."""
+    return None if _ctl().get("no_margin") else round(price * 100.0 * volume / 100.0, 2)
+
+
 def positions_get(ticket=None):
     _load()
+    if os.environ.get("FAKE_MOVE"):
+        _follow()
     return [p for p in _positions if ticket is None or p.ticket == ticket]
 
 
@@ -268,7 +292,7 @@ def _order(req):
     if req["action"] == TRADE_ACTION_PENDING:
         _next[0] += 1
         _orders.append(NS(ticket=_next[0], symbol=req["symbol"], type=req["type"], volume_current=req["volume"],
-                          price_open=req["price"], sl=req.get("sl", 0.0), tp=req.get("tp", 0.0), magic=req["magic"]))
+                          price_open=req["price"], sl=req.get("sl", 0.0), tp=req.get("tp", 0.0), magic=req["magic"], time_setup=int(time.time())))
         return NS(retcode=10008, comment="")
     if "position" in req:
         p = next(p for p in _positions if p.ticket == req["position"])

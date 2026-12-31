@@ -35,6 +35,7 @@ impl App {
             Card::Tools => self.state.show_tools && !self.home,
             Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
             Card::Watch => self.state.show_watch,
+            Card::Order => self.trade.prefs.order && self.trade.prefs.seen && !self.home && !cfg!(target_os = "android"),
             Card::News | Card::Indicators => false,
         }
     }
@@ -44,6 +45,7 @@ impl App {
             Card::Tools => Some(&mut self.state.folded.tools),
             Card::Watch => Some(&mut self.state.folded.watch),
             Card::Trade => Some(&mut self.state.folded.trade),
+            Card::Order => Some(&mut self.state.folded.order),
             _ => None,
         }
     }
@@ -58,6 +60,7 @@ impl App {
             }
             Card::Watch => self.state.show_watch = shown,
             Card::Trade => self.trade.prefs.panel = shown,
+            Card::Order => (self.trade.prefs.order, self.trade.prefs.seen) = (shown, true),
             _ => {}
         }
     }
@@ -74,9 +77,10 @@ impl App {
         let (glyph, name) = match card {
             Card::Watch => (icon::SIDEBAR_SIMPLE, "Watchlist"),
             Card::Trade => (icon::BRIEFCASE, "Positions and history"),
+            Card::Order => (icon::RECEIPT, "Order ticket"),
             _ => (icon::PENCIL_RULER, "Drawing tools"),
         };
-        if card == Card::Trade && cfg!(target_os = "android") {
+        if matches!(card, Card::Trade | Card::Order) && cfg!(target_os = "android") {
             return;
         }
         let on = self.card_shown(card);
@@ -92,11 +96,6 @@ impl App {
         }
     }
 
-    /// The room the fold and close buttons take.
-    pub(super) fn head_width(&self) -> f32 {
-        2.0 * (head_size().x + 6.0) + 6.0
-    }
-
     /// Fold (or unfold) and close, from left to right.
     pub(super) fn head_buttons(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
         self.fold_button(ui, pal, card, head_size());
@@ -105,12 +104,20 @@ impl App {
         }
     }
 
+    /// The same two where a line is laid out from its right end.
+    pub(super) fn head_buttons_back(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
+        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
+            self.close_card(card, false);
+        }
+        self.fold_button(ui, pal, card, head_size());
+    }
+
     fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
         let Some(folded) = self.folded(card) else { return };
         let (away, back) = match card {
             Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
-            Card::Watch => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
-            _ => (icon::CARET_DOUBLE_DOWN, icon::CARET_DOUBLE_UP),
+            Card::Watch | Card::Order => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
+            _ => (icon::CARET_DOWN, icon::CARET_UP),
         };
         let (glyph, tip) = if *folded { (back, "Unfold") } else { (away, "Fold to a strip") };
         *folded ^= head_button(ui, pal, size, glyph, tip);
@@ -157,6 +164,8 @@ impl App {
             Card::Tools if folded.tools => Some(if finger { [44.0; 2] } else { [20.0; 2] }),
             Card::Tools => Some(if finger { [56.0, 52.0] } else { [46.0, 40.0] }),
             Card::Watch if folded.watch => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Order if folded.order => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Order => Some([if finger { 320.0 } else { 276.0 }; 2]),
             Card::Trade if folded.trade => Some([if finger { 56.0 } else { 36.0 }; 2]),
             _ => None,
         };
@@ -209,16 +218,17 @@ impl App {
             Card::Trade => {
                 egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
             }
+            Card::Order if self.state.folded.order => {
+                self.fold_button(ui, pal, card, vec2(28.0, head_size().y));
+                self.order_strip(ui);
+            }
+            Card::Order => self.order_card(ui, pal, false),
             Card::Watch if self.state.folded.watch => self.watch_strip(ui, pal),
             Card::Watch => {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // From the right edge, so in the reverse of `head_buttons`.
-                        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
-                            self.close_card(card, false);
-                        }
-                        self.fold_button(ui, pal, card, head_size());
+                        self.head_buttons_back(ui, pal, card);
                         if head_button(ui, pal, head_size(), icon::PLUS, "Add symbol") {
                             self.picking = Some(Picking::Watch);
                             self.query.clear();
