@@ -169,7 +169,6 @@ pub enum Action {
     ToolDone,
     Volume(f64),
     MoveTicket([f32; 2]),
-    MoveTags([f32; 2]),
     AddAlert(f64),
     OpenSettings,
     Trade(crate::app::trade::Ask),
@@ -199,7 +198,6 @@ pub struct Ctx<'a> {
     pub hide_tags: bool,
     pub hide_ticket: bool,
     pub ticket_at: Option<[f32; 2]>,
-    pub tags_at: Option<[f32; 2]>,
     pub bars: &'a [Bar],
     pub compare: Option<&'a [Bar]>,
     pub drawings: &'a mut Vec<Drawing>,
@@ -1724,24 +1722,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     let back = paint.back[0].gamma_multiply(if set.status.back { f32::from(set.status.back_alpha) / 100.0 } else { 0.0 });
     pos.y += status(ui, &painter, &cx, pane, Status { bar: b, before: hovered_index.checked_sub(1).map(|i| bars[i].c), last: last.c, color, back, at: pos, main });
 
-    // A grip that moves a block of the chart; it snaps to the edges and the middle.
-    // The blocks stay under the title, so they never cover it.
+    // The order buttons stay under the title, so they never cover it.
     let area = [plot_left + 4.0, pos.y, plot_right - plot_left - 8.0, price_bottom - pos.y - 4.0];
-    let grip = |ui: &mut egui::Ui, at: Rect, what: &str, corner: Pos2, size: Vec2| -> Option<[f32; 2]> {
-        let id = ui.scope_id().with((cx.index, "grip", what));
-        let res = ui.interact(at, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
-        let color = if res.hovered() || res.dragged() { pal.ink } else { pal.mute.gamma_multiply(0.6) };
-        ui.painter().text(at.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, ui_font(14.0), color);
-        if res.drag_started() {
-            ui.data_mut(|d| d.insert_temp(id, corner));
-        }
-        if !res.dragged() {
-            return None;
-        }
-        let raw: Pos2 = ui.data(|d| d.get_temp(id)).unwrap_or(corner) + res.drag_delta();
-        ui.data_mut(|d| d.insert_temp(id, raw));
-        Some(openview::state::snapped([raw.x, raw.y], area, [size.x, size.y], 18.0))
-    };
     let place = |at: [f32; 2], size: Vec2| {
         let [x, y] = openview::state::placed(at, area, [size.x, size.y]);
         pos2(x, y)
@@ -1764,11 +1746,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
             if let Some(buy) = done.order {
                 actions.push(Action::Trade(crate::app::trade::Ask::Open { symbol: pane.symbol.name.clone(), buy, volume: None, sl: 0.0, tp: 0.0 }));
             }
-            // It snaps to the edges and the middle, so the pointer's own way is kept apart.
+            // It stops at the edges, so the pointer's own way is kept apart.
             if let Some(by) = done.moved {
                 let raw = ui.data(|d| d.get_temp::<Pos2>(id)).unwrap_or(at) + by;
                 ui.data_mut(|d| d.insert_temp(id, raw));
-                actions.push(Action::MoveTicket(openview::state::snapped([raw.x, raw.y], area, [size.all.x, size.all.y], 18.0)));
+                actions.push(Action::MoveTicket(openview::state::share_of([raw.x, raw.y], area, [size.all.x, size.all.y])));
             } else {
                 ui.data_mut(|d| d.remove::<Pos2>(id));
             }
@@ -1781,16 +1763,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     pos.y = pos_y;
     // A row that would lie under the order buttons slides below them.
     let clear = |at: Pos2, wide: f32| pos2(at.x, below(ticket, at, wide));
-    // The indicator names, wherever they were put.
+    // The indicator names.
     if !cx.hide_tags && (!pane.studies.is_empty() || pane.compare.is_some()) {
-        let block = vec2(220.0, 90.0);
-        if let Some(at) = cx.tags_at {
-            pos = place(at, block);
-        }
-        pos = clear(pos - vec2(8.0, 0.0), block.x) + vec2(8.0, 0.0);
-        if let Some(at) = grip(ui, Rect::from_min_size(pos - vec2(8.0, 0.0), vec2(10.0, 17.0)), "tags", pos, block) {
-            actions.push(Action::MoveTags(at));
-        }
+        pos = clear(pos - vec2(8.0, 0.0), 220.0) + vec2(8.0, 0.0);
         pos.x += 4.0;
     }
 

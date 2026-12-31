@@ -367,12 +367,13 @@ impl App {
                     });
                 });
             });
-            // A phone has no cards to drag.
+            // A phone has no panels to size.
             if !super::phone::compact(ui.ctx()) {
-                kit::group(ui, "Arrange", |ui| {
-                    ui.label("Drag the dots on a card to move it. It snaps beside another card or to an edge, and the rest slide over.");
-                    if kit::secondary(ui, true, &format!("{}  Put everything back", icon::ARROW_COUNTER_CLOCKWISE)) {
+                kit::group(ui, "Panel sizes", |ui| {
+                    ui.label("Drag the line between two panels to size them. The arrows fold a panel, the cross closes it, and its button in the top bar opens it again.");
+                    if kit::secondary(ui, true, &format!("{}  Usual sizes", icon::ARROW_COUNTER_CLOCKWISE)) {
                         self.state.docks = Default::default();
+                        self.state.folded = Default::default();
                         self.state.tiles = None;
                     }
                 });
@@ -453,6 +454,9 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
     fn step(&self) -> Step {
         self.step.lock().map(|s| s.clone()).unwrap_or_default()
     }

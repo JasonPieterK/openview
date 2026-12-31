@@ -36,6 +36,39 @@ pub fn paint(ctx: &egui::Context, rect: Rect, radius: u8, opacity: f32) {
     ctx.layer_painter(LayerId::new(Order::Background, Id::unique("blur-layer"))).add(shape);
 }
 
+/// Menus and lists get the same glass as dialogs. The picture is taken in the frame that
+/// measures a menu, before it shows. Over a dialog they stay solid, for the dialog itself
+/// is not in the picture. `also`: something else on screen wants the picture. True while
+/// it is in use.
+pub fn menus(ctx: &egui::Context, on: bool, also: bool) -> bool {
+    let menu = on && egui::Popup::is_any_open(ctx);
+    let open = menu || on && also;
+    if open && !ready(ctx) {
+        let asked = Id::unique("blur-asked");
+        let frame = ctx.cumulative_pass_nr();
+        // Once per menu; where no picture can be taken they stay solid.
+        if ctx.data(|d| d.get_temp::<u64>(asked)).is_none_or(|last| last + 1 < frame) {
+            request(ctx);
+        }
+        ctx.data_mut(|d| d.insert_temp(asked, frame));
+    }
+    let glass = menu && ready(ctx);
+    if glass {
+        let radius = ctx.global_style().visuals.menu_corner_radius.nw;
+        let boxes: Vec<Rect> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == Order::Foreground && m.areas().is_visible(l)).filter_map(|l| m.area_rect(l.id)).collect());
+        for rect in boxes {
+            paint(ctx, rect, radius, 1.0);
+        }
+    }
+    let now = ctx.global_style().visuals.window_fill;
+    let want = if glass { now.to_opaque().gamma_multiply(crate::theme::GLASS) } else { now.to_opaque() };
+    if now != want {
+        ctx.global_style_mut(|s| s.visuals.window_fill = want);
+        ctx.request_repaint();
+    }
+    open
+}
+
 /// Average blocks of pixels, then two box passes. This runs in the frame that opens
 /// the first popup, so it reads every other pixel and blurs one direction at a time.
 fn soften(image: &ColorImage) -> ColorImage {

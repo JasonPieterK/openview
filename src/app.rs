@@ -14,6 +14,7 @@ use openview::feed::{Event, Feeds, Key, Want};
 use openview::indicators::inputs::{Kind as Kinds, Spec};
 use openview::indicators::{Kind, by_id, ALL};
 use openview::overlays::LEVEL_NAMES;
+use openview::tiles::Card;
 use openview::state::{drawing_key, Alert, ChartType, State, Study};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -109,10 +110,6 @@ pub struct App {
     /// Up to when releases were announced.
     announced: i64,
     drawing_open: bool,
-    /// The part of the window being dragged to a new place.
-    dragging: Option<dock::Part>,
-    /// The card just let go, which grows into its place.
-    dropped: Option<(openview::tiles::Card, Instant)>,
     /// The dashboard is shown in place of the charts.
     home: bool,
     magnet: bool,
@@ -162,7 +159,7 @@ mod app_tools;
 #[path = "account.rs"]
 mod account;
 #[path = "dock.rs"]
-pub(super) mod dock;
+mod dock;
 #[path = "home.rs"]
 mod home;
 #[path = "settings.rs"]
@@ -268,6 +265,8 @@ fn short(name: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Extra {
     Watchlist,
+    Positions,
+    Tools,
     Theme,
     Tags,
     Ticket,
@@ -362,12 +361,17 @@ fn style_row(ui: &mut egui::Ui, name: Option<&str>, style: &mut openview::state:
 
 /// An indicator's typed settings, by group: switches, menus, numbers and colours, the ones
 /// that belong together on one line.
-fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>) {
+fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>, columns: usize) {
     *values = openview::indicators::inputs::clean(specs, values);
+    let mut groups = Vec::new();
     let mut k = 0;
     while k < specs.len() {
+        let end = specs[k..].iter().position(|s| s.group != specs[k].group).map_or(specs.len(), |n| k + n);
+        groups.push((k, end));
+        k = end;
+    }
+    kit::wall(ui, columns, groups, |ui, (k, end)| {
         let group = specs[k].group;
-        let end = specs[k..].iter().position(|s| s.group != group).map_or(specs.len(), |n| k + n);
         // The first setting of each line.
         let lines: Vec<usize> = (k..end).filter(|&i| !specs[i].beside).collect();
         let until = |i: usize| (i + 1..end).find(|&j| !specs[j].beside).unwrap_or(end);
@@ -394,8 +398,7 @@ fn typed_inputs(ui: &mut egui::Ui, specs: &[Spec], values: &mut Vec<f64>) {
                 });
             }
         }
-        k = end;
-    }
+    });
 }
 
 /// The name of a setting, at the left of a column `wide` wide.
@@ -538,7 +541,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         frame.corner_radius.se = 0;
     }
     if blur::ready(ctx) && blur_on(ctx) {
-        frame.fill = frame.fill.gamma_multiply(0.82);
+        frame.fill = frame.fill.gamma_multiply(theme::GLASS);
     }
     let frame = frame.multiply_with_opacity(t);
     // A closing box keeps the size it had, though its content may already be gone.
@@ -550,16 +553,24 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         closing
     });
     let (glyph, sub) = kit::about(id);
-    let screen = ctx.content_rect().size();
+    let screen = ctx.content_rect();
+    let free = kit::free(ctx);
+    let side = kit::beside(ctx, id);
     // A sheet rises from the bottom; a box keeps its place.
-    let (anchor, y) = if phone {
-        (Align2::CENTER_BOTTOM, (1.0 - t) * 80.0)
+    let (anchor, at) = if phone {
+        (Align2::CENTER_BOTTOM, vec2(0.0, (1.0 - t) * 80.0))
     } else if short {
         // A low screen gives the box all of its height.
-        (Align2::CENTER_TOP, 4.0)
+        (Align2::CENTER_TOP, vec2(0.0, 4.0))
+    } else if side {
+        (Align2::RIGHT_TOP, vec2(free.right() - screen.right() - 8.0 + 24.0 * (1.0 - t), free.top() - screen.top() + 8.0))
     } else {
-        (anchor, y)
+        (anchor, vec2(0.0, y))
     };
+    let screen = screen.size();
+    // The frame and the header take the rest.
+    let high = if side { free.height() - 110.0 } else { screen.y - if short { 90.0 } else { 130.0 } };
+    kit::set_room(ctx, high);
     let shown = egui::Window::new(title)
         .id(egui::Id::unique(id))
         .title_bar(false)
@@ -568,7 +579,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
         .fade_out(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(anchor, [0.0, y])
+        .anchor(anchor, at)
         .show(ctx, |ui| {
             ui.set_opacity(t);
             if let Some(size) = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id)).filter(|_| closing) {
@@ -577,12 +588,20 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, anchor: Align2, y:
             if phone {
                 ui.set_width(screen.x - 32.0);
             }
+            // As wide as the body: a box that held something wider before shrinks back.
+            let wide_id = size_id.with("wide");
+            if let Some(wide) = ui.ctx().data(|d| d.get_temp::<f32>(wide_id)).filter(|_| !phone) {
+                ui.set_max_width(wide);
+            }
             if kit::header(ui, glyph, title, sub, None) {
                 *open = false;
             }
             // Taller content than the screen scrolls under the header.
-            let high = screen.y - if short { 90.0 } else { 130.0 };
-            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, body);
+            egui::ScrollArea::vertical().id_salt((id, "body")).max_height(high).min_scrolled_height(high).show(ui, |ui| {
+                body(ui);
+                let wide = ui.min_rect().width();
+                ui.ctx().data_mut(|d| d.insert_temp(wide_id, wide));
+            });
             if !closing {
                 let size = ui.min_size();
                 ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
@@ -685,8 +704,6 @@ impl App {
             sticky: None,
             announced: chrono::Utc::now().timestamp(),
             drawing_open: false,
-            dragging: None,
-            dropped: None,
             home: std::env::var_os("OPENVIEW_HOME").is_some() || start_home,
             magnet: false,
             picking: None,
@@ -967,9 +984,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 3.0;
             }
             let i = self.active;
-            if !tight {
-                self.grip(ui, pal, dock::Part::Top);
-            }
             if tool_button(ui, pal, icon::HOUSE, "Home dashboard", self.home) {
                 self.home = !self.home;
             }
@@ -980,9 +994,8 @@ impl App {
                     if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                         self.settings = self.settings.is_none().then_some(self.settings_page);
                     }
-                    if tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) {
-                        self.state.show_watch = !self.state.show_watch;
-                    }
+                    self.panel_button(ui, pal, Card::Watch, false);
+                    self.panel_button(ui, pal, Card::Trade, false);
                     let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                     if tool_button(ui, pal, glyph, tip, false) {
                         self.state.dark = !self.state.dark;
@@ -1050,7 +1063,7 @@ impl App {
             }
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
-            const WANTED: [Extra; 8] = [Watchlist, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
+            const WANTED: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Layouts, Setup, Tags, Ticket, Percent, Log];
             let finger = if kit::finger() { 10.0 } else { 0.0 };
             let widths = WANTED.map(|e| finger + match e {
                 Setup if roomy => 112.0,
@@ -1062,7 +1075,7 @@ impl App {
                 if tool_button(ui, pal, icon::GEAR_SIX, "Settings", self.settings.is_some()) {
                     self.settings = self.settings.is_none().then_some(self.settings_page);
                 }
-                const ORDER: [Extra; 8] = [Watchlist, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
+                const ORDER: [Extra; 10] = [Watchlist, Positions, Tools, Theme, Tags, Ticket, Layouts, Setup, Percent, Log];
                 for e in ORDER.into_iter().filter(|e| shown.contains(e)) {
                     self.top_extra(ui, pal, e, false, roomy);
                 }
@@ -1090,10 +1103,9 @@ impl App {
         let item = |ui: &mut egui::Ui, glyph: &str, text: &str| ui.button(format!("{glyph}  {text}")).clicked();
         let verb = |hidden: bool| if hidden { "Show" } else { "Hide" };
         match extra {
-            Extra::Watchlist => {
-                let hit = if menu { item(ui, icon::SIDEBAR_SIMPLE, "Show or hide watchlist") } else { tool_button(ui, pal, icon::SIDEBAR_SIMPLE, "Show or hide watchlist", false) };
-                self.state.show_watch ^= hit;
-            }
+            Extra::Watchlist => self.panel_button(ui, pal, Card::Watch, menu),
+            Extra::Positions => self.panel_button(ui, pal, Card::Trade, menu),
+            Extra::Tools => self.panel_button(ui, pal, Card::Tools, menu),
             Extra::Theme => {
                 let (glyph, tip) = if self.state.dark { (icon::SUN, "Light mode") } else { (icon::MOON, "Dark mode") };
                 let hit = if menu { item(ui, glyph, tip) } else { tool_button(ui, pal, glyph, tip, false) };
@@ -1196,7 +1208,7 @@ impl App {
         scroll.show(ui, |ui| {
             let line = if flat { egui::Layout::left_to_right(Align::Center) } else { egui::Layout::top_down(Align::Center) };
             ui.with_layout(line, |ui| {
-                self.grip(ui, pal, dock::Part::Card(openview::tiles::Card::Tools));
+                self.tools_head(ui, pal, flat);
                 if tool_button(ui, pal, icon::CURSOR, "Cursor (Esc)", self.tool.is_none()) {
                     self.tool = None;
                     self.pending.clear();
@@ -1287,54 +1299,6 @@ impl App {
         let rest: Vec<Symbol> = self.state.watch.iter().filter(|s| !rows.contains(s)).cloned().collect();
         rows.extend(rest);
         rows
-    }
-
-    fn watch_buttons(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        if tool_button(ui, pal, icon::PLUS, "Add symbol", false) {
-            self.picking = Some(Picking::Watch);
-            self.query.clear();
-        }
-    }
-
-    /// The indicators by group, each under its group's colour. A press adds or takes off.
-    fn indicator_card(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        let mut groups: Vec<&str> = vec!["Momentum", "Moving averages", "Structure", "Volume"];
-        let kept: Vec<_> = ALL.iter().filter(|i| !self.state.archived(i.id)).collect();
-        for ind in &kept {
-            if !groups.contains(&ind.category) {
-                groups.push(ind.category);
-            }
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for group in groups {
-                let fill = group_colour(group);
-                let ink = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };
-                egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(group).font(bold(12.0)).color(ink));
-                });
-                for ind in kept.iter().filter(|i| i.category == group) {
-                    let studies = &mut self.state.layout.panes[self.active].studies;
-                    let on = studies.iter().any(|s| s.id == ind.id);
-                    let row = egui::Button::selectable(on, ind.name).truncate().min_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 24.0 }));
-                    if ui.add(row).clicked() {
-                        if on {
-                            studies.retain(|s| s.id != ind.id);
-                            self.editing = None;
-                        } else {
-                            studies.push(Study::standard(ind.id));
-                        }
-                        self.views[self.active].dirty = true;
-                    }
-                }
-                ui.add_space(6.0);
-            }
-            if ui.button(format!("{}  All indicators", icon::FUNCTION)).clicked() {
-                self.indicators_open = true;
-            }
-            ui.add_space(2.0);
-            ui.label(RichText::new("For the chart you last clicked.").size(11.0).color(pal.mute));
-        });
     }
 
     /// Whether this symbol's market looks closed. Binance never does, and while MetaTrader is not
@@ -1503,7 +1467,12 @@ impl App {
             let waiting = self.state.alerts.iter().filter(|a| !a.fired).count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // A narrow phone needs the room for Alerts more than for the clock.
-                if ui.ctx().content_rect().width() >= 520.0 {
+                let wide = ui.ctx().content_rect().width();
+                if wide >= 400.0 {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(concat!("OpenView ", env!("CARGO_PKG_VERSION"))).size(11.0).color(pal.mute.gamma_multiply(0.8)));
+                }
+                if wide >= 520.0 {
                     ui.label(RichText::new(chrono::Local::now().format("%H:%M:%S  UTC%:z").to_string()).font(mono(12.0)).color(pal.mute));
                 }
                 if kit::phone(ui.ctx()) {
@@ -1514,7 +1483,7 @@ impl App {
                     self.account_open = !self.account_open;
                 }
                 if !cfg!(target_os = "android") && ui.selectable_label(self.trade.prefs.panel, RichText::new(format!("{}  Trade", icon::BRIEFCASE)).size(12.0)).on_hover_text("Positions and history").clicked() {
-                    self.trade.prefs.panel = !self.trade.prefs.panel;
+                    self.flip(Card::Trade);
                 }
                 let trading = self.state.agent_control && self.trade.prefs.agent_trade;
                 let label = if trading { "Agent can trade" } else if self.state.agent_control { "Agent on" } else { "Agent" };
@@ -1614,8 +1583,9 @@ impl App {
             cats.extend(groups);
             // The rest, still there to add.
             cats.push("Archive");
-            // The list is as tall as its rows, up to this.
-            let tall = (ui.ctx().content_rect().height() - 290.0).clamp(300.0, 660.0);
+            // One height for every group, so the box keeps its size: all rows of "All", or
+            // what the screen has.
+            let rows = ALL.iter().filter(|i| !self.state.archived(i.id)).count().max(cats.len()) as f32;
             let q = self.query.to_lowercase();
             // Wide enough for "Moving averages".
             let side = 184.0;
@@ -1633,6 +1603,7 @@ impl App {
                     });
                 });
             }
+            let tall = (rows * (high + ui.spacing().item_spacing.y)).min(kit::rest(ui));
             ui.horizontal_top(|ui| {
                 if !small {
                 ui.vertical(|ui| {
@@ -1785,7 +1756,9 @@ impl App {
         });
         dialog(ctx, &title, "settings", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
             let specs = def.and_then(|d| openview::indicators::specs(d.id));
-            kit::width(ui, if specs.is_some() { 460.0 } else { 420.0 });
+            // Long lists of settings take two columns where there is room.
+            let columns = if specs.is_some_and(|s| s.len() > 20) && kit::free(ui.ctx()).width() >= 1400.0 { 2 } else { 1 };
+            kit::width(ui, if columns == 2 { 900.0 } else if specs.is_some() { 460.0 } else { 420.0 });
             // Nothing to style: the colours are among the inputs, as on TradingView.
             let styled = !plots.is_empty() || boxes || !guides.is_empty() || study.levels.is_some();
             if !styled && *tab == 1 {
@@ -1799,7 +1772,8 @@ impl App {
             }
             ui.add_space(8.0);
             let label = |ui: &mut egui::Ui, name: &str| input_name(ui, 190.0, name);
-            let tall = (ui.ctx().content_rect().height() - 330.0).clamp(220.0, 560.0);
+            // Under the list: a line and the reset button.
+            let tall = kit::rest(ui) - 56.0;
             egui::ScrollArea::vertical().id_salt(("study", *tab)).max_height(tall).min_scrolled_height(tall).show(ui, |ui| match *tab {
                 0 => {
                     if !inputs.is_empty() {
@@ -1814,7 +1788,7 @@ impl App {
                         }
                     }
                     if let Some(specs) = specs {
-                        typed_inputs(ui, specs, &mut study.params);
+                        typed_inputs(ui, specs, &mut study.params, if *tab == 0 { columns } else { 1 });
                     }
                     if let Some(def) = def.filter(|_| specs.is_none()) {
                         study.params.resize(def.params.len(), 0.0);
@@ -2020,10 +1994,13 @@ impl App {
         let mut open = true;
         let smc = &mut self.state.smc;
         dialog(ctx, "Fibonacci drawings", "fib", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            let tall = ui.ctx().content_rect().height() - 160.0;
-            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall.min(620.0)).show(ui, |ui| {
-                kit::width(ui, 520.0);
-                fib_controls(ui, &mut smc.fib_drawn);
+            let columns = if kit::beside(ui.ctx(), "fib") { 2 } else { 1 };
+            kit::width(ui, if columns == 2 { 1000.0 } else { 520.0 });
+            kit::wall(ui, columns, [true, false], |ui, layout| {
+                if layout {
+                    fib_controls(ui, &mut smc.fib_drawn);
+                    return;
+                }
                 kit::heading(ui, "Fibonacci levels");
                 if kit::phone(ui.ctx()) {
                     // Two lines a level: a phone has no room for five columns.
@@ -2074,6 +2051,7 @@ impl App {
         let state = &mut self.state;
         let name = &mut self.look_name;
         dialog(ctx, "Colours", "colours", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+            kit::width(ui, if kit::beside(ui.ctx(), "colours") { 520.0 } else { 340.0 });
             ui.horizontal_wrapped(|ui| {
                 for (label, look) in openview::look::builtin() {
                     if ui.button(label).on_hover_text("Use this ready-made look").clicked() {
@@ -2107,8 +2085,12 @@ impl App {
                 }
             });
             ui.separator();
-            egui::Grid::new("slots").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (id, label) in openview::look::SLOTS {
+            // Beside the chart they stand in two columns, all in view.
+            let slots = openview::look::SLOTS;
+            let columns = if kit::beside(ui.ctx(), "colours") { 2 } else { 1 };
+            kit::wall(ui, columns, slots.chunks(slots.len().div_ceil(columns)).enumerate(), |ui, (k, part)| {
+            egui::Grid::new(("slots", k)).num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                for &(id, label) in part {
                     ui.label(label);
                     // Every slot but the accent belongs to the chart.
                     let now = if id == "accent" { pal } else { crate::canvas::paint(state, light).pal }.slot(id);
@@ -2123,6 +2105,7 @@ impl App {
                     }
                     ui.end_row();
                 }
+            });
             });
             ui.label(RichText::new("Zone and structure colours are in each indicator's settings.").size(12.0));
         });
@@ -2144,7 +2127,7 @@ impl App {
                 self.marks.inline(ui, &symbol, "");
                 ui.label(RichText::new(&symbol.name).font(bold(14.0)));
             });
-            kit::width(ui, 360.0);
+            kit::width(ui, 420.0);
             kit::card(ui, |ui| {
                 for ((name, text), auto) in LEVEL_NAMES.iter().zip(&mut self.level_text).zip(auto) {
                     let glyph = if name.starts_with('R') { icon::ARROW_LINE_UP } else if name.starts_with('S') { icon::ARROW_LINE_DOWN } else { icon::DOT_OUTLINE };
@@ -2250,8 +2233,7 @@ impl App {
         if self.home && hit(Modifiers::NONE, Key::Escape) {
             self.home = false;
         }
-        let dialog_open = self.picking.is_some() || self.indicators_open || self.editing.is_some() || self.alert_open || self.settings.is_some();
-        if dialog_open {
+        if self.open_dialogs() != 0 {
             return;
         }
         let text: String = ctx.input(|x| {
@@ -2328,7 +2310,6 @@ impl App {
                 hide_tags: self.state.hide_tags,
                 hide_ticket: self.state.hide_ticket,
                 ticket_at: self.state.docks.ticket,
-                tags_at: self.state.docks.tags,
                 bars: self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]),
                 compare: compare.map(Vec::as_slice),
                 drawings,
@@ -2413,7 +2394,6 @@ impl App {
                         }
                     }
                     Action::MoveTicket(at) => self.state.docks.ticket = Some(at),
-                    Action::MoveTags(at) => self.state.docks.tags = Some(at),
                     Action::AddAlert(level) => {
                         let last = self.quotes.get(&pane.symbol).map(|q| q.0).or_else(|| self.bars.get(&key).and_then(|b| b.last()).map(|b| b.c));
                         if let Some(last) = last {
@@ -2450,7 +2430,7 @@ impl App {
         let first = self.label_focused != Some(i);
         self.label_focused = Some(i);
         egui::Area::new(egui::Id::unique("label-text")).order(egui::Order::Foreground).fixed_pos(full.center_bottom() - vec2(120.0, 60.0)).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            theme::solid(ui.style()).show(ui, |ui| {
                 let mut out = egui::TextEdit::singleline(&mut d.text).desired_width(220.0).hint_text("Label text").show(ui);
                 if first {
                     out.response.request_focus();
@@ -2484,6 +2464,9 @@ impl App {
             self.trade.guards,
             self.trade.has_split(),
             self.trade.ask_one_click,
+            self.news_open,
+            self.drawing_open,
+            self.pine.is_some(),
         ]
         .iter()
         .enumerate()
@@ -2510,6 +2493,12 @@ impl App {
         self.account_open &= !on(9);
         self.trade.close(on(10), on(11), on(12), on(13));
         self.trade.ask_one_click &= !on(14);
+        self.news_open &= !on(15);
+        self.drawing_open &= !on(16);
+        // Typed code goes only by the close button.
+        if on(17) && self.pine.as_ref().is_some_and(|p| p.code.trim().is_empty()) {
+            self.pine = None;
+        }
     }
 
     /// Only one dialog is up: a new one closes the rest, and so does a click on
@@ -2517,9 +2506,10 @@ impl App {
     fn one_dialog(&mut self, ctx: &egui::Context) {
         let now = self.open_dialogs();
         let new = now & !self.shown;
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open());
         if self.shown == 0 && now != 0 {
             blur::request(ctx);
-        } else if now == 0 {
+        } else if now == 0 && !more {
             blur::forget(ctx);
         }
         if new != 0 {
@@ -2723,7 +2713,7 @@ impl eframe::App for App {
                 egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
             }
         } else {
-            dock::panel("top", self.state.docks.top).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
+            egui::Panel::top("top").show_separator_line(false).frame(frame(6)).show(ui, |ui| self.top_bar(ui, pal));
             egui::Panel::bottom("status").show_separator_line(false).frame(frame(3)).show(ui, |ui| self.bottom_bar(ui, pal));
         }
         if self.views[self.active].replay.is_some() || self.views[self.active].pick {
@@ -2745,7 +2735,6 @@ impl eframe::App for App {
                 self.charts(ui, pal, &cells);
             }
         });
-        self.dock_drag(&ctx, pal);
         self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
         self.symbol_window(&ctx, pal);
@@ -2777,7 +2766,7 @@ impl eframe::App for App {
             let mut back = false;
             egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0 + 40.0 * (1.0 - t), -40.0]).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                theme::solid(ui.style()).show(ui, |ui| {
                     // As wide as its words, but a long message wraps.
                     let words = self.toast_shown.0.as_deref().unwrap_or_default();
                     let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
@@ -2808,7 +2797,7 @@ impl eframe::App for App {
         }
         if !self.typed_tf.is_empty() {
             egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
             });
         }
         self.one_dialog(&ctx);

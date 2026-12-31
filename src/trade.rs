@@ -835,7 +835,7 @@ impl App {
         let Some(mut b) = self.trade.bulk.take() else {
             let title = self.trade.bulk_last;
             dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                ui.set_width(330.0);
+                kit::width(ui, 340.0);
                 ui.label(" ");
             });
             return;
@@ -852,7 +852,7 @@ impl App {
         let digits = b.symbol.as_ref().and_then(|s| self.trade.specs.get(s)).map_or(0, |s| s.digits);
         let mut stops: Vec<(u64, f64, f64)> = Vec::new();
         dialog(ctx, title, "bulk", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(330.0);
+            kit::width(ui, 340.0);
             let kind = if account.demo { "Demo account" } else { "REAL ACCOUNT: real money" };
             ui.label(RichText::new(format!("{}  {kind}", icon::WARNING_CIRCLE)).color(if account.demo { pal.mute } else { pal.down }).font(bold(12.0)));
             let mut symbols: Vec<String> = positions.iter().map(|p| p.symbol.clone()).collect();
@@ -1031,7 +1031,7 @@ impl App {
         let typed = &mut self.trade.typed;
         let (mut open, mut set, mut off) = (true, false, false);
         dialog(ctx, "Auto close", "guards", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(340.0);
+            kit::width(ui, 340.0);
             ui.label(RichText::new(format!("{}  These work only while OpenView is open and connected.", icon::WARNING)).color(pal.down).size(12.0));
             let [first, second] = typed;
             for (name, explain, text) in [
@@ -1065,7 +1065,8 @@ impl App {
             self.trade.prefs.loss_limit = 0.0;
             self.trade.prefs.profit_target = 0.0;
         }
-        self.trade.guards = open && !set;
+        // Esc and a press outside close it too.
+        self.trade.guards &= open && !set;
     }
 
     /// Three take-profit levels for one position, each closing a third.
@@ -1146,7 +1147,7 @@ impl App {
                     self.trade.shown = Some(t0);
                     let s = self.trade.shown.as_ref().map(|s| s.title.clone()).unwrap_or_default();
                     dialog(ctx, &s, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut true, |ui| {
-                        ui.set_width(300.0);
+                        kit::width(ui, 340.0);
                         ui.label(" ");
                     });
                     return;
@@ -1182,7 +1183,7 @@ impl App {
         let risk = &mut self.trade.prefs.risk;
         let marks = &mut self.marks;
         dialog(ctx, &ticket.title, "ticket", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width(300.0);
+            kit::width(ui, 340.0);
             ui.horizontal(|ui| {
                 marks.inline(ui, &Symbol::new(Source::Mt5, &symbol), &spec.path);
                 ui.label(RichText::new(&symbol).font(bold(14.0)));
@@ -1403,6 +1404,7 @@ impl App {
 
     /// The bottom panel, as MetaTrader's Toolbox: open positions and past deals.
     pub(super) fn trade_panel(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let folded = self.state.folded.trade;
         let account = self.trade.account.clone();
         // Low and tight, so the rows get the height.
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -1411,7 +1413,6 @@ impl App {
         // Line 1: what you are trading and what it is worth now.
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            self.grip(ui, pal, crate::app::dock::Part::Card(openview::tiles::Card::Trade));
             if ui.selectable_label(!self.trade.history, format!("{}  Trade {}", icon::BRIEFCASE, self.trade.positions.len())).clicked() {
                 self.trade.history = false;
             }
@@ -1419,8 +1420,11 @@ impl App {
                 self.trade.history = true;
             }
             ui.add_space(10.0);
+            let ends = self.head_width();
             let Some(a) = &account else {
                 ui.label(RichText::new("MetaTrader 5 not connected").color(pal.mute));
+                ui.add_space((ui.available_size_before_wrap().x - ends).max(0.0));
+                self.head_buttons(ui, pal, openview::tiles::Card::Trade);
                 return;
             };
             let kind = if a.demo { RichText::new("Demo").size(12.0).color(pal.mute) } else { RichText::new(format!("{}  Real money", icon::SEAL_WARNING)).font(bold(12.0)).color(pal.down) };
@@ -1437,7 +1441,7 @@ impl App {
             ui.label(figure(pal, "Equity", &openview::core::money(a.equity), pal.ink, 12.5)).on_hover_text(&all);
             let mut on = self.trade.one_click();
             let text = format!("{}  One-click {}", icon::LIGHTNING, if on { "on" } else { "off" });
-            let toggle = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), bold(12.0), pal.ink)).size().x + 16.0;
+            let toggle = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), bold(12.0), pal.ink)).size().x + 16.0 + ends;
             // The rest only where it fits on this line; hovering Profit or Equity always has it.
             let ping = if a.ping > 0.0 { format!("{:.0} ms", a.ping) } else { String::new() };
             for (name, value) in [("Balance", balance), ("Free", free), ("Ping", ping)] {
@@ -1459,7 +1463,11 @@ impl App {
             if res.changed() {
                 self.trade.want_one_click(on);
             }
+            self.head_buttons(ui, pal, openview::tiles::Card::Trade);
         });
+        if folded {
+            return;
+        }
         if let Some(why) = account.as_ref().and(self.trade.blocked()) {
             egui::Frame::new().fill(AMBER.gamma_multiply(0.14)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 2)).show(ui, |ui| {
                 ui.set_width(ui.available_width());

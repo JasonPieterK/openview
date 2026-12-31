@@ -170,9 +170,10 @@ pub struct State {
     pub utc: bool,
     pub layout: Layout,
     pub saved: BTreeMap<String, Layout>,
-    /// Where the cards sit in the window; None until `sanitize` builds it from `docks`.
+    /// The sizes of the window's cards; None is the usual ones.
+    #[serde(deserialize_with = "or_none")]
     pub tiles: Option<crate::tiles::Node>,
-    /// The arrangement kept with each saved layout.
+    /// The sizes kept with each saved layout.
     pub saved_tiles: BTreeMap<String, crate::tiles::Node>,
     pub watch: Vec<Symbol>,
     /// Keyed by `drawing_key`.
@@ -181,9 +182,13 @@ pub struct State {
     /// Saved drawing styles, by name.
     pub templates: Vec<(String, crate::draw::Look)>,
     pub show_watch: bool,
+    /// The drawing tools' strip.
+    pub show_tools: bool,
+    /// The cards folded to a thin strip.
+    pub folded: Folded,
     /// Keep the indicator names and the chart's buy and sell buttons out of sight.
     pub hide_tags: bool,
-    /// Where each movable part of the window sits.
+    /// Where the person put the movable parts of the chart.
     pub docks: Docks,
     pub hide_ticket: bool,
     /// Ease panels, prices and transitions.
@@ -242,31 +247,25 @@ fn no_chart_yet() -> u8 {
     0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Side {
-    Left,
-    Right,
-    Top,
-    Bottom,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folded {
+    pub tools: bool,
+    pub watch: bool,
+    pub trade: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Docks {
-    pub top: Side,
-    pub tools: Side,
-    pub watch: Side,
-    pub trade: Side,
-    /// The chart's buy and sell block and its indicator names, as a share of the free
-    /// room across and down; None is their usual place.
+    /// The chart's buy and sell block, as a share of the free room across and down; None
+    /// is its usual place.
     pub ticket: Option<[f32; 2]>,
-    pub tags: Option<[f32; 2]>,
 }
 
-impl Default for Docks {
-    fn default() -> Self {
-        Docks { top: Side::Top, tools: Side::Left, watch: Side::Right, trade: Side::Bottom, ticket: None, tags: None }
-    }
+/// Something this version cannot read counts as not there, so it never costs the whole file.
+fn or_none<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 /// Where a block of `size` goes in `area`, given its saved share of the free room.
@@ -274,17 +273,11 @@ pub fn placed(at: [f32; 2], area: [f32; 4], size: [f32; 2]) -> [f32; 2] {
     std::array::from_fn(|i| area[i] + (area[i + 2] - size[i]).max(0.0) * at[i].clamp(0.0, 1.0))
 }
 
-/// The reverse, pulled like a magnet to an edge or the middle when within `near`.
-pub fn snapped(pos: [f32; 2], area: [f32; 4], size: [f32; 2], near: f32) -> [f32; 2] {
+/// The reverse.
+pub fn share_of(pos: [f32; 2], area: [f32; 4], size: [f32; 2]) -> [f32; 2] {
     std::array::from_fn(|i| {
         let room = (area[i + 2] - size[i]).max(1.0);
-        let from = (pos[i] - area[i]).clamp(0.0, room);
-        for stop in [0.0, 0.5, 1.0] {
-            if (from - room * stop).abs() <= near {
-                return stop;
-            }
-        }
-        from / room
+        (pos[i] - area[i]).clamp(0.0, room) / room
     })
 }
 
@@ -312,6 +305,8 @@ impl Default for State {
             alerts: Vec::new(),
             templates: Vec::new(),
             show_watch: true,
+            show_tools: true,
+            folded: Folded::default(),
             hide_tags: false,
             docks: Docks::default(),
             hide_ticket: false,
@@ -372,10 +367,8 @@ impl State {
         }
     }
 
-    /// The card arrangement, built from the old side settings the first time.
     pub fn tiles(&mut self) -> &mut crate::tiles::Node {
-        let d = self.docks;
-        self.tiles.get_or_insert_with(|| crate::tiles::Node::standard(d.tools, d.watch, d.trade))
+        self.tiles.get_or_insert_with(crate::tiles::Node::standard)
     }
 
     /// Open a saved layout: its charts, and its arrangement if it kept one.
@@ -395,8 +388,8 @@ impl State {
         crate::upgrade::state(self);
         crate::chart_set::upgrade(self);
         self.chart.sanitize();
-        self.tiles = self.tiles.take().filter(|t| t.valid());
-        self.saved_tiles.retain(|_, t| t.valid());
+        self.tiles = self.tiles.take().map(crate::tiles::Node::settled);
+        self.saved_tiles = std::mem::take(&mut self.saved_tiles).into_iter().map(|(name, t)| (name, t.settled())).collect();
         self.opening_tf = self.opening_tf.filter(|k| crate::core::known(*k));
         self.custom_tfs.retain(|k| *k >= crate::core::TIMEFRAMES.len() && crate::core::known(*k));
         let l = &mut self.layout;
@@ -503,13 +496,31 @@ mod tests {
 
 #[cfg(test)]
 mod dock_tests {
-    use super::{placed, snapped};
+    use super::{placed, share_of, State};
 
     #[test]
-    fn blocks_snap_and_stay_inside() {
+    fn blocks_stay_inside_and_where_they_are_put() {
         let (area, size) = ([10.0, 20.0, 400.0, 300.0], [100.0, 50.0]);
-        assert_eq!(snapped([15.0, 140.0], area, size, 18.0), [0.0, 0.5]);
-        assert_eq!(snapped([900.0, -5.0], area, size, 18.0), [1.0, 0.0]);
+        assert_eq!(share_of([900.0, -5.0], area, size), [1.0, 0.0]);
         assert_eq!(placed([1.0, 0.0], area, size), [310.0, 20.0]);
+        let back = placed(share_of([15.0, 140.0], area, size), area, size);
+        assert!((back[0] - 15.0).abs() < 0.01 && (back[1] - 140.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_file_with_moved_cards_still_loads() {
+        let load = |tiles: &str| {
+            let text = format!(r#"{{"dark":false,"tiles":{tiles},"docks":{{"top":"Bottom","tools":"Right","watch":"Left","trade":"Top","ticket":[0.5,0.2],"tags":[0.1,0.1]}}}}"#);
+            let mut s: State = serde_json::from_str(&text).unwrap();
+            s.sanitize();
+            s
+        };
+        let moved = r#"{"Split":{"down":false,"kids":[{"share":1.0,"node":{"Cards":{"cards":["Watch","News","Indicators"],"on":2}}},{"share":2.0,"node":{"Cards":{"cards":["Trade"],"on":0}}}]}}"#;
+        for tiles in [moved, r#"{"Cards":{"cards":["Unknown"],"on":0}}"#, "null"] {
+            let mut s = load(tiles);
+            assert!(!s.dark && s.show_tools && !s.folded.watch);
+            assert_eq!(s.docks.ticket, Some([0.5, 0.2]));
+            assert_eq!(*s.tiles(), crate::tiles::Node::standard());
+        }
     }
 }

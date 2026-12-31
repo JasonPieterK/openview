@@ -7,7 +7,7 @@ use openview::draw::{Drawing, Look, COLOURS};
 /// A small floating strip with a grip to move it by.
 fn strip(ctx: &egui::Context, id: &str, at: egui::Pos2, bounds: Rect, pal: Palette, body: impl FnOnce(&mut egui::Ui)) {
     egui::Area::new(egui::Id::unique(id)).order(egui::Order::Middle).movable(true).pivot(Align2::CENTER_CENTER).default_pos(at).constrain_to(bounds).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
+        theme::solid(ui.style()).inner_margin(4).show(ui, |ui| {
             // Too wide for the chart (a phone): the controls wrap to a second row.
             ui.set_max_width((bounds.width() - 16.0).max(120.0));
             ui.horizontal_wrapped(|ui| {
@@ -168,7 +168,7 @@ impl App {
         let mut open = true;
         let title = d.tool.name();
         dialog(ctx, title, "drawing", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 48.0).min(380.0));
+            kit::width(ui, 380.0);
             ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
             ui.horizontal(|ui| {
                 for (k, (glyph, name)) in [(icon::PALETTE, "Style"), (icon::TEXT_T, "Text"), (icon::CROSSHAIR, "Points")].into_iter().enumerate() {
@@ -231,6 +231,7 @@ impl App {
         ctx.data_mut(|m| m.insert_temp(page_id, page));
         let ask = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique("fib-ask"))).is_some();
         self.fib_open |= ask;
-        self.drawing_open = open && !ask;
+        // While it fades out it must not open itself again.
+        self.drawing_open &= open && !ask;
     }
 }

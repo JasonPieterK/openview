@@ -7,22 +7,7 @@ use openview::news::Event as Release;
 
 /// Whether a release is news for a symbol, by the money and metals in its name.
 fn concerns(symbol: &Symbol, e: &Release) -> bool {
-    use openview::news::Tab;
-    if e.kind == "holiday" || e.weight() < 2 {
-        return false;
-    }
-    let n = symbol.name.to_uppercase();
-    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["XAU", "XAG", "GOLD", "SILVER"]) {
-        return Tab::Gold.lists(e);
-    }
-    if has(&["OIL", "WTI", "XTI", "XBR", "BRENT"]) {
-        return Tab::Oil.lists(e);
-    }
-    if symbol.src == Source::Binance || has(&["BTC", "ETH"]) {
-        return Tab::Btc.lists(e);
-    }
-    e.weight() == 3 && e.country_code == "US" || e.currency.len() == 3 && n.contains(&e.currency)
+    e.kind != "holiday" && e.weight() >= 2 && openview::news::market_of(&symbol.name, symbol.src == Source::Binance).lists(e)
 }
 
 fn mark(e: &Release, past: bool) -> Mark {

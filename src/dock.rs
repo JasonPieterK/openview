@@ -1,40 +1,9 @@
-//! The cards: each part of the window has its own place in `openview::tiles`. Drag the
-//! dots and a card snaps beside another or along an edge; the rest slide out of the way.
+//! The cards around the charts: drawing tools at the left, the watchlist at the right,
+//! positions along the bottom. Each folds to a strip, closes, and opens again from the
+//! top bar. `openview::tiles` works out the sizes.
 
 use super::*;
-use openview::state::Side;
-use openview::tiles::{At, Card, Node, Seam, Spot, CARDS};
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Part {
-    /// The top bar stays a full strip and moves between the top and the bottom.
-    Top,
-    Card(Card),
-}
-
-fn name(part: Part) -> &'static str {
-    match part {
-        Part::Top => "Top bar",
-        Part::Card(Card::Chart(_)) => "Chart",
-        Part::Card(Card::Watch) => "Watchlist",
-        Part::Card(Card::News) => "News",
-        Part::Card(Card::Indicators) => "Indicators",
-        Part::Card(Card::Trade) => "Positions and history",
-        Part::Card(Card::Tools) => "Drawing tools",
-    }
-}
-
-/// A panel on `side`; its id names the side so each side keeps its own size.
-pub(super) fn panel(name: &str, side: Side) -> egui::Panel {
-    let id = egui::Id::unique((name, side as u8));
-    match side {
-        Side::Left => egui::Panel::left(id),
-        Side::Right => egui::Panel::right(id),
-        Side::Top => egui::Panel::top(id),
-        Side::Bottom => egui::Panel::bottom(id),
-    }
-    .show_separator_line(false)
-}
+use openview::tiles::{Card, Seam, CARDS};
 
 fn area_of(r: Rect) -> [f32; 4] {
     [r.min.x, r.min.y, r.max.x, r.max.y]
@@ -44,65 +13,134 @@ fn rect_of(a: [f32; 4]) -> Rect {
     Rect::from_min_max(pos2(a[0], a[1]), pos2(a[2], a[3]))
 }
 
-/// The side of `r` nearest to `p`, and how far in that is as a share of the card.
-fn nearest(r: Rect, p: egui::Pos2) -> (Side, f32) {
-    let (x, y) = ((p.x - r.left()) / r.width().max(1.0), (p.y - r.top()) / r.height().max(1.0));
-    [(Side::Left, x), (Side::Right, 1.0 - x), (Side::Top, y), (Side::Bottom, 1.0 - y)].into_iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((Side::Left, x))
+/// A small button of a card's own: fold or close.
+fn head_button(ui: &mut egui::Ui, pal: Palette, size: egui::Vec2, glyph: &str, tip: &str) -> bool {
+    let b = egui::Button::new(RichText::new(glyph).size(13.0).color(pal.mute)).frame_when_inactive(false).min_size(size);
+    named(ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(2.0, 2.0);
+        ui.add(b)
+    }).inner.on_hover_text(tip), tip).clicked()
 }
 
-/// Near an edge of the window a card takes the whole side; near an edge of a card it
-/// takes that half; in the middle it becomes a tab, or trades places with a chart.
-fn aim(tree: &Node, card: Card, all: Rect, spots: &[Spot], p: egui::Pos2) -> Option<Node> {
-    let mut next = tree.clone();
-    let edges = [(Side::Left, p.x - all.left()), (Side::Right, all.right() - p.x), (Side::Top, p.y - all.top()), (Side::Bottom, all.bottom() - p.y)];
-    let moved = match edges.into_iter().find(|e| e.1 < 16.0) {
-        Some((side, _)) => next.drop_edge(card, side),
-        None => {
-            let spot = spots.iter().find(|s| rect_of(s.area).contains(p))?;
-            let (side, deep) = nearest(rect_of(spot.area), p);
-            next.drop_on(card, spot.on, if deep < 0.3 { At::Side(side) } else { At::Middle })
-        }
-    };
-    moved.then_some(next)
+fn head_size() -> egui::Vec2 {
+    if kit::finger() { vec2(44.0, 44.0) } else { vec2(24.0, 24.0) }
 }
 
 impl App {
-    pub(super) fn grip(&mut self, ui: &mut egui::Ui, pal: Palette, part: Part) {
-        let dots = egui::Label::new(RichText::new(icon::DOTS_SIX_VERTICAL).size(16.0).color(pal.mute.gamma_multiply(0.7))).selectable(false).sense(Sense::drag());
-        let res = if kit::finger() { ui.add_sized([28.0, 44.0], dots) } else { ui.add(dots) };
-        let res = res.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
-        let res = named(res, &format!("Move {}", name(part)));
-        if res.drag_started() {
-            self.dragging = Some(part);
-        }
-    }
-
     fn card_shown(&self, card: Card) -> bool {
         match card {
             // The dashboard takes the first chart's place.
             Card::Chart(i) if self.home => i == 0,
             Card::Chart(i) => usize::from(i) < self.state.layout.count,
-            Card::Tools => !self.home,
+            Card::Tools => self.state.show_tools && !self.home,
             Card::Trade => self.trade.prefs.panel && !cfg!(target_os = "android"),
-            // Hiding the watchlist hides what is tabbed with it.
-            _ => self.state.show_watch || !self.state.tiles.as_ref().is_some_and(|t| t.group_of(Card::Watch).contains(&card)),
+            Card::Watch => self.state.show_watch,
+            Card::News | Card::Indicators => false,
         }
+    }
+
+    fn folded(&mut self, card: Card) -> Option<&mut bool> {
+        match card {
+            Card::Tools => Some(&mut self.state.folded.tools),
+            Card::Watch => Some(&mut self.state.folded.watch),
+            Card::Trade => Some(&mut self.state.folded.trade),
+            _ => None,
+        }
+    }
+
+    fn close_card(&mut self, card: Card, shown: bool) {
+        match card {
+            Card::Tools => {
+                self.state.show_tools = shown;
+                // No tool stays picked with its button out of sight.
+                self.tool = None;
+                self.pending.clear();
+            }
+            Card::Watch => self.state.show_watch = shown,
+            Card::Trade => self.trade.prefs.panel = shown,
+            _ => {}
+        }
+    }
+
+    /// Open a closed or folded card, or close an open one.
+    pub(super) fn flip(&mut self, card: Card) {
+        let folded = self.folded(card).is_some_and(std::mem::take);
+        let shown = self.card_shown(card);
+        self.close_card(card, folded || !shown);
+    }
+
+    /// The top bar's button for a card, or its row in the "more" menu.
+    pub(super) fn panel_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, menu: bool) {
+        let (glyph, name) = match card {
+            Card::Watch => (icon::SIDEBAR_SIMPLE, "Watchlist"),
+            Card::Trade => (icon::BRIEFCASE, "Positions and history"),
+            _ => (icon::PENCIL_RULER, "Drawing tools"),
+        };
+        if card == Card::Trade && cfg!(target_os = "android") {
+            return;
+        }
+        let on = self.card_shown(card);
+        let hit = if menu {
+            ui.button(format!("{glyph}  {} {}", if on { "Hide" } else { "Show" }, name.to_lowercase())).clicked()
+        } else {
+            let color = if on { pal.ink } else { pal.mute.gamma_multiply(0.7) };
+            let b = egui::Button::new(RichText::new(glyph).size(18.0).color(color)).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
+            named(ui.add(b).on_hover_text(format!("{}: {}", name, if on { "press to close" } else { "press to open" })), name).clicked()
+        };
+        if hit {
+            self.flip(card);
+        }
+    }
+
+    /// The room the fold and close buttons take.
+    pub(super) fn head_width(&self) -> f32 {
+        2.0 * (head_size().x + 6.0) + 6.0
+    }
+
+    /// Fold (or unfold) and close, from left to right.
+    pub(super) fn head_buttons(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
+        self.fold_button(ui, pal, card, head_size());
+        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
+            self.close_card(card, false);
+        }
+    }
+
+    fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
+        let Some(folded) = self.folded(card) else { return };
+        let (away, back) = match card {
+            Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
+            Card::Watch => (icon::CARET_DOUBLE_RIGHT, icon::CARET_DOUBLE_LEFT),
+            _ => (icon::CARET_DOUBLE_DOWN, icon::CARET_DOUBLE_UP),
+        };
+        let (glyph, tip) = if *folded { (back, "Unfold") } else { (away, "Fold to a strip") };
+        *folded ^= head_button(ui, pal, size, glyph, tip);
+    }
+
+    /// The drawing tools' own fold and close buttons, at the start of the strip.
+    pub(super) fn tools_head(&mut self, ui: &mut egui::Ui, pal: Palette, flat: bool) {
+        if flat || kit::finger() {
+            return self.head_buttons(ui, pal, Card::Tools);
+        }
+        let size = vec2(17.0, 20.0);
+        ui.allocate_ui(vec2(36.0, 20.0), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                self.fold_button(ui, pal, Card::Tools, size);
+                if head_button(ui, pal, size, icon::X, "Close. Its button in the top bar opens it again") {
+                    self.close_card(Card::Tools, false);
+                }
+            });
+        });
     }
 
     /// How far each card is shown, so that one coming or going slides the others.
     fn openness(&self, ctx: &egui::Context) -> impl Fn(Card) -> f32 {
-        let all: Vec<(Card, f32)> = CARDS
-            .into_iter()
-            .map(|card| {
-                let on = self.card_shown(card);
-                let t = motion::presence(ctx, egui::Id::unique(("card", format!("{card:?}"))), on);
-                // A chart's number must be one the data has, so a hidden one goes at once.
-                let t = if !on && matches!(card, Card::Chart(_)) { 0.0 } else { t };
-                // A card just let go grows into its new place.
-                let grow = self.dropped.filter(|d| d.0 == card).map_or(1.0, |d| motion::entered(ctx, d.1.elapsed().as_secs_f32(), motion::TIME).max(0.02));
-                (card, t * grow)
-            })
-            .collect();
+        let all = CARDS.map(|card| {
+            let on = self.card_shown(card);
+            let t = motion::presence(ctx, egui::Id::unique(("card", format!("{card:?}"))), on);
+            // A chart's number must be one the data has, so a hidden one goes at once.
+            (card, if !on && matches!(card, Card::Chart(_)) { 0.0 } else { t })
+        });
         move |card| all.iter().find(|c| c.0 == card).map_or(0.0, |c| c.1)
     }
 
@@ -110,8 +148,19 @@ impl App {
     pub(super) fn cards(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let all = ui.available_rect_before_wrap();
         ui.allocate_rect(all, Sense::hover());
+        kit::set_free(ui.ctx(), all);
         let open = self.openness(ui.ctx());
-        let (spots, seams) = self.state.tiles().solve(area_of(all), &open);
+        let folded = self.state.folded;
+        // Standing, then lying flat. Thicker for a finger.
+        let finger = kit::finger();
+        let strip = move |card| match card {
+            Card::Tools if folded.tools => Some(if finger { [44.0; 2] } else { [20.0; 2] }),
+            Card::Tools => Some(if finger { [56.0, 52.0] } else { [46.0, 40.0] }),
+            Card::Watch if folded.watch => Some([if finger { 56.0 } else { 40.0 }; 2]),
+            Card::Trade if folded.trade => Some([if finger { 56.0 } else { 36.0 }; 2]),
+            _ => None,
+        };
+        let (spots, seams) = self.state.tiles().solve(area_of(all), &open, &strip);
         ui.painter().rect_filled(all, 0.0, pal.line);
         let mut charts = Vec::new();
         for spot in &spots {
@@ -122,10 +171,14 @@ impl App {
                 continue;
             }
             // Nothing a card draws leaves its own place.
-            let margin = if spot.on == Card::Tools { 4.0 } else { 6.0 };
+            let margin = match spot.on {
+                Card::Tools if folded.tools => 1.0,
+                Card::Tools => 4.0,
+                _ => 6.0,
+            };
             let mut card = ui.new_child(egui::UiBuilder::new().id_salt(("card-ui", format!("{:?}", spot.on))).max_rect(rect.shrink(margin)));
             card.set_clip_rect(rect.intersect(ui.clip_rect()));
-            self.card(&mut card, pal, spot);
+            self.card(&mut card, pal, spot.on);
         }
         charts.sort_by_key(|c| c.0);
         // The dashboard fades in from a visible start, so no frame is blank.
@@ -141,82 +194,72 @@ impl App {
             let mut body = ui.new_child(egui::UiBuilder::new().id_salt("charts").max_rect(all));
             body.set_opacity(1.0 - 0.4 * t);
             self.charts(&mut body, pal, &charts);
-            for &(i, rect) in &charts {
-                self.chart_grip(&mut body, pal, i, rect);
-            }
         }
         self.seam_drag(ui, pal, &seams);
-        self.card_drag(ui.ctx(), pal, all, &spots, &open);
     }
 
-    /// A small handle at a chart's left edge; the chart itself takes all other drags.
-    fn chart_grip(&mut self, ui: &mut egui::Ui, pal: Palette, i: usize, rect: Rect) {
-        let at = Rect::from_min_size(rect.min + vec2(0.0, 8.0), if kit::finger() { vec2(22.0, 32.0) } else { vec2(11.0, 16.0) });
-        let res = ui.interact(at, egui::Id::unique(("chart-grip", i)), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move");
-        let res = named(res, "Move chart");
-        let ink = if res.hovered() { pal.ink } else { pal.mute.gamma_multiply(0.6) };
-        ui.painter().text(at.center(), Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, egui::FontId::proportional(14.0), ink);
-        if res.drag_started() {
-            self.dragging = Some(Part::Card(Card::Chart(i as u8)));
-        }
-    }
-
-    /// One card that is not a chart, with its tabs when it shares its place.
-    fn card(&mut self, ui: &mut egui::Ui, pal: Palette, spot: &Spot) {
-        match spot.on {
-            Card::Chart(_) => {}
+    /// One card that is not a chart.
+    fn card(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card) {
+        match card {
+            Card::Tools if self.state.folded.tools => {
+                let size = vec2(18.0, 28.0);
+                self.fold_button(ui, pal, card, if kit::finger() { head_size() } else { size });
+            }
             Card::Tools => self.tool_bar(ui, pal),
             Card::Trade => {
-                if spot.cards.len() > 1 {
-                    self.card_header(ui, pal, spot);
-                }
                 egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| self.trade_panel(ui, pal));
             }
+            Card::Watch if self.state.folded.watch => self.watch_strip(ui, pal),
             Card::Watch => {
-                self.card_header(ui, pal, spot);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // From the right edge, so in the reverse of `head_buttons`.
+                        if head_button(ui, pal, head_size(), icon::X, "Close. Its button in the top bar opens it again") {
+                            self.close_card(card, false);
+                        }
+                        self.fold_button(ui, pal, card, head_size());
+                        if head_button(ui, pal, head_size(), icon::PLUS, "Add symbol") {
+                            self.picking = Some(Picking::Watch);
+                            self.query.clear();
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add_space(4.0);
+                            ui.add(egui::Label::new(RichText::new("Watchlist").font(bold(13.0))).selectable(false).truncate());
+                        });
+                    });
+                });
                 self.watchlist(ui, pal);
             }
-            Card::News => {
-                self.card_header(ui, pal, spot);
-                self.news_list(ui, pal);
-            }
-            Card::Indicators => {
-                self.card_header(ui, pal, spot);
-                self.indicator_card(ui, pal);
-            }
+            _ => {}
         }
     }
 
-    fn card_header(&mut self, ui: &mut egui::Ui, pal: Palette, spot: &Spot) {
-        let buttons = spot.on == Card::Watch;
-        let mut room = true;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            self.grip(ui, pal, Part::Card(spot.on));
-            if spot.cards.len() > 1 {
-                let short = |c: Card| match c {
-                    Card::Watch => "Watch",
-                    Card::News => "News",
-                    Card::Indicators => icon::FUNCTION,
-                    Card::Trade => icon::BRIEFCASE,
-                    _ => "",
-                };
-                let mut on = spot.on;
-                let choices: Vec<(Card, &str)> = spot.cards.iter().map(|&c| (c, short(c))).collect();
-                if kit::seg(ui, &mut on, &choices) {
-                    self.state.tiles().front(on);
+    /// The folded watchlist: each symbol's mark, still there to press.
+    fn watch_strip(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        self.fold_button(ui, pal, Card::Watch, vec2(28.0, head_size().y));
+        let current = self.state.layout.panes[self.active].symbol.clone();
+        let rows: Vec<Symbol> = self.watch_rows().into_iter().filter(|s| self.available(s)).collect();
+        let mut pick = None;
+        egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            for s in rows {
+                let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), if kit::finger() { 44.0 } else { 32.0 }), Sense::click());
+                if s == current || res.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, pal.panel2);
                 }
-            } else {
-                ui.label(RichText::new(name(Part::Card(spot.on))).font(bold(13.0)));
-            }
-            room = ui.available_width() >= 66.0;
-            if buttons && room {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.watch_buttons(ui, pal));
+                let path = self.path_of(&s).to_string();
+                self.marks.paint(ui.painter(), rect.center(), &s, &path);
+                let tip = match self.quotes.get(&s) {
+                    Some(&(last, change)) => format!("{}  {}  {change:+.2}%", s.name, price(last)),
+                    None => s.name.clone(),
+                };
+                if named(res.on_hover_text(&tip), &tip).clicked() {
+                    pick = Some(s);
+                }
             }
         });
-        // A narrow card puts them on a line of their own rather than over the tabs.
-        if buttons && !room {
-            ui.horizontal(|ui| self.watch_buttons(ui, pal));
+        if let Some(s) = pick {
+            self.set_symbol(s);
         }
     }
 
@@ -251,79 +294,4 @@ impl App {
             }
         }
     }
-
-    /// While a card is dragged: its landing place, morphing from one to the next.
-    fn card_drag(&mut self, ctx: &egui::Context, pal: Palette, all: Rect, spots: &[Spot], open: &dyn Fn(Card) -> f32) {
-        let Some(Part::Card(card)) = self.dragging else { return };
-        let (pointer, held) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-        let Some(pointer) = pointer else {
-            self.dragging = None;
-            return;
-        };
-        let next = aim(self.state.tiles(), card, all, spots, pointer);
-        if !held {
-            if let Some(next) = next {
-                self.state.tiles = Some(next);
-                self.dropped = Some((card, Instant::now()));
-            }
-            self.dragging = None;
-            forget_landing(ctx);
-            return;
-        }
-        // Shown where it would really land, by laying out the arrangement it would make.
-        let to = next.and_then(|t| t.solve(area_of(all), open).0.into_iter().find(|s| s.cards.contains(&card))).map(|s| rect_of(s.area));
-        match to {
-            Some(to) => landing(ctx, pal, to),
-            None => forget_landing(ctx),
-        }
-        carry(ctx, pal, pointer, name(Part::Card(card)));
-    }
-
-    /// The top bar being dragged between the top and the bottom.
-    pub(super) fn dock_drag(&mut self, ctx: &egui::Context, pal: Palette) {
-        if self.dragging != Some(Part::Top) {
-            return;
-        }
-        let screen = ctx.content_rect();
-        let (pointer, held) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-        let Some(pointer) = pointer else {
-            self.dragging = None;
-            return;
-        };
-        let side = if pointer.y < screen.center().y { Side::Top } else { Side::Bottom };
-        if !held {
-            self.state.docks.top = side;
-            self.dragging = None;
-            forget_landing(ctx);
-            return;
-        }
-        let mut to = screen;
-        if side == Side::Top {
-            to.max.y = to.min.y + 44.0;
-        } else {
-            to.min.y = to.max.y - 44.0;
-        }
-        landing(ctx, pal, to.shrink(6.0));
-        carry(ctx, pal, pointer, name(Part::Top));
-    }
-}
-
-/// The highlight where the dragged part would go; each edge glides to the next place.
-fn landing(ctx: &egui::Context, pal: Palette, to: Rect) {
-    let glide = |k: u8, v: f32| motion::follow(ctx, egui::Id::unique(("drop", k)), v.into(), 20.0) as f32;
-    let shown = Rect::from_min_max(pos2(glide(0, to.min.x), glide(1, to.min.y)), pos2(glide(2, to.max.x), glide(3, to.max.y)));
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drop-zone")));
-    p.rect_filled(shown, 16.0, pal.accent.gamma_multiply(0.22));
-}
-
-/// The next highlight starts where it belongs, not where the last one was.
-fn forget_landing(ctx: &egui::Context) {
-    ctx.data_mut(|d| (0..4u8).for_each(|k| d.remove::<f64>(egui::Id::unique(("drop", k)))));
-}
-
-fn carry(ctx: &egui::Context, pal: Palette, pointer: egui::Pos2, name: &str) {
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drop-name")));
-    p.text(pointer + vec2(16.0, 14.0), Align2::LEFT_TOP, name, bold(13.0), pal.ink);
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-    ctx.request_repaint();
 }
