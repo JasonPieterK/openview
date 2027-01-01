@@ -7,18 +7,21 @@
 
 Needs: Python 3.9+, Pillow, ffmpeg. openpyxl only for .xlsx history.
 """
-import argparse, array, bisect, csv, io, json, math, os, random, re, shutil, subprocess, sys, tempfile, urllib.request, wave
+import argparse, array, bisect, collections, csv, io, json, math, os, pickle, random, re, shutil, subprocess, sys, tempfile, urllib.request, wave
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from multiprocessing import Pool
 from PIL import Image, ImageDraw, ImageFont
 
-FPS, S = 60, 3                      # draw at 1620x2880, save at 1080x1920
+S = 2                               # draw at 1080x1920, the size saved
 W, H = 540, 960
 
 # Choices OpenView passes in; empty keeps the script's own behaviour.
 OPT = {}
 _PER = {'per': 0.0}
+
+def fps():
+    return 60 if OPT.get('fps') == 60 else 30
 
 def pal(h):
     """A style's own colour, or the one picked in its place."""
@@ -323,14 +326,14 @@ def frames(T, length=None):
     """Per-frame state. Camera (y range) is smoothed here so frames can render in parallel."""
     out = []
     for phase, sec, a, b, k, nd in plan(T, length):
-        n = max(2, int(sec * FPS))
+        n = max(2, int(sec * fps()))
         for f in range(n):
             u = f / max(1, n - 1)
             pos = a + (b - a) * (smooth(u) * .5 + u * .5)
-            out.append(dict(phase=phase, f=f, t=f / FPS, u=u, pos=pos, i=len(out), k=k, nd=nd, sec=sec))
+            out.append(dict(phase=phase, f=f, t=f / fps(), u=u, pos=pos, i=len(out), k=k, nd=nd, sec=sec))
     cam = None
     bars = T['bars']; keys = T['keys']; cv = T['cv']
-    follow = 1 - (1 - .07) ** (30 / FPS)
+    follow = 1 - (1 - .07) ** (30 / fps())
     for s in out:
         leg = T['legs'][s['k']]
         bar = max(0, min(len(bars) - 1, int(s['pos'] / TPB)))
@@ -642,7 +645,7 @@ def mt5_ticks(T, ss, seed=21):
             while any(abs(f - g) < .04 for g in way): f += .05
             way[f] = p
         xs = sorted(way)
-        n = max(8, min(60, per_bar.get(i, 0) // 3))
+        n = max(8, min(60, per_bar.get(i, 0) * 20 // fps()))        # 20 ticks a second at most
         at = sorted(set(xs) | {min(.999, (k + r.uniform(.1, .9)) / n) for k in range(n)})
         seq = []
         for f in at:
@@ -843,7 +846,7 @@ def night(T, s):
     icon(c, 'coins', 40, 44, 24, AM); c.text(60, 54, T['symbol'], HB(28), INK)
     lw = c.tw(tag(T), G(13))
     c.rect(512 - lw - 36, 30, 512, 58, fill=CARD, r=14)
-    icon(c, 'replay', 512 - lw - 21, 44, 15 if int(s['i'] / (FPS / 2)) % 2 == 0 else 13, DN); c.text(512 - lw - 11, 44, tag(T), G(13), INK, 'lm')
+    icon(c, 'replay', 512 - lw - 21, 44, 15 if int(s['i'] / (fps() / 2)) % 2 == 0 else 13, DN); c.text(512 - lw - 11, 44, tag(T), G(13), INK, 'lm')
     live_clock(c, T, s, 28, 86, INK, AM, 20)
     icon(c, 'calendar', 270, 79, 15, MU); c.text(283, 84, f'{clock(T, s):%d %b}', N(13), MU)
     if T['lots']: icon(c, 'candles', 350, 79, 15, MU); c.text(363, 84, lot_s(T), N(13), MU)
@@ -854,7 +857,7 @@ def night(T, s):
         c.text(54, 128, lab, G(17), MU)
         pop = 1
         r = rmult(T, price) if inpos else None
-        if r is not None and ph == 'hold' and r >= 1: pop = 1 + .02 * math.sin(s['i'] * 15 / FPS)
+        if r is not None and ph == 'hold' and r >= 1: pop = 1 + .02 * math.sin(s['i'] * 15 / fps())
         if ph == 'exit': pop = 1 + .25 * (1 - back(t / .5))
         c.fit(28, 210, money(pnl) if inpos else price_s(T, price), 'SpaceGrotesk-700', 80 * pop, col if inpos else INK, 490)
         if len(T['legs']) > 1:
@@ -868,7 +871,7 @@ def night(T, s):
             a, b = sorted((max(box[1] - 10, min(box[3] + 10, Yv(a))), max(box[1] - 10, min(box[3] + 10, Yv(b)))))
             c.rect(0, a, 540, b, fill=fill)
         if inpos:
-            glow = int(14 * math.sin(s['i'] * 6 / FPS))
+            glow = int(14 * math.sin(s['i'] * 6 / fps()))
             if T['tp']: band(T['tp'], T['entry'], (55, 214, 160, 24 + max(0, glow if pnl > 0 else 0)))
             if T['sl']: band(T['entry'], T['sl'], (255, 107, 107, 26 + max(0, glow if pnl < 0 else 0)))
         X, Y = chart(c, T, s, box, UP, DN, body=.62, axis=MU)
@@ -888,7 +891,7 @@ def night(T, s):
                 c.circle(ax, ay, 16, fill=(255, 176, 32, 60)); c.circle(ax, ay, 7 * (back(t / .3) if ph == 'entry' else 1), fill=AM, out=BG, w=2)
         cx, cy = X(s['bar']), Y(price)
         c.line([(cx, cy), (540, cy)], (238, 241, 248, 140), 1)
-        c.circle(cx, cy, 4 + 2 * math.sin(s['i'] * 12 / FPS), fill=INK)
+        c.circle(cx, cy, 4 + 2 * math.sin(s['i'] * 12 / fps()), fill=INK)
         c.rect(454, cy - 13, 536, cy + 13, fill=INK, r=6); c.fit(495, cy, price_s(T, price), 'IBMPlexMono-500', 13, BG, 76, 'mm')
         if inpos: c.rect(20, 800, 520, 874, fill=CARD, r=16)
         if not inpos: pass
@@ -981,7 +984,7 @@ def ledger(T, s):
     Se = lambda n: font('InstrumentSerif-400', n); G = lambda n: font('Geist-400', n); Gb = lambda n: font('Geist-600', n); N = lambda n: font('GeistMono-500', n)
     c = C(PA); ph, t = s['phase'], s['t']; price, pnl = s['price'], s['pnl']; win = T['net'] >= 0; buy = T['side'] == 'BUY'
     icon(c, 'book', 40, 43, 19, INK); c.text(56, 48, 'Trade journal', Gb(15), INK)
-    c.text(508, 48, tag(T), Gb(14), RD, 'rs'); c.circle(508 - c.tw(tag(T), Gb(14)) - 12, 43, 5 if int(s['i'] / (FPS / 2)) % 2 == 0 else 3, fill=RD)
+    c.text(508, 48, tag(T), Gb(14), RD, 'rs'); c.circle(508 - c.tw(tag(T), Gb(14)) - 12, 43, 5 if int(s['i'] / (fps() / 2)) % 2 == 0 else 3, fill=RD)
     c.line([(32, 64), (508, 64)], INK, 2)
     c.text(32, 88, ' · '.join(v for v in (T['symbol'], f"{T['side'].title()} {T['lots'] or ''}".strip(), f"M{T['tfmin']}") if v), N(13), MU)
     live_clock(c, T, s, 368, 91, INK, CO, 14)
@@ -1093,7 +1096,7 @@ STYLES = {'terminal': terminal, 'night': night, 'ledger': ledger}
 # ---------------------------------------------------------------- sound
 RATE = 44100
 def sound(path, style, T, ss):
-    total = len(ss) / FPS
+    total = len(ss) / fps()
     buf = array.array('f', bytes(4 * int(total * RATE)))
     rnd = random.Random(5)
     def add(at, sec, fn, vol):
@@ -1104,12 +1107,12 @@ def sound(path, style, T, ss):
             buf[i0 + n] += vol * fn(x) * min(1, n / 80)
     def tone(f, decay): return lambda x: math.sin(2 * math.pi * f * x) * math.exp(-x * decay)
     def click(x): return rnd.uniform(-1, 1) * math.exp(-x * 220)
-    starts = [(s['phase'], s['i'] / FPS, s['k']) for s in ss if s['f'] == 0]
+    starts = [(s['phase'], s['i'] / fps(), s['k']) for s in ss if s['f'] == 0]
     last = None; lastt = -1
     tick_f = {'terminal': 1900, 'night': 880, 'ledger': 420}[style]
     for s in ss:
-        if s['bar'] != last and s['phase'] in ('pre', 'hold') and s['i'] / FPS - lastt > .07:
-            last = s['bar']; lastt = s['i'] / FPS
+        if s['bar'] != last and s['phase'] in ('pre', 'hold') and s['i'] / fps() - lastt > .07:
+            last = s['bar']; lastt = s['i'] / fps()
             add(lastt, .05, tone(tick_f, 90), .12)
     def pop(at):                                   # cannon thump + paper crackle
         add(at, .22, lambda x: math.sin(2 * math.pi * (190 - 420 * x) * x) * math.exp(-x * 22), .75)
@@ -1138,15 +1141,20 @@ def sound(path, style, T, ss):
 
 # ---------------------------------------------------------------- render
 _G = {}
-def _init(T, style, d, opt):
-    OPT.clear(); OPT.update(opt); _G.update(T=T, fn=STYLES[style], d=d)
+def _one(job, s):
+    if _G.get('job') != job:                      # one pool serves every video; each worker reads each once
+        with open(job, 'rb') as f: T, style, opt = pickle.load(f)
+        OPT.clear(); OPT.update(opt); _G.update(job=job, T=T, fn=STYLES[style])
+    return finish(_G['fn'](view(_G['T'], s['k'], s['nd']), s)).tobytes()
 
 def finish(im):
     """Title, watermark and the wide picture, over a finished tall frame."""
     title, mark = OPT.get('title') or '', OPT.get('watermark') or ''
     if OPT.get('wide'):
         from PIL import ImageFilter
-        back_ = im.resize((1920, 3413), Image.BILINEAR).crop((0, 1166, 1920, 2246)).filter(ImageFilter.GaussianBlur(40)).point(lambda v: int(v * .45))
+        # The middle of the picture, blurred small and blown up: the same look for a sixteenth of the work.
+        back_ = (im.resize((480, 270), Image.BILINEAR, box=(0, 656, 1080, 1263)).filter(ImageFilter.GaussianBlur(10))
+                 .point(lambda v: int(v * .45)).resize((1920, 1080), Image.BILINEAR))
         back_.paste(im.resize((608, 1080), Image.LANCZOS), (656, 0))
         im = back_
     if not (title or mark): return im
@@ -1171,14 +1179,12 @@ def finish(im):
         if mark: chip(mark, 24, 540, 134 if title else 80, 940)
     return im
 
-def _one(s):
-    im = _G['fn'](view(_G['T'], s['k'], s['nd']), s).reduce(1).resize((1080, 1920), Image.BOX)
-    finish(im).save(f"{_G['d']}/{s['i']:05d}.jpg", quality=93, subsampling=0)
-
 def OPT_PROGRESS(x):
     print('{"progress": %.3f}' % x, flush=True)
 
-def render(T, style, out, length=None):
+def render(T, style, out, length=None, pool=None):
+    if pool is None:
+        with Pool() as own: return render(T, style, out, length, own)
     ss = frames(T, length)
     for s in ss: s['n'] = len(ss) - 1
     if style == 'terminal': mt5_ticks(T, ss)
@@ -1187,17 +1193,36 @@ def render(T, style, out, length=None):
     name = re.sub(r'[^A-Za-z0-9]', '', T['symbol']) + f"_{T['t0']:%Y%m%d_%H%M}{extra}_{style}"
     path = os.path.join(out, name + '.mp4')
     with tempfile.TemporaryDirectory() as d:
-        with Pool(initializer=_init, initargs=(T, style, d, dict(OPT))) as pool:
-            for k, _ in enumerate(pool.imap_unordered(_one, ss, chunksize=4)):
-                if k % 60 == 0 and OPT.get('progress'): OPT_PROGRESS(k / len(ss))
+        job = os.path.join(d, 'job')
+        with open(job, 'wb') as f: pickle.dump((T, style, dict(OPT)), f)
         sound(f'{d}/a.wav', style, T, ss)
         music = OPT.get('music')
         mix = (['-stream_loop', '-1', '-i', music, '-filter_complex', '[2:a]volume=0.5[m];[1:a][m]amix=inputs=2:duration=first[a]', '-map', '0:v', '-map', '[a]']
                if music else [])
         hidden = {'creationflags': 0x08000000} if os.name == 'nt' else {}
-        subprocess.run([os.environ.get('FFMPEG') or 'ffmpeg', '-y', '-v', 'error', '-framerate', str(FPS), '-i', f'{d}/%05d.jpg', '-i', f'{d}/a.wav', *mix,
-                        '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
-                        '-shortest', '-movflags', '+faststart', path], check=True, **hidden)
+        size = '1920x1080' if OPT.get('wide') else '1080x1920'
+        enc = subprocess.Popen([os.environ.get('FFMPEG') or 'ffmpeg', '-y', '-v', 'error',
+                                '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', size, '-framerate', str(fps()), '-i', '-', '-i', f'{d}/a.wav', *mix,
+                                '-vf', 'scale=out_color_matrix=bt709:out_range=tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+                                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
+                                '-shortest', '-movflags', '+faststart', path], stdin=subprocess.PIPE, **hidden)
+        try:
+            # A few frames ahead only: raw frames are 6 MB each, and the encoder sets the pace.
+            ahead, waiting = 2 * (os.cpu_count() or 4), collections.deque()
+            done = 0
+            def write():
+                nonlocal done
+                enc.stdin.write(waiting.popleft().get())
+                if done % 30 == 0 and OPT.get('progress'): OPT_PROGRESS(done / len(ss))
+                done += 1
+            for s in ss:
+                waiting.append(pool.apply_async(_one, (job, s)))
+                if len(waiting) >= ahead: write()
+            while waiting: write()
+            enc.stdin.close()
+            if enc.wait(): raise subprocess.CalledProcessError(enc.returncode, 'ffmpeg')
+        finally:
+            if enc.poll() is None: enc.kill(); enc.wait()
     print(path)
     return path
 
