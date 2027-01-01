@@ -271,6 +271,11 @@ impl App {
         });
         how_to_read(ui, pal);
         let got = self.news.got.lock().map(|g| g.clone()).unwrap_or_default();
+        // The releases clear in when they arrive, not with a hard cut.
+        let here = motion::presence(ui.ctx(), egui::Id::unique("news-here"), matches!(got, Got::List(_)));
+        if matches!(got, Got::List(_)) {
+            ui.multiply_opacity(0.3 + 0.7 * here);
+        }
         let list = match got {
             Got::List(list) => list,
             Got::Failed(e) => {

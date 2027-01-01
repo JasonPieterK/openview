@@ -191,15 +191,15 @@ impl App {
                 }
                 });
             });
-            if waiting {
+            crate::motion::reveal(ui, "account-waiting", waiting, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Switching…");
                 });
-            }
-            if !self.switching.error.is_empty() {
+            });
+            crate::motion::reveal(ui, "account-error", !self.switching.error.is_empty(), |ui| {
                 ui.label(RichText::new(&self.switching.error).color(pal.down).size(12.0));
-            }
+            });
         });
         if clear {
             for k in &mut self.trade.prefs.accounts {
