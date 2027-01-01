@@ -602,6 +602,13 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
     }
     let from = dialog_from(ctx, id);
     let radius = ctx.global_style().visuals.window_corner_radius.nw;
+    // How far a phone's sheet is pulled down by its head, as the finger has it.
+    let drag_id = origin_id.with("pull");
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        ctx.data_mut(|d| d.remove::<f32>(drag_id));
+    }
+    let mut pulled: f32 = ctx.data(|d| d.get_temp(drag_id)).unwrap_or(0.0);
+    let mut holding = false;
     if phone {
         frame.corner_radius.sw = 0;
         frame.corner_radius.se = 0;
@@ -667,6 +674,26 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
             }
             if phone {
                 ui.set_width(screen.x - 32.0);
+                // The handle, and the head under it, pull the sheet down and away.
+                let grip = Rect::from_center_size(pos2(ui.max_rect().center().x, ui.cursor().top() - if short { 5.0 } else { 9.0 }), vec2(36.0, 4.0));
+                ui.painter().rect_filled(grip, 2.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+                if let Some(rect) = last {
+                    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), if title.is_empty() { 40.0 } else { 64.0 }));
+                    let res = ui.interact(strip, drag_id, Sense::drag());
+                    if res.dragged() {
+                        // Upwards there is nothing: it stays.
+                        pulled = (pulled + res.drag_delta().y).max(0.0);
+                        holding = true;
+                    }
+                    if res.drag_stopped() {
+                        let speed = ui.input(|i| i.pointer.velocity().y);
+                        if pulled > (rect.height() * 0.3).min(120.0) || speed > 600.0 && pulled > 12.0 {
+                            *open = false;
+                        } else {
+                            pulled = 0.0;
+                        }
+                    }
+                }
             }
             // As wide as the body: a box that held something wider before shrinks back.
             let wide_id = origin_id.with("wide");
@@ -691,7 +718,12 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
         moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
         ctx.data_mut(|d| d.insert_temp(moved_id, moved));
-        let by = motion::opened(ctx, window.response.layer_id, window.response.rect, from, t);
+        ctx.data_mut(|d| d.insert_temp(drag_id, pulled));
+        // Held it follows the finger; let go it eases back.
+        let down = if phone { motion::measure(ctx, drag_id.with("y"), pulled, 0.0, holding) } else { 0.0 };
+        motion::lower(ctx, window.response.layer_id, down);
+        let rect = window.response.rect.translate(vec2(0.0, down));
+        let by = motion::opened(ctx, window.response.layer_id, rect, from, t);
         if blur_on(ctx) {
             blur::paint(ctx, by * window.response.rect, radius, clear);
         }
@@ -2734,6 +2766,8 @@ impl App {
             self.trade.sheet,
             self.switching.open,
             self.replay.open,
+            self.menu_sheet,
+            self.tf_sheet,
         ]
         .iter()
         .enumerate()
@@ -2743,6 +2777,8 @@ impl App {
     fn close_dialogs(&mut self, mask: u32) {
         let on = |i: u32| mask & (1 << i) != 0;
         self.replay.open &= !on(21);
+        self.menu_sheet &= !on(22);
+        self.tf_sheet &= !on(23);
         if on(0) {
             self.picking = None;
         }

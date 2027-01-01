@@ -101,6 +101,8 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "colours" => (icon::PALETTE, "Candles, lines and background"),
         "levels" => (icon::RULER, "Support, pivot, resistance"),
         "symbols" => (icon::MAGNIFYING_GLASS, "Search every market"),
+        "menu-sheet" => (icon::LIST, "OpenView"),
+        "tf-sheet" => (icon::TIMER, "How long each candle is"),
         "drawing" => (icon::PENCIL_SIMPLE, "Style and text"),
         "pine" => (icon::CODE, "Write your own indicator"),
         "agent" => (icon::ROBOT, "A local program that drives the app"),
