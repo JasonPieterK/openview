@@ -215,6 +215,8 @@ pub struct State {
     pub second_currency: String,
     /// One unit of the account's currency in the second one, typed by the person; 0 takes the day's rate.
     pub second_rate: f64,
+    /// The replay video's choices, as its box last had them.
+    pub replay: serde_json::Value,
     /// App size: 0 medium, 1 small, 2 large.
     pub size: u8,
     pub compact: bool,
@@ -335,6 +337,7 @@ impl Default for State {
             phone_switch: false,
             second_currency: String::new(),
             second_rate: 0.0,
+            replay: serde_json::Value::Null,
             size: 0,
             compact: false,
             corners: 0,

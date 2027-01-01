@@ -24,7 +24,7 @@ pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.
 pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
 
 /// Settings that belong to one device and never travel.
-const LOCAL: [&str; 6] = ["agent_control", "phone_relay", "phone_account", "phone_switch", "tiles", "saved_tiles"];
+const LOCAL: [&str; 7] = ["replay", "agent_control", "phone_relay", "phone_account", "phone_switch", "tiles", "saved_tiles"];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
