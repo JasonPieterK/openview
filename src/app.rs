@@ -3028,6 +3028,8 @@ impl eframe::App for App {
                 frame.show(ui, |ui| {
                     // As wide as its words, but a long message wraps.
                     let words = self.toast_shown.0.as_deref().unwrap_or_default();
+            // A menu left open behind a new box would take the first Escape for itself.
+            egui::Popup::close_all(ctx);
                     let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
                     ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
                     let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();

@@ -338,3 +338,19 @@ fn closing_the_stops_box_unsent_says_the_stop_was_not_set() {
     assert!(r.app.toast.as_ref().is_some_and(|t| t.0.contains("not changed")));
     assert_eq!(r.orders(), 0);
 }
+
+#[test]
+fn one_escape_closes_news_and_settings() {
+    let mut r = rig("escape");
+    for news in [true, false] {
+        if news {
+            r.app.news_open = true;
+        } else {
+            r.app.settings = Some(0);
+        }
+        r.frame(Vec::new());
+        r.frame(Vec::new());
+        r.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!r.app.news_open && r.app.settings.is_none(), "news: {news}");
+    }
+}
