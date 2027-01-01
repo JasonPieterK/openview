@@ -342,6 +342,23 @@ impl App {
         }
     }
 
+    /// The tab on show holds nothing and no warning needs the room. Closed keeps its room: it
+    /// has the period to pick and says why it is empty.
+    fn trade_empty(&self) -> bool {
+        let t = &self.trade;
+        let bare = match t.tab {
+            Tab::Open => t.positions.is_empty(),
+            Tab::Pending => t.resting.is_empty(),
+            Tab::Closed => false,
+        };
+        bare && !t.held && (t.account.is_none() || t.blocked().is_none())
+    }
+
+    /// The positions panel shows only its tab row: folded by hand, or with nothing to show.
+    pub(in crate::app) fn trade_shut(&self) -> bool {
+        self.state.folded.trade || !self.trade.peek && self.trade_empty()
+    }
+
     /// The panel along the bottom.
     pub(in crate::app) fn trade_panel(&mut self, ui: &mut egui::Ui, pal: Palette) {
         let account = self.trade.account.clone();
@@ -357,8 +374,11 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.account_line(ui, pal, account.as_ref()));
             });
         });
+        if !self.trade_empty() {
+            self.trade.peek = false;
+        }
         // While it folds, the table is covered and not gone at once.
-        if self.state.folded.trade && motion::presence(ui.ctx(), egui::Id::unique(("fold", "Trade")), true) >= 1.0 {
+        if self.trade_shut() && motion::presence(ui.ctx(), egui::Id::unique(("fold", "Trade")), true) >= 1.0 {
             return;
         }
         if let Some(why) = account.as_ref().filter(|_| !self.trade.held).and(self.trade.blocked()) {
