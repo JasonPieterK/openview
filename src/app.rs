@@ -146,8 +146,13 @@ pub struct App {
     ticks: HashMap<Symbol, (Instant, bool)>,
     /// When each symbol's first price came in, to tell a price that stands still.
     first_quote: HashMap<Symbol, Instant>,
-    /// The toast's text and the Undo offer's count, kept while they fade out.
-    toast_shown: (Option<String>, Option<usize>),
+    /// The messages on screen, newest last, up to three.
+    toasts: Vec<toasts::Toast>,
+    /// The typed timeframe, kept while its box fades out.
+    typed_shown: String,
+    /// The phone's sheets.
+    menu_sheet: bool,
+    tf_sheet: bool,
     picking_last: &'static str,
     editing_last: usize,
     stage: motion::Stage,
@@ -199,6 +204,8 @@ pub(crate) mod trade;
 mod lock_view;
 #[path = "phone.rs"]
 mod phone;
+#[path = "toasts.rs"]
+mod toasts;
 #[path = "news_view.rs"]
 mod news_view;
 #[path = "frames.rs"]
@@ -267,6 +274,35 @@ fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool
         b = b.fill(pal.accent.gamma_multiply(lit));
     }
     named(ui.add(b).on_hover_text(tip), tip).clicked()
+}
+
+/// A switch that is on most of the time: a faint ground, not the accent's solid block.
+fn quiet_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
+    let lit = motion::lit(ui, on);
+    let text = RichText::new(glyph).size(18.0).color(pal.mute.lerp_to_gamma(Color32::from(pal.ink), lit));
+    let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
+    if lit > 0.0 {
+        b = b.fill(pal.line.gamma_multiply(0.6 * lit));
+    }
+    named(ui.add(b).on_hover_text(tip), tip).clicked()
+}
+
+/// One data source in the status bar: a dot, hollow while it is switched off, and its name.
+fn source_dot(ui: &mut egui::Ui, pal: Palette, id: &str, line: &str, trouble: bool, off: bool) -> egui::Response {
+    let warn = motion::over(ui.ctx(), egui::Id::unique(("source", id)), trouble, motion::TIME, motion::CLOSE);
+    let color = pal.mute.lerp_to_gamma(if pal.bg.intensity() < 0.5 { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) }, warn);
+    let words = ui.painter().layout_no_wrap(line.to_string(), theme::ui_font(12.0), color);
+    let high = words.size().y.max(if kit::finger() { 32.0 } else { 20.0 });
+    let (rect, res) = ui.allocate_exact_size(vec2(words.size().x + 22.0, high), Sense::hover());
+    let dot = pos2(rect.left() + 7.0, rect.center().y);
+    if off {
+        ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.2, color));
+    } else {
+        ui.painter().circle_filled(dot, 3.5, color);
+    }
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - words.size().y / 2.0), words, color);
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, line));
+    res
 }
 
 /// Gives an icon-only control a name for screen readers.
@@ -623,6 +659,13 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
     }
     let from = dialog_from(ctx, id);
     let radius = ctx.global_style().visuals.window_corner_radius.nw;
+    // How far a phone's sheet is pulled down by its head, as the finger has it.
+    let drag_id = origin_id.with("pull");
+    if !ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        ctx.data_mut(|d| d.remove::<f32>(drag_id));
+    }
+    let mut pulled: f32 = ctx.data(|d| d.get_temp(drag_id)).unwrap_or(0.0);
+    let mut holding = false;
     if phone {
         frame.corner_radius.sw = 0;
         frame.corner_radius.se = 0;
@@ -688,6 +731,26 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
             }
             if phone {
                 ui.set_width(screen.x - 32.0);
+                // The handle, and the head under it, pull the sheet down and away.
+                let grip = Rect::from_center_size(pos2(ui.max_rect().center().x, ui.cursor().top() - if short { 5.0 } else { 9.0 }), vec2(36.0, 4.0));
+                ui.painter().rect_filled(grip, 2.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+                if let Some(rect) = last {
+                    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), if title.is_empty() { 40.0 } else { 64.0 }));
+                    let res = ui.interact(strip, drag_id, Sense::drag());
+                    if res.dragged() {
+                        // Upwards there is nothing: it stays.
+                        pulled = (pulled + res.drag_delta().y).max(0.0);
+                        holding = true;
+                    }
+                    if res.drag_stopped() {
+                        let speed = ui.input(|i| i.pointer.velocity().y);
+                        if pulled > (rect.height() * 0.3).min(120.0) || speed > 600.0 && pulled > 12.0 {
+                            *open = false;
+                        } else {
+                            pulled = 0.0;
+                        }
+                    }
+                }
             }
             // As wide as the body: a box that held something wider before shrinks back.
             let wide_id = origin_id.with("wide");
@@ -712,9 +775,14 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
         moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
         ctx.data_mut(|d| d.insert_temp(moved_id, moved));
-        let by = motion::opened(ctx, window.response.layer_id, window.response.rect, from, t);
+        ctx.data_mut(|d| d.insert_temp(drag_id, pulled));
+        // Held it follows the finger; let go it eases back.
+        let down = if phone { motion::measure(ctx, drag_id.with("y"), pulled, 0.0, holding) } else { 0.0 };
+        motion::lower(ctx, window.response.layer_id, down);
+        let rect = window.response.rect.translate(vec2(0.0, down));
+        let by = motion::opened(ctx, window.response.layer_id, rect, from, t);
         if blur_on(ctx) {
-            blur::paint(ctx, by * window.response.rect, radius, clear);
+            blur::paint(ctx, by * rect, radius, clear);
         }
     }
 }
@@ -735,7 +803,7 @@ impl App {
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
-        theme::apply(&cc.egui_ctx, light, true, &state.look, state.compact, state.corners);
+        theme::apply(&cc.egui_ctx, light, !motion::reduced(), &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let trade = trade::Trading::load(&path);
         let pace = std::sync::Arc::new(crate::pace::Pace::new());
@@ -838,7 +906,10 @@ impl App {
             styled: (-1.0, String::new()),
             ticks: HashMap::new(),
             first_quote: HashMap::new(),
-            toast_shown: (None, None),
+            toasts: Vec::new(),
+            typed_shown: String::new(),
+            menu_sheet: false,
+            tf_sheet: false,
             picking_last: "",
             editing_last: 0,
             stage: Default::default(),
@@ -911,6 +982,7 @@ impl App {
                 Event::Quote(symbol, last, change) => {
                     for a in self.state.alerts.iter_mut().filter(|a| a.symbol == symbol) {
                         if a.check(last) {
+                            motion::pulse_start(ctx, a.price);
                             let (now, set) = (Instant::now(), &self.state.chart.alerts);
                             self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), now));
                             self.sticky = (!set.hide).then_some(now);
@@ -1191,7 +1263,7 @@ impl App {
         match extra {
             Extra::Tags => {
                 let hidden = self.state.hide_tags;
-                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
+                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { quiet_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
                 self.state.hide_tags ^= hit;
             }
             Extra::Layouts => {
@@ -1747,7 +1819,6 @@ impl App {
         for (src, (ok, text)) in &self.status {
             let off = self.mt5_off().filter(|_| *src == src_id(Source::Mt5));
             let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
-            let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
             // Long errors show what happened and the code; hovering gives the fix.
             let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
                 (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
@@ -1755,16 +1826,17 @@ impl App {
             };
             // A phone has room for the source's name only; a hold shows the rest.
             let narrow = off == Some("off") || ui.ctx().content_rect().width() < 900.0;
+            // A dot and the name while all is well; words and colour only on trouble.
+            let off_by_choice = off == Some("off");
+            let trouble = !*ok && !off_by_choice;
             let line = match off {
-                Some(off) if narrow => format!("{glyph} {name} {off}"),
-                Some(off) => format!("{glyph} {name}: {short}, {off}"),
-                None if narrow => format!("{glyph} {name}"),
-                None => format!("{glyph} {name}: {short}"),
+                Some(off) if trouble && !narrow => format!("{name}: {short}, {off}"),
+                Some(off) => format!("{name} {off}"),
+                None if trouble && !narrow => format!("{name}: {short}"),
+                None => name.to_string(),
             };
-            let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
-            let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
-            pill::pill(ui, glyph, rest, color, false).on_hover_text(text);
+            source_dot(ui, pal, name, &line, trouble, off_by_choice).on_hover_text(text);
         }
     }
 
@@ -2786,7 +2858,7 @@ impl App {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let past = !self.state.chart.alerts.only_active;
-            let alerts = self.state.alerts.iter().filter(|a| (past || !a.fired) && a.symbol == key.0).map(|a| (a.price, a.above, a.fired)).collect();
+            let alerts = self.state.alerts.iter().filter(|a| (past || !a.fired || motion::pulse(ui.ctx(), a.price).is_some()) && a.symbol == key.0).map(|a| (a.price, a.above, a.fired)).collect();
             let info = self.chart_info(&key);
             let paint = crate::canvas::paint(&self.state, self.styled.0);
             let day = self.pivot_bar(i, &key);
@@ -2968,6 +3040,8 @@ impl App {
             self.trade.sheet,
             self.switching.open,
             self.replay.open,
+            self.menu_sheet,
+            self.tf_sheet,
         ]
         .iter()
         .enumerate()
@@ -2977,6 +3051,8 @@ impl App {
     fn close_dialogs(&mut self, mask: u32) {
         let on = |i: u32| mask & (1 << i) != 0;
         self.replay.open &= !on(21);
+        self.menu_sheet &= !on(22);
+        self.tf_sheet &= !on(23);
         if on(0) {
             self.picking = None;
         }
@@ -3204,6 +3280,10 @@ impl eframe::App for App {
         inside.set_clip_rect(free);
         let ui = &mut inside;
         openview::cloud::drawn();
+        // A new theme waits for a picture of the old one, which then clears away over it.
+        let wanted = self.state.dark;
+        let drawn_dark = motion::fade_theme(&ctx, wanted);
+        self.state.dark = drawn_dark;
         theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
         crate::canvas::begin(&self.state);
         let t = &self.state.chart.trading;
@@ -3229,9 +3309,9 @@ impl eframe::App for App {
         if ctx.zoom_factor() != zoom {
             ctx.set_zoom_factor(zoom);
         }
-        let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
+        let look = format!("{:?}{}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners, motion::reduced());
         if (light, &look) != (self.styled.0, &self.styled.1) {
-            theme::apply(&ctx, light, true, &self.state.look, self.state.compact, self.state.corners);
+            theme::apply(&ctx, light, !motion::reduced(), &self.state.look, self.state.compact, self.state.corners);
             // This frame's page was made with the old style.
             ui.set_style(ctx.global_style());
             self.styled = (light, look);
@@ -3283,75 +3363,33 @@ impl eframe::App for App {
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);
-        let text = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8) || self.sticky == Some(*at)).map(|(text, _)| text.clone());
-        let offer = self.wiped.as_ref().filter(|w| w.2.elapsed() < Duration::from_secs(6)).map(|w| w.1.len());
-        let live = text.is_some() || offer.is_some();
-        if live {
-            self.toast_shown = (text, offer);
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-        let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live);
-        if t > 0.0 {
-            let pass = ctx.cumulative_pass_nr();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-up"), pass));
-            let mut back = false;
-            let shown = egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).fade_in(false).show(&ctx, |ui| {
-                ui.set_opacity(t);
-                let glass = self.state.blur && blur::ready(ui.ctx());
-                let mut frame = theme::solid(ui.style());
-                if glass {
-                    frame.fill = frame.fill.gamma_multiply(theme::GLASS);
-                }
-                frame.show(ui, |ui| {
-                    // As wide as its words, but a long message wraps.
-                    let words = self.toast_shown.0.as_deref().unwrap_or_default();
-                    let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
-                    ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
-                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
-                    if let Some(text) = &self.toast_shown.0 {
-                        ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
-                        if self.sticky.is_some() && ui.button(format!("{}  Close", icon::X)).clicked() {
-                            self.sticky = None;
-                            self.toast = None;
-                        }
-                    }
-                    if let Some(n) = self.toast_shown.1 {
-                        ui.horizontal(|ui| {
-                            ui.add(line(format!("{}  Deleted {n} drawing{}", icon::TRASH, if n == 1 { "" } else { "s" })));
-                            back = ui.add(egui::Button::new(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).min_size(if phone::compact(&ctx) || kit::finger() { vec2(88.0, 44.0) } else { vec2(64.0, 28.0) })).clicked();
-                        });
-                    }
-                });
-            });
-            let by = vec2(40.0 * (1.0 - t), 0.0);
-            motion::slide(&shown.response, by);
-            if self.state.blur {
-                blur::paint(&ctx, shown.response.rect.translate(by), ctx.global_style().visuals.menu_corner_radius.nw, t);
-            }
-            // `offer` is None once the time is up, so a fading button does nothing.
-            if back && offer.is_some() {
-                if let Some((key, list, _)) = self.wiped.take() {
-                    put_back(&mut self.state.drawings, key, list);
-                    self.toast_shown.1 = None;
-                }
-            }
-        }
+        self.phone_sheets(&ctx);
+        self.toasts(&ctx, pal);
         if !self.typed_tf.is_empty() {
-            let shown = egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).fade_in(false).show(&ctx, |ui| {
-                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+            self.typed_shown.clone_from(&self.typed_tf);
+        }
+        let t = motion::presence(&ctx, egui::Id::unique("typed-tf-t"), !self.typed_tf.is_empty());
+        if t > 0.0 {
+            let shown = egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).fade_in(false).interactable(false).show(&ctx, |ui| {
+                ui.set_opacity(t);
+                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_shown)).font(bold(20.0))));
             });
-            // Typed: it is there with the key.
-            motion::slide(&shown.response, egui::Vec2::ZERO);
+            motion::swell(&shown.response, t);
         }
         self.one_dialog(&ctx);
         #[cfg(target_os = "android")]
         self.typing.frame(&ctx, crate::android::prompt);
+        // Unless it was switched in this frame, the choice comes back before it is saved.
+        if self.state.dark == drawn_dark {
+            self.state.dark = wanted;
+        }
         self.remember(&ctx);
-                self.autosave(ctx.input(|i| i.viewport().close_requested()));
+        self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
         crate::cursor::finish(&ctx);
         self.lock_layer(&ctx, pal, held);
         self.stage.finish(&ctx);
+        motion::fade_paint(&ctx);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }

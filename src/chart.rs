@@ -1365,6 +1365,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, pane: &mut Pane, view: &mut View, cx:
     if set.alerts.lines {
         for &(level, above, fired) in cx.alerts.iter().filter(|a| inside(a.0)) {
             let (y, fill) = (scale.y(level), paint.alerts[usize::from(!above)].gamma_multiply(if fired { 0.45 } else { 1.0 }));
+            // Reached just now: the line swells once. With no movement it only lights up.
+            if let Some(p) = motion::pulse(painter.ctx(), level) {
+                let wide = if painter.ctx().global_style().animation_time > 0.0 { 2.0 + 7.0 * p } else { 5.0 };
+                painter.line_segment([pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(wide, paint.alerts[usize::from(!above)].gamma_multiply(0.45 * p)));
+            }
             extras::stroked(&painter, vec![pos2(plot_left, y), pos2(plot_right, y)], Stroke::new(1.0, fill), u8::from(fired));
             list.push(Tag { y, text: named_price(narrow, "Alert", level), name: String::new(), fill, ink: canvas::ink_on(fill) });
         }

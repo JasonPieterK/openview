@@ -74,7 +74,7 @@ impl App {
         named(res.on_hover_text("All timeframes"), &format!("Timeframe, now {}", label(tf)));
     }
 
-    fn timeframe_picker(&mut self, ui: &mut egui::Ui, now: usize) -> Option<usize> {
+    pub(super) fn timeframe_picker(&mut self, ui: &mut egui::Ui, now: usize) -> Option<usize> {
         let phone = kit::finger() || kit::phone(ui.ctx());
         let mut chosen = None;
         let mute = ui.visuals().weak_text_color();
