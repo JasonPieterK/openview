@@ -437,8 +437,11 @@ impl Mixer {
             }
             "seen" => {
                 let one = |a: &Value| Some((a[0].as_u64().filter(|&l| l > 0)?, a[1].as_str().filter(|s| !s.is_empty())?.to_string()));
-                let list: Vec<(u64, String)> = v["accounts"].as_array().into_iter().flatten().filter_map(one).collect();
-                (if list.is_empty() { Vec::new() } else { vec![Event::Seen(list)] }, Vec::new())
+                let read = |k: &str| -> Vec<(u64, String)> { v[k].as_array().into_iter().flatten().filter_map(one).collect() };
+                let (list, mut gone) = (read("accounts"), read("gone"));
+                // The one in use stays on the list, whatever the journal says.
+                gone.retain(|a| self.account.as_ref() != Some(a));
+                (if list.is_empty() && gone.is_empty() { Vec::new() } else { vec![Event::Seen(list, gone)] }, Vec::new())
             }
             "status" => {
                 let up = v["up"] == true;
@@ -1010,6 +1013,27 @@ mod tests {
         assert_eq!(lines[0].1["cmd"], "reset");
         assert!(m.line(&bars(1)).0.is_empty(), "read before the switch, arrived after it");
         assert_eq!(m.line(&bars(2)).0.len(), 1);
+    }
+
+    #[test]
+    fn deleted_accounts_are_told_but_never_the_one_in_use() {
+        let mut m = Mixer::new(PathBuf::new());
+        m.line(r#"{"ev":"hello","login":1,"server":"A"}"#);
+        let events = m.line(r#"{"ev":"seen","accounts":[],"gone":[[1,"A"],[2,"B"]]}"#).0;
+        assert!(matches!(&events[..], [Event::Seen(list, gone)] if list.is_empty() && gone == &[(2, "B".to_string())]));
+    }
+
+    #[test]
+    fn the_newest_journal_line_of_an_account_wins() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let dir = std::env::temp_dir().join(format!("openview-journal-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(dir.join("logs/20270101.log"), "'1': authorized on A\n'2': authorized on B 2\naccount 'C' - '3' has been deleted\n").unwrap();
+        std::fs::write(dir.join("logs/20270102.log"), "account 'A' - '1' has been deleted\naccount 'B 2' - '2' has been deleted\n'2': authorized on B 2 through x\n").unwrap();
+        let code = "import sys,openview_mt5 as h\nprint(h.seen_accounts(sys.argv[1]))";
+        let out = Command::new("python3").args(["-c", code]).arg(&dir).env("PYTHONPATH", format!("{root}/tests/fake_mt5{}{root}/mt5", if cfg!(windows) { ";" } else { ":" })).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "([(2, 'B 2')], [(1, 'A'), (3, 'C')])");
     }
 
     /// The real helpers against the pretend terminal, with the mixer between them.

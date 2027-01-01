@@ -205,29 +205,48 @@ DAYS, TAIL = 120, 2 * 1024 * 1024
 REFUSED = re.compile(r"'(\d+)': authorization on (.+?) failed \(Invalid account")
 
 
+# The line for an account the person removed from the terminal: server first, then number.
+DELETED = re.compile(r"account '([^'\r\n]+)' - '(\d+)' has been deleted")
+# What each journal file said, newest first, kept until its size changes.
+_journal = {}
+
+
+def journal(path):
+    """((number, server), pattern) for each account line of one journal file, newest first."""
+    size = os.path.getsize(path)
+    if _journal.get(path, (None,))[0] != size:
+        with open(path, "rb") as f:
+            wide = f.read(2) == b"\xff\xfe"
+            # Two bytes a letter, so the start stays even.
+            f.seek(max(0, size - TAIL) & ~1)
+            text = f.read().decode("utf-16-le" if wide else "utf-8", "replace")
+        found = [(m.start(), (int(m[1]), m[2]), kind) for kind in (AUTHORIZED, REFUSED) for m in kind.finditer(text)]
+        found += [(m.start(), (int(m[2]), m[1]), DELETED) for m in DELETED.finditer(text)]
+        found.sort(key=lambda f: f[0], reverse=True)
+        _journal[path] = (size, [f[1:] for f in found])
+    return _journal[path][1]
+
+
 def seen_accounts(folder):
-    """(number, server) of the accounts this terminal has logged in to, the newest first, from
-    its own journal. The file where it keeps passwords is never opened."""
-    out, gone = [], []
+    """(number, server) of the accounts this terminal has logged in to, the newest first, and of
+    those deleted from it since, from its own journal. The file where it keeps passwords is
+    never opened."""
+    out, gone, said = [], [], set()
     try:
         logs = os.path.join(folder, "logs")
         names = sorted((n for n in os.listdir(logs) if n.endswith(".log")), reverse=True)[:DAYS]
         for name in names:
-            with open(os.path.join(logs, name), "rb") as f:
-                wide = f.read(2) == b"\xff\xfe"
-                size = f.seek(0, os.SEEK_END)
-                # Two bytes a letter, so the start stays even.
-                f.seek(max(0, size - TAIL) & ~1)
-                text = f.read().decode("utf-16-le" if wide else "utf-8", "replace")
             # Newest first, so that the last word on each account is the one that counts.
-            found = sorted([(m.start(), m, True) for m in AUTHORIZED.finditer(text)] + [(m.start(), m, False) for m in REFUSED.finditer(text)], reverse=True, key=lambda f: f[0])
-            for _, m, ok in found:
-                account = (int(m[1]), m[2])
-                if account not in out and account not in gone:
-                    (out if ok else gone).append(account)
+            for account, kind in journal(os.path.join(logs, name)):
+                if account not in said:
+                    said.add(account)
+                    if kind is AUTHORIZED:
+                        out.append(account)
+                    elif kind is DELETED:
+                        gone.append(account)
     except OSError:
         pass
-    return out[:50]
+    return out[:50], gone
 
 
 def today(now):
@@ -463,6 +482,7 @@ class Bridge:
         self.next_slow = 0.0
         self.next_day = 0.0
         self.day_closed = 0.0
+        self.told = None  # the accounts last sent
         self.reset()
 
     def reset(self):
@@ -500,8 +520,15 @@ class Bridge:
         """Everything after this line belongs to this account."""
         self.who = now
         emit("hello", login=now[0], server=now[1])
-        info = mt5.terminal_info()
-        emit("seen", accounts=seen_accounts(getattr(info, "data_path", "") or ""))
+        self.told = None
+        self.scan(mt5.terminal_info())
+
+    def scan(self, info):
+        """Send the accounts of the journal when they changed."""
+        got = seen_accounts(getattr(info, "data_path", "") or "")
+        if got != self.told:
+            self.told = got
+            emit("seen", accounts=got[0], gone=got[1])
 
     def status(self, up, text=""):
         if up != self.up or text != self.said:
@@ -582,6 +609,7 @@ class Bridge:
         held = {p["symbol"] for p in self.open}
         if slow:
             self.next_slow = time.monotonic() + 3
+            self.scan(self.terminal and self.terminal[1] or mt5.terminal_info())
         if slow or at >= self.trades_at + (TRADES if moved & held else TRADES_CALM):
             self.trades(info, at, slow)
 
