@@ -200,6 +200,90 @@ enum Do {
     Show(String),
 }
 
+/// Seconds for the tint behind a figure that changed to clear.
+const FLASH: f32 = 0.6;
+
+/// A live figure as painted last: its words, the words before, when they changed, whether it
+/// went up, its value, and the frame.
+#[derive(Clone)]
+struct Figure {
+    text: String,
+    before: String,
+    since: f64,
+    up: bool,
+    value: f64,
+    pass: u64,
+}
+
+/// Note a live figure and tint its cell while a change is fresh. The real figure shows at
+/// once; only what leads to it moves.
+fn flashed(ui: &egui::Ui, id: egui::Id, text: &str, value: f64, pal: Palette) -> Figure {
+    let ctx = ui.ctx();
+    let (now, dt, pass) = (ctx.input(|i| i.time), f64::from(ctx.input(|i| i.predicted_dt)), ctx.cumulative_pass_nr());
+    // A row that was out of sight has nothing to move from.
+    let kept = ctx.data(|d| d.get_temp::<Figure>(id)).filter(|k| k.pass + 1 >= pass);
+    let mut f = kept.unwrap_or(Figure { text: text.to_string(), before: String::new(), since: f64::MIN, up: true, value, pass });
+    if f.text != text {
+        f.before = std::mem::replace(&mut f.text, text.to_string());
+        (f.since, f.up) = (now - dt, value >= f.value);
+    }
+    (f.value, f.pass) = (value, pass);
+    ctx.data_mut(|d| d.insert_temp(id, f.clone()));
+    let age = (now - f.since) as f32;
+    if age < FLASH && ui.style().animation_time > 0.0 {
+        let tint = if f.up { pal.up } else { pal.down };
+        let left = 1.0 - motion::entered(ctx, age, FLASH);
+        ui.painter().rect_filled(ui.max_rect().shrink2(vec2(0.0, 3.0)), 4.0, tint.gamma_multiply(0.22 * left));
+    }
+    f
+}
+
+/// A live figure whose changed digits roll in, up for a rise and down for a fall.
+fn rolled(ui: &mut egui::Ui, id: egui::Id, text: &str, value: f64, pal: Palette, ink: Color32, font: egui::FontId) {
+    let f = flashed(ui, id, text, value, pal);
+    let whole = ui.painter().layout_no_wrap(text.to_string(), font.clone(), ink);
+    let (rect, res) = ui.allocate_exact_size(whole.size(), Sense::hover());
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    let age = (ui.input(|i| i.time) - f.since) as f32;
+    let t = if age < motion::TIME && ui.style().animation_time > 0.0 { motion::entered(ui.ctx(), age, motion::TIME) } else { 1.0 };
+    if t >= 1.0 {
+        ui.painter().galley(rect.min, whole, ink);
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    let way = if f.up { 1.0 } else { -1.0 };
+    let old: Vec<char> = f.before.chars().rev().collect();
+    let count = text.chars().count();
+    // Digits line up from the right, where the units and decimals are.
+    let mut right = rect.right();
+    for (k, c) in text.chars().rev().enumerate().take(count) {
+        let new = painter.layout_no_wrap(c.to_string(), font.clone(), ink);
+        right -= new.size().x;
+        let at = pos2(right, rect.top());
+        if old.get(k) == Some(&c) {
+            painter.galley(at, new, ink);
+            continue;
+        }
+        painter.galley(at + vec2(0.0, way * rect.height() * (1.0 - t)), new, ink);
+        if let Some(&was) = old.get(k) {
+            let gone = ink.gamma_multiply(1.0 - t);
+            painter.galley(at - vec2(0.0, way * rect.height() * t), painter.layout_no_wrap(was.to_string(), font.clone(), gone), gone);
+        }
+    }
+}
+
+/// Why the Closed list is empty.
+fn nothing_closed(days: u32, connected: bool, on: bool) -> &'static str {
+    match (connected, days) {
+        (false, _) if !on => "No closed trades to show: MetaTrader 5 is off in Settings.",
+        (false, _) => "No closed trades to show: MetaTrader 5 is not connected.",
+        (true, 0..=1) => "No trade closed today. Pick a longer period above.",
+        (true, 2..=7) => "No trade closed in the last 7 days. Pick a longer period above.",
+        (true, 8..=30) => "No trade closed in the last 30 days. Pick a longer period above.",
+        (true, _) => "No trade closed in the last year.",
+    }
+}
+
 /// A row of a right-click menu; the menu goes away with the press.
 fn entry(ui: &mut egui::Ui, glyph: &str, text: &str) -> bool {
     let hit = ui.button(format!("{glyph}  {text}")).clicked();
@@ -737,8 +821,14 @@ impl App {
             }
             mark.end(ui, "closed-days");
             let label = if picked > 0 { format!("Replay video ({picked})") } else { "Replay video".to_string() };
-            if cfg!(not(target_os = "android")) && ui.button(format!("{}  {label}", egui_phosphor::regular::FILM_STRIP)).clicked() {
-                act = Some(Do::Replay(None));
+            if cfg!(not(target_os = "android")) {
+                let button = egui::Button::new(format!("{}  {label}", egui_phosphor::regular::FILM_STRIP));
+                if ui.add_enabled(!trades.is_empty(), button).on_disabled_hover_text("A video needs a closed trade").clicked() {
+                    act = Some(Do::Replay(None));
+                }
+            }
+            if trades.is_empty() && sum == 0.0 {
+                return;
             }
             ui.add_space(10.0);
             let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
@@ -749,6 +839,12 @@ impl App {
         ui.add_space(2.0);
         if before != self.trade.days {
             self.feeds.history(self.trade.days);
+        }
+        if trades.is_empty() {
+            ui.add_space(8.0);
+            let why = nothing_closed(self.trade.days, self.trade.account.is_some(), self.trade.prefs.mt5.any());
+            ui.label(RichText::new(why).color(pal.mute));
+            return act;
         }
         let avail = ui.available_width().max(LEAST);
         let at = |width: f32, share: f32| if avail > width { share } else { 0.0 };
