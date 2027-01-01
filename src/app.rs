@@ -99,6 +99,8 @@ pub struct App {
     /// Counts the symbol lists that came in, so that the picker knows when to look again.
     lists: u32,
     found: symbols::Found,
+    /// The symbol whose small chart the picker shows, and its timeframe.
+    preview: Option<Key>,
     /// When this MetaTrader account's symbols first came, for swapping dead ones.
     account_at: Option<Instant>,
     /// MetaTrader symbols that have to be in its Market Watch to get prices.
@@ -507,6 +509,61 @@ fn group_tag(ui: &mut egui::Ui, group: &str, dark: bool, added: bool, wide: bool
     }
 }
 
+/// A tile of the layouts menu.
+const TILE: egui::Vec2 = vec2(84.0, 68.0);
+
+/// A picture of `count` charts side by side or in a grid, with its name under it.
+fn layout_tile(ui: &mut egui::Ui, count: usize, name: &str, on: bool) -> egui::Response {
+    let (rect, res) = ui.allocate_exact_size(TILE, Sense::click());
+    res.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let lift = motion::hover(&res);
+    let chosen = motion::presence(ui.ctx(), res.id.with("on"), on);
+    let v = ui.visuals();
+    let (ink, faint, accent) = (v.text_color(), v.weak_text_color(), v.selection.stroke.color);
+    let ground = v.widgets.inactive.bg_fill.gamma_multiply(0.45 + 0.4 * lift);
+    let p = ui.painter();
+    let picture = Rect::from_min_size(rect.min, vec2(rect.width(), rect.height() - 18.0));
+    p.rect_filled(picture, 8.0, ground);
+    p.rect_stroke(picture, 8.0, Stroke::new(1.5, accent.gamma_multiply(chosen)), egui::StrokeKind::Inside);
+    let (columns, rows) = match count {
+        2 => (2, 1),
+        4 => (2, 2),
+        _ => (1, 1),
+    };
+    let inner = picture.shrink(7.0);
+    let size = vec2((inner.width() - 3.0 * (columns - 1) as f32) / columns as f32, (inner.height() - 3.0 * (rows - 1) as f32) / rows as f32);
+    let line = faint.lerp_to_gamma(ink, chosen);
+    for k in 0..columns * rows {
+        let cell = Rect::from_min_size(inner.min + vec2((k % columns) as f32 * (size.x + 3.0), (k / columns) as f32 * (size.y + 3.0)), size);
+        p.rect_stroke(cell, 3.0, Stroke::new(1.0, faint.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        let points = [(0.15, 0.72), (0.34, 0.5), (0.52, 0.64), (0.7, 0.3), (0.85, 0.4)].map(|(x, y)| cell.min + vec2(cell.width() * x, cell.height() * y));
+        p.line(points.to_vec(), Stroke::new(1.2, line));
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), theme::ui_font(12.0), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 4.0);
+    let words = p.layout_job(job);
+    p.galley(pos2(rect.center().x - words.size().x / 2.0, rect.bottom() - words.size().y), words, ink);
+    kit::ring(ui, &res, rect, 8);
+    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// How to read an indicator, from the table in the README.
+fn about_indicator(id: &str) -> Option<&'static str> {
+    const README: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
+    README.lines().find_map(|line| {
+        let mut cells = line.strip_prefix("| ")?.split(" | ");
+        if !cells.next()?.split(", ").any(|c| c.strip_prefix('`').and_then(|c| c.strip_suffix('`')) == Some(id)) {
+            return None;
+        }
+        cells.nth(2).map(|d| d.trim_end_matches(" |"))
+    })
+}
+
+/// A dashed level line across a preview's pane.
+fn dashed_level(p: &egui::Painter, rect: Rect, y: f32, color: Color32) {
+    crate::extras::stroked(p, vec![pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, color), 1);
+}
+
 /// The icon for what an indicator draws, in its group's colour.
 fn kind_icon(ui: &mut egui::Ui, ind: &openview::indicators::Indicator) {
     let glyph = match openview::indicators::kind(ind.id) {
@@ -749,6 +806,7 @@ impl App {
             top: openview::core::locked(&[], true),
             lists: 0,
             found: Default::default(),
+            preview: None,
             account_at: None,
             needed: Vec::new(),
             marks: Default::default(),
@@ -1013,9 +1071,14 @@ impl App {
         }
         // Recent series stay cached: a fast switch away and back may not reload them.
         if self.bars.len() > 40 {
-            self.bars.retain(|k, _| charts.contains(k));
+            self.bars.retain(|k, _| charts.contains(k) || self.preview.as_ref() == Some(k));
         }
         self.keep_watched(&charts);
+        // The picker's small chart: asked for after the line above, so that looking at a symbol
+        // never adds it to Market Watch.
+        if let Some(k) = self.preview.as_ref().filter(|k| self.picking.is_some() && !charts.contains(*k)) {
+            charts.push(k.clone());
+        }
         let mut depth: Vec<(Key, usize)> = self.depth.iter().filter(|d| d.1 .0 > 0).map(|(k, d)| (k.clone(), d.0)).collect();
         depth.sort_by(|a, b| (&a.0 .0.name, a.0 .1).cmp(&(&b.0 .0.name, b.0 .1)));
         let switch = self.switching.pending.map(|p| (p.0, p.1));
@@ -1133,7 +1196,14 @@ impl App {
             }
             Extra::Layouts => {
                 let face = if menu { RichText::new(format!("{}  Layouts", icon::LAYOUT)) } else { RichText::new(icon::LAYOUT).size(18.0) };
-                let res = ui.menu_button(face, |ui| self.layouts_menu(ui)).response;
+                // Stays open while the name is typed; a tile closes it itself.
+                use egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton};
+                let stay = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let res = if menu {
+                    SubMenuButton::new(face).config(stay).ui(ui, |ui| self.layouts_menu(ui)).0
+                } else {
+                    MenuButton::new(face).config(stay).ui(ui, |ui| self.layouts_menu(ui)).0
+                };
                 named(res.on_hover_text("Layouts"), "Layouts");
             }
             Extra::Setup => {
@@ -1144,9 +1214,52 @@ impl App {
         }
     }
 
+    /// One, two or four charts, and the layouts saved by name, as pictures to press.
     fn layouts_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(3.0 * TILE.x + 2.0 * ui.spacing().item_spacing.x);
+        // A phone has room for one chart only.
+        if !phone::compact(ui.ctx()) {
+            ui.label(RichText::new("Charts").size(12.0).weak());
+            ui.horizontal(|ui| {
+                for (n, name) in [(1, "1 chart"), (2, "2 charts"), (4, "4 charts")] {
+                    if layout_tile(ui, n, name, self.state.layout.count == n).clicked() {
+                        self.set_charts(n);
+                        ui.close();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+        let saved: Vec<(String, usize)> = self.state.saved.iter().map(|(name, l)| (name.clone(), l.count)).collect();
+        if !saved.is_empty() {
+            ui.label(RichText::new("Saved").size(12.0).weak());
+            ui.horizontal_wrapped(|ui| {
+                for (name, count) in saved {
+                    theme::need_glyphs(ui.ctx(), &name);
+                    let res = layout_tile(ui, count, &name, false);
+                    // Its bin sits in the picture's corner; pressing it does not open the layout.
+                    let corner = Rect::from_min_size(pos2(res.rect.right() - 22.0, res.rect.top() + 2.0), vec2(20.0, 20.0));
+                    let bin = ui.interact(corner, res.id.with("bin"), Sense::click());
+                    bin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Delete layout {name}")));
+                    let shown = motion::hover(&bin);
+                    ui.painter().rect_filled(corner, 5.0, ui.visuals().widgets.hovered.bg_fill.gamma_multiply(shown));
+                    let ink = ui.visuals().weak_text_color().lerp_to_gamma(ui.visuals().text_color(), shown);
+                    ui.painter().text(corner.center(), Align2::CENTER_CENTER, icon::TRASH, theme::ui_font(12.0), ink);
+                    if bin.on_hover_text("Delete layout").clicked() {
+                        self.state.saved.remove(&name);
+                        self.state.saved_tiles.remove(&name);
+                    } else if res.clicked() && self.state.open_layout(&name) {
+                        self.active = 0;
+                        self.views.iter_mut().for_each(View::reset);
+                        ui.close();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(120.0));
+            let field = egui::TextEdit::singleline(&mut self.layout_name).hint_text("Layout name").desired_width(ui.available_width() - 84.0);
+            ui.add(field);
             if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).on_hover_text("Keep this chart, its indicators and the panels under the name typed").clicked() && !self.layout_name.trim().is_empty() {
                 let name = self.layout_name.trim().to_string();
                 let tiles = self.state.tiles().clone();
@@ -1155,20 +1268,27 @@ impl App {
                 self.layout_name.clear();
             }
         });
-        let names: Vec<String> = self.state.saved.keys().cloned().collect();
-        for name in names {
-            theme::need_glyphs(ui.ctx(), &name);
-            ui.horizontal(|ui| {
-                if ui.button(&name).clicked() && self.state.open_layout(&name) {
-                    self.active = 0;
-                    self.views.iter_mut().for_each(View::reset);
-                }
-                if named(ui.small_button(icon::TRASH).on_hover_text("Delete layout"), "Delete layout").clicked() {
-                    self.state.saved.remove(&name);
-                    self.state.saved_tiles.remove(&name);
-                }
-            });
+    }
+
+    /// Shows one, two or four charts. The chart in use stays; new ones start as copies of it.
+    fn set_charts(&mut self, count: usize) {
+        let was = self.state.layout.panes.len();
+        let mut active = self.active.min(was.saturating_sub(1));
+        if active >= count {
+            self.state.layout.panes.swap(0, active);
+            self.views.swap(0, active);
+            active = 0;
         }
+        let like = self.state.layout.panes[active].clone();
+        self.state.layout.panes.resize(count, like);
+        self.state.layout.count = count;
+        self.active = active;
+        for v in self.views.iter_mut().skip(was) {
+            v.reset();
+        }
+        self.views.iter_mut().for_each(|v| v.dirty = true);
+        self.selected = None;
+        self.pending.clear();
     }
 
     fn setup_menu(&mut self, ui: &mut egui::Ui) {
@@ -1698,8 +1818,11 @@ impl App {
         let Some(t) = dialog_open(ctx, "indicators", self.indicators_open) else { return };
         let mut open = true;
         let edit: Option<usize> = None;
+        let screen = ctx.content_rect().size();
+        // A large landscape screen: what the indicator under the pointer is, beside the list.
+        let beside = screen.x >= 1000.0 && !kit::phone(ctx) && !kit::short(ctx);
         dialog(ctx, "Indicators", "indicators", t, &mut open, |ui| {
-            let width = (ui.ctx().content_rect().width() - 40.0).min(680.0);
+            let width = if beside { (screen.x - 80.0).min(1100.0) } else { (screen.x - 40.0).min(680.0) };
             ui.set_width(width);
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search {} indicators", icon::MAGNIFYING_GLASS, ALL.len())).margin(8).desired_width(f32::INFINITY));
             ui.add_space(4.0);
@@ -1754,7 +1877,11 @@ impl App {
                 });
             }
             let nth = cats.iter().position(|c| *c == self.category).unwrap_or(0);
-            let tall = (rows * (high + ui.spacing().item_spacing.y)).min(kit::rest(ui));
+            let mut tall = (rows * (high + ui.spacing().item_spacing.y)).min(kit::rest(ui));
+            if beside {
+                // Wide, not tall.
+                tall = tall.min((screen.y - 290.0).clamp(240.0, 470.0));
+            }
             ui.horizontal_top(|ui| {
                 if !small {
                 ui.vertical(|ui| {
@@ -1813,7 +1940,10 @@ impl App {
                 }).collect();
                 // EMA 9 before EMA 21.
                 list.sort_by_key(|i| (i.name.trim_end_matches(|c: char| c.is_ascii_digit()), i.name.len(), i.name));
-                let right = ui.available_width();
+                let detail = if beside { 360.0 } else { 0.0 };
+                let right = ui.available_width() - detail - if beside { 12.0 } else { 0.0 };
+                let mut over = None;
+                let first = list.first().map(|i| i.id);
                 ui.vertical(|ui| {
                 ui.set_width(right);
                 egui::ScrollArea::vertical().id_salt(("indicators", self.category)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
@@ -1829,13 +1959,17 @@ impl App {
                             let head = RichText::new(format!("{}  {group}  {}", icon::FOLDER, inside.len())).font(bold(13.0));
                             egui::CollapsingHeader::new(head).id_salt(("archive", group)).show(ui, |ui| {
                                 for ind in inside {
-                                    self.indicator_row(ui, ind, pal, star_size, high, wide);
+                                    if self.indicator_row(ui, ind, pal, star_size, high, wide) {
+                                        over = Some(ind.id);
+                                    }
                                 }
                             });
                         }
                     } else {
                         for ind in &list {
-                            self.indicator_row(ui, ind, pal, star_size, high, wide);
+                            if self.indicator_row(ui, ind, pal, star_size, high, wide) {
+                                over = Some(ind.id);
+                            }
                         }
                     }
                     if list.is_empty() {
@@ -1844,6 +1978,21 @@ impl App {
                     turn.end(ui);
                 });
                 });
+                if beside {
+                    ui.add_space(4.0);
+                    // The one last pointed at stays, so that the pointer can travel to it.
+                    let slot = egui::Id::unique("indicator-over");
+                    if let Some(id) = over {
+                        ui.data_mut(|d| d.insert_temp(slot, id));
+                    }
+                    let shown = ui.data(|d| d.get_temp::<&'static str>(slot)).or(first);
+                    ui.allocate_ui_with_layout(vec2(detail, tall), Layout::top_down(Align::LEFT), |ui| {
+                        ui.set_width(detail);
+                        if let Some(id) = shown {
+                            self.indicator_detail(ui, id, pal, tall);
+                        }
+                    });
+                }
             });
         });
         self.indicators_open &= open && self.pine.is_none();
@@ -1853,8 +2002,129 @@ impl App {
         }
     }
 
-    /// One indicator in the list: star, name, group and the Archive button.
-    fn indicator_row(&mut self, ui: &mut egui::Ui, ind: &openview::indicators::Indicator, pal: Palette, star_size: egui::Vec2, high: f32, wide: bool) {
+    /// What an indicator is, and how it looks on the active chart's candles.
+    fn indicator_detail(&mut self, ui: &mut egui::Ui, id: &str, pal: Palette, high: f32) {
+        let Some(ind) = by_id(id) else { return };
+        let dark = self.state.dark;
+        egui::Frame::new().fill(pal.panel2.gamma_multiply(0.5)).corner_radius(12.0).inner_margin(12).show(ui, |ui| {
+            let wide = ui.available_width();
+            ui.set_width(wide);
+            let top = ui.cursor().top();
+            ui.add(egui::Label::new(RichText::new(ind.name).font(bold(16.0))).wrap());
+            ui.horizontal(|ui| {
+                group_tag(ui, ind.category, dark, false, true, pal);
+                ui.label(RichText::new(if ind.overlay { "On the price chart" } else { "In its own pane" }).size(12.0).color(pal.mute));
+            });
+            if let Some(words) = about_indicator(ind.id) {
+                ui.add(egui::Label::new(RichText::new(words).size(13.0)).wrap());
+            }
+            ui.add_space(4.0);
+            let used = ui.cursor().top() - top;
+            let (rect, _) = ui.allocate_exact_size(vec2(wide, (high - used - 24.0).max(120.0)), Sense::hover());
+            self.indicator_preview(ui, ind, rect);
+        });
+    }
+
+    fn indicator_preview(&self, ui: &egui::Ui, ind: &openview::indicators::Indicator, rect: Rect) {
+        let key = self.key(self.active);
+        let all = self.bars.get(&key).map_or(&[][..], Vec::as_slice);
+        // Enough history for the long averages to have begun.
+        let bars = &all[all.len().saturating_sub(500)..];
+        let Some(last) = bars.last() else {
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading chart", theme::ui_font(12.0), ui.visuals().weak_text_color());
+            return;
+        };
+        // Worked out once for each indicator and candle.
+        let slot = egui::Id::unique("indicator-preview");
+        let print = (ind.id, key.1, last.t, bars.len(), key.0.name.clone());
+        type Kept = (&'static str, usize, i64, usize, String);
+        let kept = ui.data(|d| d.get_temp::<(Kept, std::sync::Arc<openview::indicators::Output>)>(slot));
+        let out = match kept.filter(|k| k.0 == print) {
+            Some(k) => k.1,
+            None => {
+                let out = std::sync::Arc::new(openview::study::run(&self.state.custom, &Study::standard(ind.id), bars, key.1, &[]));
+                ui.data_mut(|d| d.insert_temp(slot, (print, out.clone())));
+                out
+            }
+        };
+        let t = motion::presence(ui.ctx(), egui::Id::unique(("indicator-preview", ind.id)), true);
+        let mut p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.multiply_opacity(t);
+        let light = self.styled.0;
+        let pal = crate::canvas::paint(&self.state, light).pal;
+        let colour = |j: usize| openview::indicators::look(ind.id, j).map_or((pal.series[j % 6], 1.4), |(c, w, _)| (Color32::from_rgb(c[0], c[1], c[2]), w.min(2.6)));
+        let kind = self.state.layout.panes[self.active].kind;
+        let lines = |m: &symbols::Mini, y: &dyn Fn(f64) -> f32| {
+            for (j, plot) in out.plots.iter().enumerate() {
+                let (c, w) = colour(j);
+                let mut run = Vec::new();
+                for (i, v) in plot.values.iter().enumerate().skip(m.from) {
+                    if !v.is_finite() {
+                        if run.len() > 1 {
+                            p.line(std::mem::take(&mut run), Stroke::new(w, c));
+                        }
+                        run.clear();
+                        continue;
+                    }
+                    let at = pos2(m.x(i), y(*v));
+                    match plot.style {
+                        openview::indicators::Style::Line => run.push(at),
+                        openview::indicators::Style::Histogram => {
+                            let half = (m.step() * 0.3).max(1.0);
+                            let zero = y(0.0);
+                            p.rect_filled(Rect::from_x_y_ranges(at.x - half..=at.x + half, at.y.min(zero)..=at.y.max(zero).max(at.y.min(zero) + 1.0)), 0.0, c.gamma_multiply(0.7));
+                        }
+                        _ => {
+                            p.circle_filled(at, 1.5, c);
+                        }
+                    }
+                }
+                if run.len() > 1 {
+                    p.line(run, Stroke::new(w, c));
+                }
+            }
+        };
+        if ind.overlay {
+            let with: Vec<&[f64]> = out.plots.iter().filter(|x| !matches!(x.style, openview::indicators::Style::Histogram)).map(|x| x.values.as_slice()).collect();
+            let Some(m) = symbols::mini_chart(&p, rect, &self.state, light, bars, kind, &with) else { return };
+            let right = m.x(bars.len() - 1);
+            for z in out.zones.iter().chain(&out.marks).filter(|z| z.end.max(z.start) >= m.from) {
+                let c = z.color.map_or(if z.bullish { pal.candle[0][0] } else { pal.candle[1][0] }, |c| Color32::from_rgb(c[0], c[1], c[2]));
+                let from = m.x(z.start.max(m.from));
+                if z.level {
+                    p.hline(from..=right, m.y(z.top), Stroke::new(1.0, c));
+                } else {
+                    let to = m.x(z.end.min(bars.len() - 1)).max(from + 2.0);
+                    p.rect_filled(Rect::from_x_y_ranges(from..=to, m.y(z.top)..=m.y(z.bottom)), 0.0, c.gamma_multiply(0.16));
+                }
+            }
+            lines(&m, &|v| m.y(v));
+        } else {
+            let cut = rect.top() + rect.height() * 0.52;
+            let (above, below) = (Rect::from_min_max(rect.min, pos2(rect.right(), cut - 3.0)), Rect::from_min_max(pos2(rect.left(), cut + 3.0), rect.max));
+            let Some(m) = symbols::mini_chart(&p, above, &self.state, light, bars, ChartType::Line, &[]) else { return };
+            p.rect_filled(below, 4.0, pal.panel2.gamma_multiply(0.6));
+            let seen = out.plots.iter().flat_map(|x| x.values.iter().skip(m.from)).chain(&out.levels).filter(|v| v.is_finite());
+            let (mut low, mut high) = seen.fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+            if out.plots.iter().any(|x| matches!(x.style, openview::indicators::Style::Histogram)) {
+                (low, high) = (low.min(0.0), high.max(0.0));
+            }
+            if low > high {
+                p.text(below.center(), Align2::CENTER_CENTER, "Needs more candles", theme::ui_font(12.0), pal.mute);
+                return;
+            }
+            let span = (high - low).max(1e-9);
+            let y = |v: f64| below.bottom() - 6.0 - ((v - low) / span) as f32 * (below.height() - 12.0);
+            for level in &out.levels {
+                dashed_level(&p, below, y(*level), pal.mute.gamma_multiply(0.6));
+            }
+            lines(&m, &y);
+        }
+    }
+
+    /// One indicator in the list: star, name, group and the Archive button. True while the
+    /// pointer or the keyboard is on it.
+    fn indicator_row(&mut self, ui: &mut egui::Ui, ind: &openview::indicators::Indicator, pal: Palette, star_size: egui::Vec2, high: f32, wide: bool) -> bool {
         let used = self.state.layout.panes[self.active].studies.iter().any(|s| s.id == ind.id);
         let dark = self.state.dark;
         ui.horizontal(|ui| {
@@ -1880,13 +2150,17 @@ impl App {
                 let room = vec2(ui.available_width().max(80.0), high);
                 let row = egui::Button::new(ind.name).frame_when_inactive(false).truncate().min_size(room).right_text("");
                 // A chart takes any number of indicators.
-                if ui.add_sized(room, row).clicked() {
+                let res = ui.add_sized(room, row);
+                if res.clicked() {
                     // The ready-made averages are chosen by their length: nothing to ask.
                     let ready = matches!(ind.id, "ema9" | "ema21" | "ema34" | "ema90");
                     self.add_study(Study::standard(ind.id), !ready && (!ind.params.is_empty() || openview::indicators::specs(ind.id).is_some()));
                 }
-            });
-        });
+                res.hovered() || res.has_focus()
+            })
+            .inner
+        })
+        .inner
     }
 
     /// Puts an indicator on the active chart. One with inputs shows them first, and is on
@@ -2754,6 +3028,8 @@ impl App {
             blur::forget(ctx);
         }
         if new != 0 {
+            // A menu left open behind a new box would take the first Escape for itself.
+            egui::Popup::close_all(ctx);
             // Keep the newest; the rest go.
             self.close_dialogs(now & !(1 << (31 - new.leading_zeros())));
         } else if now != 0 && now == self.shown {
@@ -2980,7 +3256,8 @@ impl eframe::App for App {
                 return;
             }
             let all = ui.available_rect_before_wrap();
-            self.charts(ui, pal, &[(0, all)]);
+            let one = self.active.min(self.state.layout.count - 1);
+            self.charts(ui, pal, &[(one, all)]);
         });
         self.drawing_window(&ctx, pal);
         self.app_settings_window(&ctx, pal);
@@ -3093,6 +3370,12 @@ mod tests {
         assert_eq!(fitting(377.0, &widths), 6);
         assert_eq!(fitting(210.0, &widths), 3);
         assert_eq!(fitting(0.0, &widths), 0);
+    }
+
+    #[test]
+    fn every_indicator_says_how_to_read_it() {
+        let silent: Vec<&str> = openview::indicators::ALL.iter().map(|i| i.id).filter(|id| super::about_indicator(id).is_none()).collect();
+        assert!(silent.is_empty(), "{silent:?}");
     }
 
     #[test]

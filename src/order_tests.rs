@@ -353,3 +353,19 @@ fn an_empty_positions_panel_folds_by_itself() {
     r.app.trade.tab = crate::app::trade::positions::Tab::Closed;
     assert!(!r.app.trade_shut(), "Closed says why it is empty");
 }
+
+#[test]
+fn one_escape_closes_news_and_settings() {
+    let mut r = rig("escape");
+    for news in [true, false] {
+        if news {
+            r.app.news_open = true;
+        } else {
+            r.app.settings = Some(0);
+        }
+        r.frame(Vec::new());
+        r.frame(Vec::new());
+        r.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!r.app.news_open && r.app.settings.is_none(), "news: {news}");
+    }
+}

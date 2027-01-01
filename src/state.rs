@@ -416,13 +416,16 @@ impl State {
         self.opening_tf = self.opening_tf.filter(|k| crate::core::known(*k));
         self.custom_tfs.retain(|k| *k >= crate::core::TIMEFRAMES.len() && crate::core::known(*k));
         let l = &mut self.layout;
-        // One chart. A file from when there could be more keeps its first; drawings are kept
-        // by symbol, so none goes with the others.
-        l.count = 1;
-        l.panes.truncate(1);
+        // One, two or four charts. Drawings are kept by symbol, so none goes with a chart.
+        if !matches!(l.count, 1 | 2 | 4) {
+            l.count = 1;
+        }
+        l.panes.truncate(l.count);
         if l.panes.is_empty() {
             l.panes.push(Pane::default());
         }
+        let first = l.panes[0].clone();
+        l.panes.resize(l.count, first);
         for p in &mut l.panes {
             // Written by a newer version, or by hand.
             if !crate::core::known(p.tf) {
@@ -480,7 +483,11 @@ mod tests {
         s.save(&path).unwrap();
         let back = State::load(&path);
         assert!(!back.dark);
-        assert_eq!((back.layout.count, back.layout.panes.len()), (1, 1), "several charts open as one");
+        assert_eq!((back.layout.count, back.layout.panes.len()), (4, 4), "several charts stay");
+        s.layout.count = 3;
+        s.save(&path).unwrap();
+        let back = State::load(&path);
+        assert_eq!((back.layout.count, back.layout.panes.len()), (1, 1), "a number no tile offers opens as one");
         std::fs::write(&path, "{nonsense").unwrap();
         assert!(State::load(&path).dark);
         assert!(path.with_extension("bad").exists());
