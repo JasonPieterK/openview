@@ -542,7 +542,8 @@ impl App {
                 help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
             if !cfg!(target_os = "android") {
-                ui.add_enabled(self.state.agent_control && !self.trade.held, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                ui.add_enabled_ui(self.state.agent_control && !self.trade.held, |ui| motion::check(ui, &mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                    .inner
                     .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
                 ui.horizontal(|ui| {
                     ui.label("Largest order it may send (lots)");

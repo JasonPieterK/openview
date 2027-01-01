@@ -861,7 +861,7 @@ impl App {
         let mut all = !trades.is_empty() && picked == trades.len();
         cells(ui, 22.0, &w, &right, |ui, k| match k {
             0 => {
-                if ui.checkbox(&mut all, "").on_hover_text("Pick all").changed() {
+                if motion::check(ui, &mut all, "").on_hover_text("Pick all").changed() {
                     for t in &trades {
                         if all {
                             self.replay.chosen.insert(t.position);
@@ -894,7 +894,7 @@ impl App {
                 ui.push_id(t.position, |ui| cells(ui, HIGH, &w, &right, |ui, k| match k {
                     0 => {
                         let mut on = self.replay.chosen.contains(&t.position);
-                        if ui.checkbox(&mut on, "").changed() {
+                        if motion::check(ui, &mut on, "").changed() {
                             if on {
                                 self.replay.chosen.insert(t.position);
                             } else {
