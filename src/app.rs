@@ -1020,7 +1020,8 @@ impl App {
                 }
                 Event::Specs(list) => self.specs(list),
                 Event::Login(ok, why) => self.logged_in(ok, why),
-                Event::Seen(list) => {
+                Event::Seen(list, gone) => {
+                    accounts::forget(&mut self.trade.prefs.accounts, &gone);
                     for (login, server) in list {
                         accounts::remember(&mut self.trade.prefs.accounts, login, &server, "");
                     }

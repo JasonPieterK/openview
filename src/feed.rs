@@ -43,8 +43,8 @@ pub enum Event {
     Login(bool, String),
     /// What the PC told this phone about its account; None when it told nothing.
     Pc(Option<Box<crate::cloud::PcAccount>>),
-    /// Accounts the terminal has logged in to, the newest first.
-    Seen(Vec<(u64, String)>),
+    /// Accounts the terminal has logged in to, the newest first, and those deleted from it.
+    Seen(Vec<(u64, String)>, Vec<(u64, String)>),
     /// The terminal has another account: nothing known from before is true of it.
     Switched(Source),
     /// Last price and change since the day (or 24 h) open, in percent.

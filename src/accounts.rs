@@ -48,6 +48,11 @@ pub(crate) fn remember(all: &mut Vec<Known>, login: u64, server: &str, name: &st
     }
 }
 
+/// Drop the accounts deleted from the terminal.
+pub(crate) fn forget(all: &mut Vec<Known>, gone: &[(u64, String)]) {
+    all.retain(|k| !gone.iter().any(|g| g.0 == k.login && g.1 == k.server));
+}
+
 /// Those on the list: all but the ones taken off, though never without the one in use.
 pub(crate) fn shown(all: &[Known], now: u64) -> impl Iterator<Item = &Known> {
     all.iter().filter(move |k| !k.hidden || k.login == now)
@@ -244,6 +249,17 @@ mod tests {
         remember(&mut all, 1, "A", "");
         assert_eq!(shown(&all, 2).map(|k| k.login).collect::<Vec<_>>(), [2]);
         assert_eq!(shown(&all, 1).count(), 2);
+    }
+
+    #[test]
+    fn a_deleted_account_leaves_and_can_come_back() {
+        let mut all = Vec::new();
+        remember(&mut all, 1, "A", "");
+        remember(&mut all, 1, "B", "");
+        forget(&mut all, &[(1, "A".to_string())]);
+        assert_eq!(all.iter().map(|k| k.server.as_str()).collect::<Vec<_>>(), ["B"]);
+        remember(&mut all, 1, "A", "");
+        assert_eq!(all.len(), 2);
     }
 
     #[test]
