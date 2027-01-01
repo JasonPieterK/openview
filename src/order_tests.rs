@@ -214,7 +214,7 @@ fn the_last_gate_holds_by_itself() {
     for o in orders {
         let mut sends = |trading: bool, locked: bool, by: By| {
             feeds.guard(Gate { mt5: Switches { charts: true, trading }, locked });
-            let answer = feeds.order(o.clone(), by);
+            let answer = feeds.order(o.clone(), by, (7, String::new()));
             (answer.err(), sent.try_iter().filter(|m| matches!(m, Msg::Order(..))).count())
         };
         assert_eq!(sends(true, false, By::Person), (None, 1));

@@ -438,6 +438,9 @@ def one_position(ticket):
 
 
 def trade(q):
+    # The order names the account it was made on; a missing one never matches.
+    if who() != (q.get("login"), q.get("server")):
+        return False, "Order not sent: MetaTrader 5 is not on the account this order was made for. Check the account, then try again."
     cmd = q["cmd"]
     if cmd == "order":
         mt5.symbol_select(q["symbol"], True)
@@ -537,7 +540,8 @@ class Bridge:
         return self.checked[1]
 
     def connect(self):
-        if not self.first and not self.running():
+        # Asked afresh, not cached: initialize() would start a terminal the person just closed.
+        if not self.first and not terminal_running():
             return False
         self.first = False
         if not mt5.initialize():
@@ -673,6 +677,10 @@ class Bridge:
             # Its price and what a move is worth are wanted at once.
             self.next_slow = 0.0
         self.open = open_now
+        if not self.clock:
+            # The first account event must carry the broker's day, or the daily loss limit is off.
+            names = [p["symbol"] for p in open_now] + self.want["front"] + self.want["watch"]
+            self.clock = max((int(t.time) for t in map(mt5.symbol_info_tick, names) if t is not None), default=0)
         state = account(info, self.terminal[1])
         if state is not None and self.clock:
             state["day"] = self.clock // 86400
@@ -982,7 +990,7 @@ def work():
             print("bad request: %s" % error, file=sys.stderr)
             continue
         try:
-            ready = ready or bool(mt5.initialize())
+            ready = ready or (terminal_running() and bool(mt5.initialize()))
             ok, text = trade(q) if ready else (False, "MetaTrader 5 is not connected.")
             if not ok and mt5.account_info() is None:
                 mt5.shutdown()

@@ -155,12 +155,12 @@ impl Feeds {
 
     /// Send a trading request once; its id comes back in `Event::Traded`. Every order leaves
     /// the app through here, so here is where the switch and the lock hold it back.
-    pub fn order(&mut self, o: Order, by: By) -> Result<u64, &'static str> {
+    pub fn order(&mut self, o: Order, by: By, of: (u64, String)) -> Result<u64, &'static str> {
         if let Some(why) = self.gate.refuses(by) {
             return Err(why);
         }
         self.next_id += 1;
-        let sent = self.mt5.as_ref().is_some_and(|tx| tx.send(Msg::Order(self.next_id, o)).is_ok());
+        let sent = self.mt5.as_ref().is_some_and(|tx| tx.send(Msg::Order(self.next_id, o, of)).is_ok());
         sent.then_some(self.next_id).ok_or("MetaTrader 5 is not available here")
     }
 
