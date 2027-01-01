@@ -1,0 +1,66 @@
+[
+  {
+    "VarDecl": {
+      "name": "max",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "max"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "close"
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "min",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "min"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "open"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "close"
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      }
+    }
+  }
+]

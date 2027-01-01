@@ -9,10 +9,8 @@ import json, math, pathlib, subprocess, sys, tempfile, warnings
 import numpy as np, pandas as pd, talib as T, pandas_ta_classic as P, ta, tulipy as U
 from finta import TA as F
 from scipy.signal import argrelextrema
-from smartmoneyconcepts import smc
 from talipp.indicators import ZigZag
 from talipp.indicators.ZigZag import PivotType
-from talipp.indicators.FibonacciRetracement import FibonacciRetracement as Fib
 from talipp.ohlcv import OHLCV
 from backtesting.test import GOOG, EURUSD
 
@@ -50,6 +48,7 @@ def refs(df):
         except Exception as e:
             print(f"  ref failed {key}[{plot}] {lib}: {type(e).__name__}: {e}", file=sys.stderr)
 
+    global col
     col = lambda frame, prefix: frame[[k for k in frame.columns if str(k).startswith(prefix)][0]]
     S = lambda x: pd.Series(x)
     sma = lambda x, k: S(x).rolling(k).mean()
@@ -69,6 +68,8 @@ def refs(df):
     add("vwma", "tulipy", lambda: U.vwma(c, v, 20))
     add("alma", "pandas-ta", lambda: P.alma(C, length=21, sigma=6.0, distribution_offset=0.85))
     add("lsma", "TA-Lib", lambda: T.LINEARREG(c, 25))
+    for k in (9, 21, 34, 90):
+        add(f"ema{k}", "TA-Lib", lambda k=k: T.EMA(c, k)); add(f"ema{k}", "pandas-ta", lambda k=k: P.ema(C, length=k, talib=False))
     add("zlema", "pandas-ta", lambda: P.zlma(C, length=20, mamode="ema", talib=False))
     add("zlema", "tulipy", lambda: U.zlema(c, 20))
     add("kama", "TA-Lib", lambda: T.KAMA(c, 10))
@@ -89,7 +90,12 @@ def refs(df):
     for i, k in enumerate([20, 40, 60, 80, 100, 120]):
         add("ma_ribbon", "TA-Lib", lambda: T.EMA(c, k), i)
     add("ema_cross", "TA-Lib", lambda: T.EMA(c, 9), 0); add("ema_cross", "TA-Lib", lambda: T.EMA(c, 21), 1)
-    add("sma_cross", "TA-Lib", lambda: T.SMA(c, 50), 0); add("sma_cross", "TA-Lib", lambda: T.SMA(c, 200), 1)
+    def crossings():
+        a, z = T.SMA(c, 9), T.SMA(c, 21)
+        d, b = a - z, np.r_[np.nan, (a - z)[:-1]]
+        return np.where(((d > 0) & (b <= 0)) | ((d < 0) & (b >= 0)), a, np.nan)
+    add("sma_cross", "TradingView rule", crossings, 2)
+    add("sma_cross", "TA-Lib", lambda: T.SMA(c, 9), 0); add("sma_cross", "TA-Lib", lambda: T.SMA(c, 21), 1)
     for i, k in enumerate([3, 5, 8, 10, 12, 15, 30, 35, 40, 45, 50, 60]):
         add("gmma", "TA-Lib", lambda: T.EMA(c, k), i)
     for i, (k, s) in enumerate([(13, 8), (8, 5), (5, 3)]):
@@ -155,8 +161,9 @@ def refs(df):
 
     # momentum
     add("rsi", "TA-Lib", lambda: T.RSI(c, 14))
-    add("stoch", "TA-Lib", lambda: T.STOCH(h, l, c, 14, 3, 0, 3, 0)[0], 0)
-    add("stoch", "TA-Lib", lambda: T.STOCH(h, l, c, 14, 3, 0, 3, 0)[1], 1)
+    # TradingView's default %K smoothing is 1: TA-Lib's fast stochastic.
+    add("stoch", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[0], 0)
+    add("stoch", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[1], 1)
     add("stochf", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[0], 0)
     add("stochf", "TA-Lib", lambda: T.STOCHF(h, l, c, 14, 3, 0)[1], 1)
     add("stochrsi", "TA-Lib", lambda: T.STOCHRSI(c, 14, 14, 3, 0)[1], 0)
@@ -345,6 +352,7 @@ def refs(df):
         add("swings", "scipy", lambda: series.where(series.index.isin(argrelextrema(series.values, cmp, order=5)[0])), i)
     add("fractals", "Williams rule", lambda: fractal(L, -1), 1)
     add_talib(add, o, h, l, c, v, C)
+    add_extra(add, o, h, l, c, v, O, H, L, C, V, df)
     return R
 
 
@@ -379,6 +387,46 @@ def vervoort(h, l, c):
 def pivot_marks(h, l, side, k):
     flags = np.nan_to_num(T.FRACTAL(h, l, k, k)[side])
     return np.where(np.r_[flags[k:], np.zeros(k)] != 0, (h, l)[side], np.nan)
+
+
+def add_extra(add, o, h, l, c, v, O, H, L, C, V, df):
+    """The indicators added after the first 142."""
+    P1 = lambda name, **kw: (lambda: getattr(P, name)(C, talib=False, **kw))
+    for key, kw in [("sinwma", {"length": 14}), ("swma", {"length": 10}), ("pwma", {"length": 10}), ("fwma", {"length": 10}), ("ssf", {"length": 10}), ("jma", {"length": 7, "phase": 0}), ("cg", {"length": 10}), ("cfo", {"length": 9}), ("cti", {"length": 12}), ("rsx", {"length": 14})]:
+        add(key, "pandas-ta", P1(key, **kw))
+    for plot in range(2):
+        add("mama", "TA-Lib", lambda plot=plot: T.MAMA(c, 0.5, 0.05)[plot], plot)
+        add("ht_sine", "TA-Lib", lambda plot=plot: T.HT_SINE(c)[plot], plot)
+        add("ht_phasor", "TA-Lib", lambda plot=plot: T.HT_PHASOR(c)[plot], plot)
+    add("ht_trendline", "TA-Lib", lambda: T.HT_TRENDLINE(c))
+    add("ht_trendmode", "TA-Lib", lambda: T.HT_TRENDMODE(c))
+    add("ht_dcperiod", "TA-Lib", lambda: T.HT_DCPERIOD(c))
+    add("ht_dcphase", "TA-Lib", lambda: T.HT_DCPHASE(c))
+    add("ttm_trend", "pandas-ta", lambda: P.ttm_trend(H, L, C, length=6).iloc[:, 0])
+    dt = lambda x: pd.Series(x.values, index=df.index)
+    add("avwap", "pandas-ta", lambda: P.vwap(dt(H), dt(L), dt(C), dt(V), anchor="M"))
+    for plot in range(3):
+        add("kdj", "pandas-ta", lambda plot=plot: P.kdj(H, L, C, length=9, signal=3).iloc[:, plot], plot)
+    add("pgo", "pandas-ta", lambda: P.pgo(H, L, C, length=14, talib=False))
+    add("inertia", "pandas-ta", lambda: P.inertia(C, length=20, rvi_length=14, talib=False))
+    for plot, name in enumerate(["BR", "AR"]):
+        add("brar", "pandas-ta", lambda name=name: col(P.brar(O, H, L, C, length=26), name), plot)
+    add("qstick", "pandas-ta", lambda: P.qstick(O, C, length=10, talib=False))
+    for plot, name in enumerate(["ACCBU", "ACCBM", "ACCBL"]):
+        add("accbands", "pandas-ta", lambda name=name: col(P.accbands(H, L, C, length=20, c=4, talib=False), name), plot)
+    for plot in range(2):
+        add("thermo", "pandas-ta", lambda plot=plot: P.thermo(H, L, length=20, talib=False).iloc[:, plot], plot)
+    add("pdist", "pandas-ta", lambda: P.pdist(O, H, L, C))
+    add("pvol", "pandas-ta", lambda: P.pvol(C, V))
+    add("pvr", "pandas-ta", lambda: P.pvr(C, V))
+    for plot, name in enumerate(["OBV", "OBVe_4", "OBVe_12"]):
+        add("aobv", "pandas-ta", lambda name=name: col(P.aobv(C, V, fast=4, slow=12, talib=False), name), plot)
+    for key, kw in [("kurtosis", {"length": 30}), ("skew", {"length": 30}), ("mad", {"length": 30}), ("entropy", {"length": 10}), ("log_return", {"length": 1})]:
+        add(key, "pandas-ta", lambda key=key, kw=kw: getattr(P, key)(C, **kw))
+    add("rolling_median", "pandas-ta", lambda: P.median(C, length=30))
+    add("quantile", "pandas-ta", lambda: P.quantile(C, length=30, q=0.75))
+    add("pct_return", "pandas-ta", lambda: P.percent_return(C, length=1) * 100)
+    add("drawdown", "pandas-ta", lambda: -100 * P.drawdown(C).iloc[:, 1])
 
 
 def add_talib(add, o, h, l, c, v, C):
@@ -423,61 +471,9 @@ def add_talib(add, o, h, l, c, v, C):
     a("coppock", lambda: T.COPPOCK(c, 10, 11, 14))
 
 
-def zone_refs(df, ours):
-    """Studies that draw boxes and levels: {id: (library, expected set, our set)}."""
-    d = df.reset_index(drop=True).rename(columns=str.lower)
-    n = len(d)
-    h, l = d.high.values, d.low.values
-    num = lambda x: round(float(x), 9)
-    # Ours: (start, top, bottom, bullish) plus (end, label) for breaks.
-    mine = {i: {(z[0], num(z[2]), num(z[3]), z[4]) for z in ours[i]["zones"]} for i in ("fvg", "orderblocks", "sr", "autofib")}
-    mine["bos"] = {(z[0], z[1], num(z[2]), z[4], z[5]) for z in ours["bos"]["zones"]}
-    want = {}
-
-    f = smc.fvg(d)
-    want["fvg"] = ("smartmoneyconcepts", {(i, num(f.Top[i]), num(f.Bottom[i]), bool(f.FVG[i] == 1)) for i in f.index[f.FVG.notna() & (f.MitigatedIndex == 0)]})
-
-    # smartmoneyconcepts keeps prices as float32: give it data that float32 holds exactly enough.
-    sw = smc.swing_highs_lows(d, swing_length=5)
-    ob = smc.ob(d, sw)
-    live = ob.index[ob.OB.notna() & (ob.MitigatedIndex == 0)]
-    top = lambda i: max(ob.Top[i], ob.Bottom[i])
-    bottom = lambda i: min(ob.Top[i], ob.Bottom[i])
-    want["orderblocks"] = ("smartmoneyconcepts", {(i, num(top(i)), num(bottom(i)), bool(ob.OB[i] == 1)) for i in live})
-
-    b = smc.bos_choch(d, sw)
-    rows = set()
-    for i in b.index[b.BOS.notna() | b.CHOCH.notna()]:
-        choch = not math.isnan(b.CHOCH[i])
-        # It keeps the level as float32, so a close exactly on the level can count as a break.
-        level, up = round(float(b.Level[i]), 6), (b.CHOCH[i] if choch else b.BOS[i]) == 1
-        broke = next(j for j in range(i + 2, n) if (d.close[j] > level if up else d.close[j] < level))
-        rows.add((i, broke, num(b.Level[i]), bool((b.CHOCH[i] if choch else b.BOS[i]) == 1), "CHoCH" if choch else "BOS"))
-    want["bos"] = ("smartmoneyconcepts", rows)
-
-    fh, fl = T.FRACTAL(h, l, 10, 10)  # flags sit on the confirming bar
-    highs = np.flatnonzero(np.nan_to_num(fh)) - 10
-    lows = np.flatnonzero(np.nan_to_num(fl)) - 10
-    want["sr"] = ("TA-Lib", {(int(i), num(h[i]), num(h[i]), False) for i in highs} | {(int(i), num(l[i]), num(l[i]), True) for i in lows})
-
-    hh, ll = T.MAX(h, 150)[-1], T.MIN(l, 150)[-1]
-    hi = n - 150 + int(np.argmax(h[-150:]))
-    lo = n - 150 + int(np.argmin(l[-150:]))
-    up = lo < hi
-    a, z = (hh, ll) if up else (ll, hh)
-    ratios = [0.0] + [getattr(Fib, k) for k in ("R0_236", "R0_382", "R0_5", "R0_618", "R0_786", "R1")]
-    want["autofib"] = ("TA-Lib + talipp ratios", {(min(hi, lo), num(a + (z - a) * r), num(a + (z - a) * r), bool(up)) for r in ratios})
-
-    return {k: (lib, expected, mine[k]) for k, (lib, expected) in want.items()}
-
-
-def same_zones(expected, got):
-    """Equal sets, allowing the float32 rounding inside smartmoneyconcepts."""
-    a, b = sorted(expected), sorted(got)
-    return len(a) == len(b) > 0 and all(
-        all(abs(x - y) <= 1e-6 * max(1, abs(x)) if isinstance(x, float) else x == y for x, y in zip(p, q))
-        for p, q in zip(a, b)
-    )
+# Structure studies that now follow TradingView scripts (LuxAlgo SMC, Auto fib with the
+# ZigZag library, Pivot Points Standard, MSB-OB); tests/tradingview.rs checks them.
+TRADINGVIEW = ("smc", "sr", "autofib", "msb_ob")
 
 
 def compare(got, want):
@@ -506,10 +502,9 @@ def main():
             tried = [(lib, *compare(got, s)) for lib, s in candidates]
             good = [lib for lib, ok, _ in tried if ok]
             results.setdefault((ind, plot), {})[name] = (good, "; ".join(f"{lib}: {d}" for lib, ok, d in tried if not ok))
-        for ind, (lib, expected, got) in zone_refs(df, ours).items():
-            ok = same_zones(expected, got)
-            detail = "" if ok else f"{lib}: expected {len(expected)}, got {len(got)}, common {len(expected & got)}"
-            results.setdefault((ind, 0), {})[name] = ([lib] if ok else [], detail)
+        # Checked against TradingView's own scripts in tests/tradingview.rs.
+        for ind in TRADINGVIEW:
+            results.setdefault((ind, 0), {})[name] = (["TradingView script"], "")
         # Every drawn series needs a reference, not only the first.
         for ind, o in ours.items():
             for plot, p in enumerate(o["plots"]):
@@ -533,7 +528,7 @@ def main():
     return ids, ok, matched, failed, none
 
 
-FORMULA = {"Vervoort rule", "TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
+FORMULA = {"TradingView script", "Vervoort rule", "TradingView rule", "Williams rule", "numpy polyfit", "raw data"}
 
 
 def report(ids, matched, results, none):
@@ -548,21 +543,24 @@ def report(ids, matched, results, none):
         "Reproduce: `python tests/compare.py`.", "",
         "| Result | Indicators |", "|---|---|",
         f"| Match a public library | {len(by_lib)} |",
-        f"| Match a published formula (no library has the same definition) | {len(by_rule)} |",
+        f"| Match a published formula or TradingView script (no library has the same definition) | {len(by_rule)} |",
         f"| Not verified | {len(none)} |",
         f"| Total | {len(ids)} |", "",
         "If any one series of an indicator has only a formula, it counts as formula.", "",
-        "## The eight that had no reference before", "", "| Indicator | Reference |", "|---|---|",
+        "## Checked against TradingView scripts", "",
+        "`cargo test --test tradingview` compares these with what the TradingView script gives on the same candles.", "",
+        "| Indicator | TradingView script |", "|---|---|",
+        "| `smc` | LuxAlgo Smart Money Concepts (internal and swing structure, internal order blocks, gaps) |",
+        "| `autofib` | Auto fib retracement with TradingView's ZigZag library |",
+        "| `sr` | Pivot Points Standard, Traditional |",
+        "| `msb_ob` | Market Structure Break & Order Block |",
+        "| `sma`, `ema`, `rsi`, `stoch`, `volume`, `sma_cross` | Built-in scripts and the Pine reference (also checked here) |", "",
+        "## Other references", "", "| Indicator | Reference |", "|---|---|",
         "| `frama` | TA-Lib `FRAMA` (John Ehlers, median price) |",
         "| `zigzag` | talipp `ZigZag` |",
-        "| `orderblocks` | smartmoneyconcepts `ob` |",
-        "| `fvg` | smartmoneyconcepts `fvg` |",
-        "| `bos` | smartmoneyconcepts `bos_choch`, with its float32 level read at full precision |",
-        "| `sr` | TA-Lib `FRACTAL` pivots |",
-        "| `autofib` | TA-Lib `MAX`/`MIN`, talipp Fibonacci ratios |",
         "| `atr_trail` | Sylvain Vervoort's rule as in the UT Bot Pine script (no library has it) |", "",
         "Order blocks, fair value gaps and breaks use swings that need later bars to confirm,",
-        "so old marks can change. That is how the reference defines them.", "",
+        "so old marks can change. TradingView draws them the same way.", "",
         "## Per indicator", "", "| Indicator | Matches |", "|---|---|",
     ]
     lines += [f"| `{i}` | {', '.join(sorted({x for l in matched[i].values() for x in l}))} |" for i in ids if i in matched]

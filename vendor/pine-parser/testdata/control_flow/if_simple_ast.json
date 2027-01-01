@@ -1,0 +1,104 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "y",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 5
+        }
+      }
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "x"
+            }
+          },
+          "op": "Greater",
+          "right": {
+            "Variable": {
+              "name": "y"
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "VarDecl": {
+            "name": "z",
+            "type_annotation": null,
+            "initializer": {
+              "Literal": {
+                "Int": 1
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": null
+    }
+  },
+  {
+    "If": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "x"
+            }
+          },
+          "op": "Eq",
+          "right": {
+            "Literal": {
+              "Int": 10
+            }
+          }
+        }
+      },
+      "then_branch": [
+        {
+          "VarDecl": {
+            "name": "a",
+            "type_annotation": null,
+            "initializer": {
+              "Literal": {
+                "Int": 100
+              }
+            }
+          }
+        }
+      ],
+      "else_if_branches": [],
+      "else_branch": [
+        {
+          "VarDecl": {
+            "name": "a",
+            "type_annotation": null,
+            "initializer": {
+              "Literal": {
+                "Int": 200
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

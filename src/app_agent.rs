@@ -7,11 +7,11 @@ use openview::custom::{self, Custom};
 use openview::draw::Drawing;
 use serde_json::Value;
 
-fn stamp(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%m-%d %H:%M").to_string()).unwrap_or_default()
+pub(super) fn stamp(t: i64) -> String {
+    chrono::DateTime::from_timestamp(t, 0).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
-fn source_of(name: &str) -> Source {
+pub(super) fn source_of(name: &str) -> Source {
     if name.ends_with("USDT") || name.ends_with("USDC") || name.ends_with("BTC") && name.len() > 5 {
         Source::Binance
     } else {
@@ -35,41 +35,70 @@ fn merge_json(base: &mut Value, patch: &Value) {
     }
 }
 
-const SETTINGS: [&str; 10] = ["utc", "dark", "motion", "show_watch", "watch", "signals", "smc", "look", "looks", "levels"];
+/// An indicator's settings with their defaults, in order, as an agent may give them.
+fn settings_text(i: &openview::indicators::Indicator) -> String {
+    use openview::indicators::inputs::Kind;
+    let each: Vec<String> = match openview::indicators::specs(i.id) {
+        Some(specs) => specs
+            .iter()
+            .map(|s| match s.kind {
+                Kind::Pick(list) => format!("{} / {} {} of {}", s.group, s.name, s.default, list.iter().enumerate().map(|(k, t)| format!("{k}={t}")).collect::<Vec<_>>().join(" ")),
+                Kind::Switch => format!("{} / {} {} (1 on, 0 off)", s.group, s.name, s.default),
+                Kind::Timeframe => format!("{} / {} {} (seconds, 0 chart)", s.group, s.name, s.default),
+                Kind::Colour => format!("{} / {} {} (0xRRGGBBAA)", s.group, s.name, s.default),
+                _ => format!("{} / {} {}", s.group, s.name, s.default),
+            })
+            .collect(),
+        None => i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect(),
+    };
+    each.join(", ")
+}
+
+const SETTINGS: [&str; 9] = ["utc", "dark", "motion", "show_watch", "watch", "smc", "look", "looks", "levels"];
 
 impl App {
     /// Run waiting agent calls. Called even when the window is hidden.
     pub(super) fn serve_agent(&mut self, ctx: &egui::Context) {
         let requests: Vec<Request> = self.agent.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
         for r in requests {
-            let result = if !self.state.agent_control {
-                Err(openview::errors::AGENT_OFF.report(""))
-            } else {
-                let before = self.state.clone();
-                let result = self.agent_call(&r.tool, &r.args).map_err(|e| openview::errors::AGENT_REQUEST.report(&e));
-                if result.is_ok() && serde_json::to_string(&before).ok() != serde_json::to_string(&self.state).ok() {
-                    if r.tool != "undo" {
-                        self.undo.push(before);
-                        if self.undo.len() > 30 {
-                            self.undo.remove(0);
-                        }
+            if !self.state.agent_control {
+                let _ = r.reply.send(Err(openview::errors::AGENT_OFF.report("")));
+                continue;
+            }
+            if let Some(why) = self.guard.refuses(&r.tool) {
+                let _ = r.reply.send(Err(openview::errors::AGENT_REQUEST.report(why)));
+                continue;
+            }
+            let Some(r) = self.agent_slow(ctx, r) else { continue };
+            let before = self.state.clone();
+            let result = self.agent_call(&r.tool, &r.args).map_err(|e| openview::errors::AGENT_REQUEST.report(&e));
+            let changed = result.is_ok() && serde_json::to_string(&before).ok() != serde_json::to_string(&self.state).ok();
+            // Orders change nothing in the app, but the person should see them in the list.
+            let ordered = result.is_ok() && matches!(r.tool.as_str(), "trade" | "pending" | "positions") && r.args["action"].as_str().is_some_and(|a| a != "list");
+            if changed || ordered {
+                if changed && r.tool != "undo" {
+                    self.undo.push(before);
+                    if self.undo.len() > 30 {
+                        self.undo.remove(0);
                     }
-                    let what = format!("{} {}", r.tool.replace('_', " "), r.args);
-                    let what: String = what.chars().take(70).collect();
-                    self.log.push((Instant::now(), what.clone()));
-                    if self.log.len() > 50 {
-                        self.log.remove(0);
-                    }
-                    self.toast = Some((format!("Agent: {what}"), Instant::now()));
                 }
-                result
-            };
+                let what = format!("{} {}", r.tool.replace('_', " "), r.args);
+                let what: String = what.chars().take(70).collect();
+                self.log.push((Instant::now(), what.clone()));
+                if self.log.len() > 50 {
+                    self.log.remove(0);
+                }
+                self.toast = Some((format!("Agent: {what}"), Instant::now()));
+                // A minimised window paints no frame, so the save in `ui` does not run.
+                self.autosave(true);
+            }
             let _ = r.reply.send(result);
             ctx.request_repaint();
         }
+        self.serve_waits(ctx);
     }
 
-    fn pane_arg(&self, a: &Value) -> Result<usize, String> {
+    pub(super) fn pane_arg(&self, a: &Value) -> Result<usize, String> {
         let i = a["pane"].as_u64().map_or(self.active, |v| v as usize);
         if i < self.state.layout.count {
             Ok(i)
@@ -78,7 +107,7 @@ impl App {
         }
     }
 
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         self.views.iter_mut().for_each(|v| v.dirty = true);
     }
 
@@ -111,16 +140,25 @@ impl App {
                     self.refresh();
                     return Ok(format!("deleted {name}"));
                 }
-                let lines = serde_json::from_value(a["lines"].clone()).map_err(|_| "lines must be [{name, formula}]")?;
-                let c = Custom { name: name.clone(), overlay: a["overlay"] == true, lines };
-                c.check()?;
+                let c = match a["pine"].as_str() {
+                    Some(source) => {
+                        let meta = openview::pine::check(source, &openview::custom::libraries(&self.state.custom))?;
+                        Custom { name: name.clone(), overlay: meta.overlay, lines: Vec::new(), pine: Some(source.to_string()) }
+                    }
+                    None => {
+                        let lines = serde_json::from_value(a["lines"].clone()).map_err(|_| "give pine, or lines as [{name, formula}]")?;
+                        Custom { name: name.clone(), overlay: a["overlay"] == true, lines, pine: None }
+                    }
+                };
+                c.check_with(&openview::custom::libraries(&self.state.custom))?;
                 self.state.custom.retain(|x| x.name != name);
                 self.state.custom.push(c);
+                let library = self.state.custom.iter().any(|c| c.name == name && c.pine.as_deref().is_some_and(openview::pine::is_library));
+                if library {
+                    return Ok(format!("library {name} is saved"));
+                }
                 let studies = &mut self.state.layout.panes[self.active].studies;
                 if !studies.iter().any(|s| s.id == id) {
-                    if studies.len() >= 12 {
-                        return Err("saved, but the chart already has 12 indicators".into());
-                    }
                     studies.push(Study::new(&id, Vec::new()));
                 }
                 self.refresh();
@@ -161,6 +199,12 @@ impl App {
                 merge_json(&mut all, patch);
                 let mut next: State = serde_json::from_value(all).map_err(|e| format!("not accepted: {e}"))?;
                 next.sanitize();
+                // A colour asked for now is not covered by one from the settings window.
+                for (slot, _) in openview::look::SLOTS {
+                    if next.look.get(slot) != self.state.look.get(slot) {
+                        next.chart.forget(slot);
+                    }
+                }
                 self.state = next;
                 self.refresh();
                 Ok("changed".into())
@@ -197,36 +241,16 @@ impl App {
             "undo" => self.agent_undo(),
             "account" => Ok(self.account_text()),
             "trade" => self.agent_trade(a),
+            "pending" => self.agent_pending(a),
+            "positions" => self.agent_positions(a),
+            "symbols" => self.agent_symbols(a),
+            "watchlist" => self.agent_watchlist(),
+            "risk_size" => self.agent_risk_size(a),
+            "trade_plan" => self.agent_trade_plan(a),
+            "indicator_history" => self.agent_indicator_history(a),
+            "go_to" => self.agent_go_to(a),
             _ => Err(format!("unknown tool {tool}")),
         }
-    }
-
-    fn agent_trade(&mut self, a: &Value) -> Result<String, String> {
-        if !self.trade.prefs.agent_trade {
-            return Err("agent trading is off; the person can allow it under Agent in OpenView".into());
-        }
-        let ticket = || a["ticket"].as_u64().ok_or("give ticket");
-        let level = |k: &str, old: f64| a[k].as_f64().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(old);
-        let ask = match a["action"].as_str().unwrap_or("") {
-            side @ ("buy" | "sell") => {
-                let symbol = a["symbol"].as_str().map(str::to_string).unwrap_or_else(|| self.state.layout.panes[self.active].symbol.name.clone());
-                if !self.trade.specs.contains_key(&symbol) {
-                    return Err(format!("{symbol} is not a MetaTrader symbol"));
-                }
-                if let Some(v) = a["volume"].as_f64().filter(|v| v.is_finite() && *v > 0.0) {
-                    self.trade.prefs.lots = v;
-                }
-                trade::Ask::Open { symbol, buy: side == "buy" }
-            }
-            "close" => trade::Ask::Close(ticket()?),
-            "modify" => {
-                let id = ticket()?;
-                let p = self.trade.positions.iter().find(|p| p.ticket == id).ok_or("no such position")?;
-                trade::Ask::Modify { ticket: id, sl: level("sl", p.sl), tp: level("tp", p.tp) }
-            }
-            _ => return Err("action is buy, sell, close or modify".into()),
-        };
-        self.request(ask)
     }
 
     fn last_price(&self, i: usize) -> Option<f64> {
@@ -234,12 +258,6 @@ impl App {
     }
 
     fn agent_set_chart(&mut self, a: &Value) -> Result<String, String> {
-        if let Some(n) = a["layout"].as_u64() {
-            if ![1, 2, 4].contains(&n) {
-                return Err("layout is 1, 2 or 4".into());
-            }
-            self.set_count(n as usize);
-        }
         let i = self.pane_arg(a)?;
         self.active = i;
         let source = match a["source"].as_str() {
@@ -254,7 +272,7 @@ impl App {
             self.set_symbol(symbol);
         }
         if let Some(tf) = a["timeframe"].as_str() {
-            let k = TIMEFRAMES.iter().position(|t| t.0 == tf).or_else(|| TIMEFRAMES.iter().position(|t| t.0.eq_ignore_ascii_case(tf))).ok_or("unknown timeframe")?;
+            let k = openview::core::read_timeframe(tf).ok_or("unknown timeframe")?;
             self.state.layout.panes[i].tf = k;
             self.views[i].reset();
         }
@@ -268,9 +286,6 @@ impl App {
         if let Some(v) = a["percent"].as_bool() {
             p.percent = v;
         }
-        if let Some(c) = a["compare"].as_str() {
-            p.compare = (!c.is_empty()).then(|| Symbol::new(source.unwrap_or_else(|| source_of(c)), c));
-        }
         if let Some(n) = a["bars"].as_f64() {
             let v = &mut self.views[i];
             let width = (v.visible.1 - v.visible.0) as f32 * v.bar_w;
@@ -278,7 +293,7 @@ impl App {
         }
         self.views[i].dirty = true;
         let p = &self.state.layout.panes[i];
-        Ok(format!("chart {i}: {} {} {}", p.symbol.name, TIMEFRAMES[p.tf].0, p.kind.name()))
+        Ok(format!("chart {i}: {} {} {}", p.symbol.name, openview::core::label(p.tf), p.kind.name()))
     }
 
     fn agent_indicators(&mut self, a: &Value) -> Result<String, String> {
@@ -288,7 +303,7 @@ impl App {
             let mut out: Vec<String> = ALL
                 .iter()
                 .filter(|i| q.is_empty() || i.id.contains(&q) || i.name.to_lowercase().contains(&q) || i.category.to_lowercase().contains(&q))
-                .map(|i| format!("{} = {}({})", i.id, i.name, i.params.iter().map(|p| format!("{} {}", p.0, p.1)).collect::<Vec<_>>().join(", ")))
+                .map(|i| format!("{} = {}({}){}", i.id, i.name, settings_text(i), if self.state.archived(i.id) { " [archive]" } else { "" }))
                 .collect();
             out.extend(self.state.custom.iter().map(|c| format!("custom:{} = your formula", c.name)));
             return Ok(out.join("\n"));
@@ -301,16 +316,18 @@ impl App {
         match action {
             "add" => {
                 let id = a["id"].as_str().ok_or("give id")?;
-                custom::info(&customs, id).ok_or("unknown id; use action catalog")?;
-                if studies.len() >= 12 {
-                    return Err("the chart already has 12 indicators".into());
+                if openview::upgrade::retired(id) {
+                    // Part of Smart Money Concepts now.
+                    studies.push(Study::new(id, params.unwrap_or_default()));
+                    openview::upgrade::studies(studies);
+                } else {
+                    custom::info(&customs, id).ok_or("unknown id; use action catalog")?;
+                    studies.push(Study::new(id, openview::indicators::whole(id, &params.unwrap_or_default())));
                 }
-                let defaults = openview::indicators::by_id(id).map(|d| d.defaults()).unwrap_or_default();
-                studies.push(Study::new(id, params.unwrap_or(defaults)));
             }
             "set" => {
                 let s = index.and_then(|k| studies.get_mut(k)).ok_or("no such index")?;
-                s.params = params.ok_or("give params")?;
+                s.params = openview::indicators::whole(&s.id, &params.ok_or("give params")?);
             }
             "remove" => {
                 let k = index.filter(|k| *k < studies.len()).ok_or("no such index")?;
@@ -326,31 +343,71 @@ impl App {
         Ok(if list.is_empty() { "no indicators".into() } else { list })
     }
 
+    /// Loaded candles of the other timeframes a study on chart `i` uses.
+    pub(super) fn own_candles(&self, i: usize, s: &Study) -> Vec<(i64, &[Bar])> {
+        let p = &self.state.layout.panes[i];
+        openview::indicators::needs(&s.id, &s.params).into_iter().filter_map(|tf| Some((openview::core::secs(tf), self.bars.get(&(p.symbol.clone(), tf))?.as_slice()))).collect()
+    }
+
     fn agent_draw(&mut self, a: &Value) -> Result<String, String> {
         let key = self.key(self.active);
         let dkey = drawing_key(&key.0);
-        let bars = self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let all = self.bars.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        // In a replay only the candles shown count.
+        let bars = &all[..self.views[self.active].replay.unwrap_or(all.len()).min(all.len())];
         match a["action"].as_str().unwrap_or("list") {
             "add" => {
                 let name = a["tool"].as_str().ok_or("give tool")?;
                 let tool = Tool::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name) && *t != Tool::Brush).ok_or("unknown tool")?;
-                let step = TIMEFRAMES[key.1].2;
-                let newest = bars.last().map(|b| b.t).ok_or("no candles yet")?;
-                let at: Option<Vec<Anchor>> = a["points"].as_array().and_then(|v| {
-                    v.iter()
-                        .map(|p| {
-                            let (t, price) = (p[0].as_f64()?, p[1].as_f64()?);
-                            // Small numbers count candles from the newest.
-                            let t = if t.abs() < 1e7 { newest + (t as i64) * step } else { t as i64 };
-                            Some(Anchor { t, p: price })
-                        })
-                        .collect()
-                });
-                let at = at.filter(|v| v.len() == tool.points()).ok_or_else(|| format!("{} needs {} points [time, price]", tool.name(), tool.points()))?;
+                let step = openview::core::secs(key.1);
+                if bars.is_empty() {
+                    return Err("no candles yet".into());
+                }
+                // Lines that follow price snap to the wick they mean.
+                let snaps = a["snap"] != false && matches!(tool, Tool::Trend | Tool::Ray | Tool::Extended | Tool::Arrow | Tool::Channel | Tool::FibRetracement | Tool::FibExtension);
+                let given = a["points"].as_array().filter(|v| v.len() == tool.points()).ok_or_else(|| format!("{} needs {} points [time, price]", tool.name(), tool.points()))?;
+                let mut at = Vec::new();
+                let mut on = Vec::new();
+                for point in given {
+                    let mut t = openview::lines::time(bars, step, &point[0]).ok_or("a time is candles back (0, -10), unix seconds or \"YYYY-MM-DD HH:MM\"")?;
+                    let mut candle = openview::lines::candle(bars, step, t);
+                    let p = match (point[1].as_f64(), point[1].as_str()) {
+                        (Some(mut p), _) => {
+                            if let Some((i, wick)) = candle.filter(|_| snaps).and_then(|i| openview::lines::snap(bars, i, p)) {
+                                (candle, t, p) = (Some(i), bars[i].t, wick);
+                            }
+                            p
+                        }
+                        (None, Some(word)) => {
+                            let b = bars[candle.ok_or("\"high\" and \"low\" need the time of a loaded candle")?];
+                            t = b.t;
+                            match word {
+                                "high" => b.h,
+                                "low" => b.l,
+                                "open" => b.o,
+                                "close" => b.c,
+                                _ => return Err("a price is a number, high, low, open or close".into()),
+                            }
+                        }
+                        _ => return Err("each point is [time, price]".into()),
+                    };
+                    at.push(Anchor { t, p });
+                    on.push(candle);
+                }
                 let text = a["text"].as_str().unwrap_or(if tool == Tool::Text { "Text" } else { "" }).chars().take(200).collect();
+                let mut look = openview::draw::Look::default();
+                if !a["color"].is_null() {
+                    look.color = Some(openview::draw::parse_colour(&a["color"])?);
+                }
+                let mut note = at.iter().map(|p| format!("{} @ {}", stamp(p.t), price(p.p))).collect::<Vec<_>>().join(", ");
+                if let (Tool::Trend | Tool::Ray | Tool::Extended, [Some(i), Some(j)]) = (tool, on.as_slice()) {
+                    if let Some(c) = openview::lines::check(bars, (*i, at[0].p), (*j, at[1].p)) {
+                        note += &format!("\nchecked against the candles: {} line, {} touches, {} candles closed through it", if c.support { "support" } else { "resistance" }, c.touches, c.broken);
+                    }
+                }
                 let list = self.state.drawings.entry(dkey).or_default();
-                list.push(Drawing { tool, at, text });
-                Ok(format!("drawing #{} added", list.len() - 1))
+                list.push(Drawing { tool, at, text, look });
+                Ok(format!("drawing #{} added: {note}", list.len() - 1))
             }
             "remove" => {
                 let i = a["index"].as_u64().ok_or("give index")? as usize;
@@ -393,7 +450,7 @@ impl App {
             "chart {i} of {}: {} ({source}) {}, {}{}{}\n",
             self.state.layout.count,
             p.symbol.name,
-            TIMEFRAMES[p.tf].0,
+            openview::core::label(p.tf),
             p.kind.name(),
             if p.log { ", log scale" } else { "" },
             if v.replay.is_some() { ", REPLAY" } else { "" },
@@ -419,17 +476,11 @@ impl App {
                 price(seen.iter().map(|b| b.l).fold(f64::MAX, f64::min))
             );
         }
-        let take = count.min(bars.len());
-        if take > 0 {
-            out += &format!("\ncandles UTC time,open,high,low,close,volume (newest {take} of {}):", bars.len());
-            for b in &bars[bars.len() - take..] {
-                out += &format!("\n{},{},{},{},{},{:.0}", stamp(b.t), price(b.o), price(b.h), price(b.l), price(b.c), b.v);
-            }
-        }
+        out += &app_tools::rows(bars, count);
         out += "\nindicators (value now, previous):";
         for (k, s) in p.studies.iter().enumerate() {
             let name = custom::info(&self.state.custom, &s.id).map_or("?", |x| x.0);
-            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf);
+            let out_ = openview::study::run(&self.state.custom, s, bars, p.tf, &self.own_candles(i, s));
             let lines = self.state.custom.iter().find(|c| s.id.strip_prefix("custom:") == Some(c.name.as_str()));
             let values: Vec<String> = out_
                 .plots
@@ -444,56 +495,25 @@ impl App {
                 })
                 .collect();
             out += &format!("\n#{k} {name} {:?}: {}", s.params, values.join(" "));
-            for z in out_.zones.iter().rev().take(6) {
-                out += &format!("\n  {} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), stamp(bars[z.start].t));
+            // The newest few of each kind; every Fibonacci level.
+            let mut told: Vec<(&str, usize)> = Vec::new();
+            for z in out_.zones.iter().rev().chain(out_.marks.iter().rev()) {
+                let fib = s.id.starts_with("autofib");
+                let at = told.iter().position(|t| t.0 == z.label).unwrap_or_else(|| { told.push((z.label, 0)); told.len() - 1 });
+                told[at].1 += 1;
+                if told[at].1 > 5 {
+                    continue;
+                }
+                out += &if fib { format!(" {}={}", z.label, price(z.top)) } else { format!("\n  {} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), stamp(bars[z.start.min(bars.len() - 1)].t)) };
             }
         }
-        let smc = &self.state.smc;
-        let at = |k: usize| stamp(bars[k.min(bars.len() - 1)].t);
-        if smc.bos.on || smc.choch.on {
-            for z in v.breaks.iter().rev().filter(|z| if z.label == "BOS" { smc.bos.on } else { smc.choch.on }).take(5) {
-                out += &format!("\n{} {} at {}, broken {}", z.label, if z.bullish { "up" } else { "down" }, price(z.top), at(z.end));
-            }
-        }
-        for (on, list) in [(smc.order_blocks.on, &v.blocks), (smc.fvg.on, &v.gaps)] {
-            for z in list.iter().filter(|_| on) {
-                out += &format!("\n{} {} {}-{} since {}", z.label, if z.bullish { "bullish" } else { "bearish" }, price(z.bottom), price(z.top), at(z.start));
-            }
-        }
-        if smc.swings.on {
-            let s: Vec<String> = v.swings.iter().rev().take(6).map(|s| format!("{} {} {}", s.3, price(s.1), at(s.0))).collect();
-            out += &format!("\nswings, newest first: {}", s.join("; "));
-        }
-        if let Some(r) = v.range.filter(|_| smc.premium.on || smc.equilibrium.on || smc.discount.on || smc.extremes.on) {
-            let span = r.top - r.bottom;
-            out += &format!(
-                "\nrange {}-{} ({}), premium above {}, equilibrium {}, discount below {}",
-                price(r.bottom),
-                price(r.top),
-                if r.bearish { "strong high, weak low" } else { "weak high, strong low" },
-                price(r.top - 0.08 * span),
-                price((r.top + r.bottom) / 2.0),
-                price(r.bottom + 0.08 * span)
-            );
-        }
-        if let Some((_, a, b)) = v.fib.filter(|_| smc.fib.on) {
-            let levels: Vec<String> = openview::smc::RETRACEMENT.iter().map(|r| format!("{r}={}", price(b + (a - b) * r))).collect();
-            out += &format!("\nfibonacci: {}", levels.join(" "));
-        }
-        if let Some((_, a, b, c)) = v.ext.filter(|_| smc.fib_ext.on) {
-            let levels: Vec<String> = openview::smc::EXTENSION.iter().map(|r| format!("{r}={}", price(c + (b - a) * r))).collect();
-            out += &format!("\nfibonacci extension: {}", levels.join(" "));
-        }
+        out += &app_tools::swings(bars, 5);
         let set = self.state.levels.get(&drawing_key(&p.symbol)).copied().unwrap_or_default();
-        let shown: Vec<String> = LEVEL_NAMES
+        let sr = p.studies.iter().any(|s| s.id == "sr" && !s.off);
+        let shown: Vec<String> = LEVEL_NAMES[..if sr { 7 } else { 0 }]
             .iter()
             .enumerate()
-            .filter(|(k, _)| match k {
-                0..=2 => smc.resistance.on,
-                3 => smc.pivot.on,
-                _ => smc.support.on,
-            })
-            .filter_map(|(k, n)| Some(format!("{n}={}", price(Some(set[k]).filter(|x| *x > 0.0).or(v.levels[k])?))))
+            .filter_map(|(k, n)| Some(format!("{n}={}", price(set.get(k).copied().filter(|x| *x > 0.0).or(v.levels[k])?))))
             .collect();
         if !shown.is_empty() {
             out += &format!("\nlevels: {}", shown.join(", "));
@@ -501,11 +521,6 @@ impl App {
         let drawings = self.drawings_text(&drawing_key(&p.symbol));
         if !drawings.is_empty() {
             out += &format!("\ndrawings:\n{drawings}");
-        }
-        if self.state.signals.on {
-            for s in v.signals.signals.iter().rev().take(3) {
-                out += &format!("\nsignal {} {} entry {} stop {} targets {}", if s.buy { "BUY" } else { "SELL" }, stamp(s.t), price(s.entry), price(s.stop), s.tp.map(price).join("/"));
-            }
         }
         let alerts: Vec<String> = self.state.alerts.iter().filter(|x| x.symbol == p.symbol && !x.fired).map(|x| price(x.price)).collect();
         if !alerts.is_empty() {
@@ -515,27 +530,29 @@ impl App {
     }
 
     pub(super) fn agent_window(&mut self, ctx: &egui::Context) {
-        let t = motion::presence(ctx, egui::Id::unique("agent-t"), self.agent_open);
-        if t <= 0.0 {
-            return;
-        }
+        let Some(t) = dialog_open(ctx, "agent", self.agent_open) else { return };
         let mut open = true;
         let mut undo = false;
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "OpenView.exe".into());
         let command = format!("claude mcp add openview -- \"{exe}\" --mcp");
-        dialog(ctx, "Agent control", "agent", t, Align2::CENTER_CENTER, 0.0, &mut open, |ui| {
+        dialog(ctx, "Agent control", "agent", t, &mut open, |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 40.0).min(460.0));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.state.agent_control, "Let my local agent control this app");
+                kit::card(ui, |ui| kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control));
                 help(ui, "An agent on this computer, such as Claude Code, can read the chart and change anything in the app while this is on. It can trade only if you allow that below. Nothing outside this computer can connect.");
             });
             if !cfg!(target_os = "android") {
-                ui.add_enabled(self.state.agent_control, egui::Checkbox::new(&mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                ui.add_enabled_ui(self.state.agent_control && !self.trade.held, |ui| motion::check(ui, &mut self.trade.prefs.agent_trade, "Also let it trade in MetaTrader"))
+                    .inner
                     .on_hover_text("Off by default. Each order still asks you first unless One-click is on.");
+                ui.horizontal(|ui| {
+                    ui.label("Largest order it may send (lots)");
+                    ui.add(egui::DragValue::new(&mut self.trade.prefs.agent_max_lots).speed(0.01).range(0.01..=100.0).max_decimals(2));
+                });
             }
             ui.label("Set up once, in a terminal:");
             ui.code(&command);
-            if ui.button("Copy command").on_hover_text("Then paste it into a terminal and press Enter").clicked() {
+            if ui.button(format!("{}  Copy command", icon::COPY)).on_hover_text("Then paste it into a terminal and press Enter").clicked() {
                 ui.ctx().copy_text(command.clone());
             }
             ui.separator();

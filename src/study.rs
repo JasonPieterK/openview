@@ -2,6 +2,7 @@
 
 use crate::core::{Bar, synthetic};
 use crate::custom::{self, Custom};
+use crate::indicators::higher::Own;
 use crate::indicators::{Indicator, Output};
 use crate::state::Study;
 use std::collections::HashMap;
@@ -34,8 +35,9 @@ pub fn takes_source(def: &Indicator) -> bool {
     })
 }
 
-/// Compute what the chart shows for this study on the timeframe `tf`.
-pub fn run(customs: &[Custom], s: &Study, bars: &[Bar], tf: usize) -> Output {
+/// Compute what the chart shows for this study on the timeframe `tf`. `own`: candles of the
+/// other timeframes it uses (`indicators::needs`), as far as they are loaded.
+pub fn run(customs: &[Custom], s: &Study, bars: &[Bar], tf: usize, own: Own) -> Output {
     if s.hidden_on(tf) {
         return Output::default();
     }
@@ -46,7 +48,16 @@ pub fn run(customs: &[Custom], s: &Study, bars: &[Bar], tf: usize) -> Output {
     } else {
         bars
     };
-    let mut out = custom::run(customs, &s.id, &s.params, used);
+    let picked: Vec<(i64, Vec<Bar>)>;
+    let lent: Vec<(i64, &[Bar])>;
+    let own = if s.source > 0 && !own.is_empty() {
+        picked = own.iter().map(|o| (o.0, o.1.iter().map(|b| Bar { c: pick(b, s.source), ..*b }).collect())).collect();
+        lent = picked.iter().map(|o| (o.0, o.1.as_slice())).collect();
+        &lent[..]
+    } else {
+        own
+    };
+    let mut out = crate::indicators::run_with(&s.id, used, &s.params, own).unwrap_or_else(|| custom::run(customs, &s.id, &s.params, used));
     if let Some(levels) = &s.levels {
         out.levels = levels.clone();
     }
@@ -79,13 +90,13 @@ mod tests {
         assert!(takes_source(by_id("sma").unwrap()));
         assert!(!takes_source(by_id("stoch").unwrap()));
         s.source = 2;
-        assert_eq!(run(&[], &s, &bars, 0).plots[0].values[99], bars[99].h);
+        assert_eq!(run(&[], &s, &bars, 0, &[]).plots[0].values[99], bars[99].h);
         s.source = 0;
         s.offset = 3;
-        let v = &run(&[], &s, &bars, 0).plots[0].values;
+        let v = &run(&[], &s, &bars, 0, &[]).plots[0].values;
         assert!(v[2].is_nan() && v[99] == bars[96].c);
         s.hidden_tfs = 1;
-        assert!(run(&[], &s, &bars, 0).plots.is_empty());
-        assert!(!run(&[], &s, &bars, 1).plots.is_empty());
+        assert!(run(&[], &s, &bars, 0, &[]).plots.is_empty());
+        assert!(!run(&[], &s, &bars, 1, &[]).plots.is_empty());
     }
 }

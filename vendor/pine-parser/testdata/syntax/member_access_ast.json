@@ -1,0 +1,85 @@
+[
+  {
+    "VarDecl": {
+      "name": "lengthInput",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "input"
+                }
+              },
+              "member": "int"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 10
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "stochastic",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "ta"
+                }
+              },
+              "member": "stoch"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "close"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "high"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "low"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "lengthInput"
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

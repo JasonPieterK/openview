@@ -1,0 +1,78 @@
+[
+  {
+    "VarDecl": {
+      "name": "price",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Variable": {
+                  "name": "high"
+                }
+              },
+              "op": "Add",
+              "right": {
+                "Variable": {
+                  "name": "low"
+                }
+              }
+            }
+          },
+          "op": "Div",
+          "right": {
+            "Literal": {
+              "Int": 2
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "diff",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "op": "Sub",
+          "right": {
+            "Variable": {
+              "name": "open"
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "mult",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "op": "Mul",
+          "right": {
+            "Literal": {
+              "Int": 2
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

@@ -1,0 +1,162 @@
+[
+  {
+    "VarDecl": {
+      "name": "i",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "sum",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "While": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "i"
+            }
+          },
+          "op": "Less",
+          "right": {
+            "Literal": {
+              "Int": 3
+            }
+          }
+        }
+      },
+      "body": [
+        {
+          "VarDecl": {
+            "name": "j",
+            "type_annotation": null,
+            "initializer": {
+              "Literal": {
+                "Int": 0
+              }
+            },
+            "var_kind": "Var"
+          }
+        },
+        {
+          "While": {
+            "condition": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "j"
+                  }
+                },
+                "op": "Less",
+                "right": {
+                  "Literal": {
+                    "Int": 2
+                  }
+                }
+              }
+            },
+            "body": [
+              {
+                "Assignment": {
+                  "target": {
+                    "Variable": {
+                      "name": "sum"
+                    }
+                  },
+                  "value": {
+                    "Binary": {
+                      "left": {
+                        "Variable": {
+                          "name": "sum"
+                        }
+                      },
+                      "op": "Add",
+                      "right": {
+                        "Binary": {
+                          "left": {
+                            "Variable": {
+                              "name": "i"
+                            }
+                          },
+                          "op": "Mul",
+                          "right": {
+                            "Variable": {
+                              "name": "j"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "Assignment": {
+                  "target": {
+                    "Variable": {
+                      "name": "j"
+                    }
+                  },
+                  "value": {
+                    "Binary": {
+                      "left": {
+                        "Variable": {
+                          "name": "j"
+                        }
+                      },
+                      "op": "Add",
+                      "right": {
+                        "Literal": {
+                          "Int": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "Assignment": {
+            "target": {
+              "Variable": {
+                "name": "i"
+              }
+            },
+            "value": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "i"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Literal": {
+                    "Int": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "VarDecl": {
+      "name": "i",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "While": {
+      "condition": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "i"
+            }
+          },
+          "op": "Less",
+          "right": {
+            "Literal": {
+              "Int": 5
+            }
+          }
+        }
+      },
+      "body": [
+        {
+          "Assignment": {
+            "target": {
+              "Variable": {
+                "name": "i"
+              }
+            },
+            "value": {
+              "Binary": {
+                "left": {
+                  "Variable": {
+                    "name": "i"
+                  }
+                },
+                "op": "Add",
+                "right": {
+                  "Literal": {
+                    "Int": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

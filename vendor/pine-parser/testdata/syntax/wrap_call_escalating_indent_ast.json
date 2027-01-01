@@ -1,0 +1,34 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "f"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "a"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "b"
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  }
+]

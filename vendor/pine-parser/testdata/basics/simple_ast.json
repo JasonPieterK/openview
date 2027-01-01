@@ -1,0 +1,36 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "y",
+      "type_annotation": null,
+      "initializer": {
+        "Index": {
+          "expr": {
+            "Variable": {
+              "name": "close"
+            }
+          },
+          "index": {
+            "Literal": {
+              "Int": 1
+            }
+          },
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

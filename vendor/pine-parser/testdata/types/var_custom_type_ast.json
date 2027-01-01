@@ -1,0 +1,44 @@
+[
+  {
+    "VarDecl": {
+      "name": "l",
+      "type_annotation": "label",
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "label"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "args": [
+            {
+              "Named": {
+                "name": "x",
+                "value": {
+                  "Variable": {
+                    "name": "bar_index"
+                  }
+                }
+              }
+            },
+            {
+              "Named": {
+                "name": "y",
+                "value": {
+                  "Literal": "Na"
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

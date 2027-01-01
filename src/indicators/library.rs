@@ -1,5 +1,6 @@
+use super::inputs::{self, spec, Kind, Spec};
 use super::math::*;
-use super::structure;
+use super::{extra, structure};
 use super::{Indicator, Output, Plot, Style};
 use crate::core::Bar;
 
@@ -303,6 +304,47 @@ fn schaff(x: &[f64], len: usize, fast: usize, slow: usize) -> S {
     let k = smooth(stoch(&m, &m, &m, len));
     smooth(stoch(&k, &k, &k, len))
 }
+/// TradingView's "Moving average crossover": the script's settings and the two that its
+/// `timeframe` and `timeframe_gaps` add.
+pub const CROSS_SPECS: [Spec; 4] = [
+    spec("Settings", "Short MA length", Kind::Whole(1.0, 5000.0), 9.0),
+    spec("Settings", "Long MA length", Kind::Whole(1.0, 5000.0), 21.0),
+    spec("Calculation", "Timeframe", Kind::Timeframe, 0.0),
+    spec("Calculation", "Wait for timeframe closes", Kind::Switch, 1.0),
+];
+
+pub(super) fn crossover(b: &[Bar], p: &[f64], own: super::higher::Own) -> Output {
+    let (short, long, secs, wait) = (n(p[0]), n(p[1]), p[2] as i64, p[3] >= 0.5);
+    let chart = |values: [S; 3]| {
+        let [a, z, x] = values;
+        out(vec![line("Short MA", a), line("Long MA", z), Plot { name: "Cross", values: x, style: Style::Crosses }])
+    };
+    let lines = |c: &[f64]| {
+        let (a, z) = (sma(c, short), sma(c, long));
+        let mut x = nans(c.len());
+        for (i, _) in crate::overlays::crosses(&a, &z) {
+            x[i] = a[i];
+        }
+        [a, z, x]
+    };
+    if b.is_empty() || secs <= super::higher::step(b) {
+        return chart(lines(&px(b).c));
+    }
+    // A higher timeframe: each of its candles gives one value, on the chart candle that ends it.
+    let spans = super::higher::spans(b, secs, own);
+    let values = lines(&spans.iter().map(|s| s.bar.c).collect::<Vec<_>>());
+    chart(values.map(|v| {
+        let mut on = nans(b.len());
+        for (k, (s, v)) in spans.iter().zip(v).enumerate() {
+            // The running candle has no close yet.
+            if let Some((_, end)) = s.over.filter(|_| k + 1 < spans.len() || !wait) {
+                on[end] = v;
+            }
+        }
+        on
+    }))
+}
+
 macro_rules! ind {
     ($id:expr, $name:expr, $cat:expr, $ov:expr, [$($p:expr),*], $f:expr) => {
         Indicator { id: $id, name: $name, category: $cat, overlay: $ov, params: &[$($p),*], calc: $f }
@@ -316,10 +358,20 @@ const VO: &str = "Volume";
 const ST: &str = "Structure";
 const SS: &str = "Statistics";
 
+static SMC_PARAMS: [(&str, f64); super::luxalgo_smc::SPECS.len()] = inputs::params(&super::luxalgo_smc::SPECS);
+static MSB_PARAMS: [(&str, f64); super::msb::SPECS.len()] = inputs::params(&super::msb::SPECS);
+static FIB_PARAMS: [(&str, f64); super::auto_fib::SPECS.len()] = inputs::params(&super::auto_fib::SPECS);
+static CROSS_PARAMS: [(&str, f64); CROSS_SPECS.len()] = inputs::params(&CROSS_SPECS);
+
 pub static ALL: &[Indicator] = &[
     // ---- moving averages ----
-    ind!("sma", "Simple Moving Average", MA, true, [("Length", 20.0)], |b, p| one("SMA", sma(&px(b).c, n(p[0])))),
-    ind!("ema", "Exponential Moving Average", MA, true, [("Length", 20.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("sma", "Simple Moving Average", MA, true, [("Length", 9.0)], |b, p| one("SMA", sma(&px(b).c, n(p[0])))),
+    ind!("ema", "Exponential Moving Average", MA, true, [("Length", 9.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    // The person's four averages, each its own indicator in the list.
+    ind!("ema9", "Exponential Moving Average 9", MA, true, [("Length", 9.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema21", "Exponential Moving Average 21", MA, true, [("Length", 21.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema34", "Exponential Moving Average 34", MA, true, [("Length", 34.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
+    ind!("ema90", "Exponential Moving Average 90", MA, true, [("Length", 90.0)], |b, p| one("EMA", ema(&px(b).c, n(p[0])))),
     ind!("wma", "Weighted Moving Average", MA, true, [("Length", 20.0)], |b, p| one("WMA", wma(&px(b).c, n(p[0])))),
     ind!("rma", "Smoothed Moving Average (RMA)", MA, true, [("Length", 14.0)], |b, p| one("RMA", rma(&px(b).c, n(p[0])))),
     ind!("dema", "Double EMA", MA, true, [("Length", 20.0)], |b, p| one("DEMA", dema_of(&px(b).c, n(p[0])))),
@@ -436,10 +488,7 @@ pub static ALL: &[Indicator] = &[
         let c = px(b).c;
         out(vec![line("Fast", ema(&c, n(p[0]))), line("Slow", ema(&c, n(p[1])))])
     }),
-    ind!("sma_cross", "SMA Cross (Golden / Death)", MA, true, [("Fast", 50.0), ("Slow", 200.0)], |b, p| {
-        let c = px(b).c;
-        out(vec![line("Fast", sma(&c, n(p[0]))), line("Slow", sma(&c, n(p[1])))])
-    }),
+    Indicator { id: "sma_cross", name: "Moving average crossover", category: MA, overlay: true, params: &CROSS_PARAMS, calc: |b, p| crossover(b, p, &[]) },
     ind!("gmma", "Guppy Multiple Moving Average", MA, true, [], |b, _| {
         let c = px(b).c;
         let names = ["S3", "S5", "S8", "S10", "S12", "S15", "L30", "L35", "L40", "L45", "L50", "L60"];
@@ -615,11 +664,12 @@ pub static ALL: &[Indicator] = &[
         let m = ma(&r, n(p[1]), n(p[2]));
         lv(vec![line("RSI", r), line("RSI-based MA", m)], &[70.0, 50.0, 30.0])
     }),
-    ind!("stoch", "Stochastic", MO, false, [("%K", 14.0), ("Smooth", 3.0), ("%D", 3.0)], |b, p| {
+    // The owner's default is 5, 3, 3 (TradingView's own is 14, 1, 3).
+    ind!("stoch", "Stochastic", MO, false, [("%K length", 5.0), ("%K smoothing", 3.0), ("%D smoothing", 3.0)], |b, p| {
         let x = px(b);
         let k = sma(&stoch(&x.c, &x.h, &x.l, n(p[0])), n(p[1]));
         let d = sma(&k, n(p[2]));
-        lv(vec![line("%K", k), line("%D", d)], &[20.0, 80.0])
+        lv(vec![line("%K", k), line("%D", d)], &[20.0, 50.0, 80.0])
     }),
     ind!("stochf", "Stochastic Fast", MO, false, [("%K", 14.0), ("%D", 3.0)], |b, p| {
         let x = px(b);
@@ -1041,19 +1091,75 @@ pub static ALL: &[Indicator] = &[
         }))], &[20.0, 80.0])
     }),
     // ---- market structure ----
-    ind!("orderblocks", "Order Blocks", ST, true, [("Swing", 5.0), ("Show", 8.0)], |b, p| structure::order_blocks(b, n(p[0]), n(p[1]))),
-    ind!("fvg", "Fair Value Gaps", ST, true, [("Show", 12.0)], |b, p| structure::fair_value_gaps(b, n(p[0]))),
-    ind!("bos", "Break of Structure", ST, true, [("Swing", 5.0)], |b, p| structure::break_of_structure(b, n(p[0]))),
-    ind!("sr", "Support / Resistance", ST, true, [("Swing", 10.0), ("Show", 6.0)], |b, p| structure::support_resistance(b, n(p[0]), n(p[1]))),
+    Indicator { id: "smc", name: "Smart Money Concepts [LuxAlgo]", category: ST, overlay: true, params: &SMC_PARAMS, calc: |b, p| super::luxalgo_smc::output(b, p, &[]) },
+    // 1 Auto, 2 day, 3 week, 4 month, 5 year; anything else (an old layout's swing length) is Auto.
+    // Timeframe: 1 Auto, 2 Daily, 3 Weekly, 4 Monthly, 5 Yearly, 6 1H, 7 4H (see
+    // `structure::PIVOT_LOCKS`). The chart swaps in the locked timeframe's own candles where it
+    // has them (`pivots_locked`); here the chart's candles are grouped instead.
+    ind!("sr", "Support / Resistance (Pivot Points)", ST, true, [("Timeframe", 2.0), ("Pivots back", 15.0), ("Levels", 3.0), ("Rounding", 1.0), ("Show names", 1.0), ("Names side", 1.0), ("Names size", 1.0)], |b, p| {
+        let every = match n(p[0]) { k @ 2..=7 => k - 1, _ => 0 };
+        // Rounding: 1 to cents like a hand-kept sheet, 2 none (TradingView).
+        structure::pivots_chart(b, every, n(p[1]), n(p[2]), p[3] < 1.5)
+    }),
+    Indicator { id: "msb_ob", name: "Market Structure Break & Order Block", category: ST, overlay: true, params: &MSB_PARAMS, calc: |b, p| super::msb::output(b, p) },
     ind!("swings", "Swing Highs / Lows", ST, true, [("Swing", 5.0)], |b, p| structure::swings(b, n(p[0]))),
     ind!("fractals", "Williams Fractals", ST, true, [], |b, _| structure::swings(b, 2)),
     ind!("zigzag", "Zig Zag", ST, true, [("Deviation %", 1.0)], |b, p| structure::zigzag(b, p[0])),
-    ind!("autofib", "Auto Fibonacci", ST, true, [("Lookback", 150.0)], |b, p| structure::auto_fib(b, n(p[0]))),
+    Indicator { id: "autofib", name: "Auto fib retracement", category: ST, overlay: true, params: &FIB_PARAMS, calc: |b, p| super::auto_fib::output(b, p, false) },
+    Indicator { id: "autofib_ext", name: "Auto Fibonacci Extension", category: ST, overlay: true, params: &FIB_PARAMS, calc: |b, p| super::auto_fib::output(b, p, true) },
     ind!("pivots", "Pivot Points (standard)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Standard)),
     ind!("pivots_fib", "Pivot Points (Fibonacci)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Fibonacci)),
     ind!("pivots_cam", "Pivot Points (Camarilla)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Camarilla)),
     ind!("pivots_woodie", "Pivot Points (Woodie)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::Woodie)),
     ind!("pivots_dm", "Pivot Points (DeMark)", ST, true, [], |b, _| structure::pivots(b, structure::Pivot::DeMark)),
+    ind!("sinwma", "Sine Weighted Moving Average", MA, true, [("Length", 14.0)], |b, p| extra::sinwma(b, n(p[0]))),
+    ind!("swma", "Symmetric Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::swma(b, n(p[0]))),
+    ind!("pwma", "Pascal Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::pwma(b, n(p[0]))),
+    ind!("fwma", "Fibonacci Weighted Moving Average", MA, true, [("Length", 10.0)], |b, p| extra::fwma(b, n(p[0]))),
+    ind!("ssf", "Super Smoother (Ehlers)", MA, true, [("Length", 10.0)], |b, p| extra::ssf(b, n(p[0]))),
+    ind!("jma", "Jurik Moving Average", MA, true, [("Length", 7.0), ("Phase", 0.0)], |b, p| extra::jma(b, n(p[0]), p[1])),
+    ind!("mama", "MESA Adaptive Moving Average", MA, true, [("Fast limit", 0.5), ("Slow limit", 0.05)], |b, p| extra::mama(b, p[0], p[1])),
+    ind!("ht_trendline", "Hilbert Instantaneous Trendline", TR, true, [], |b, _| extra::ht_trendline(b)),
+    ind!("ht_trendmode", "Hilbert Trend or Cycle Mode", TR, false, [], |b, _| extra::ht_trendmode(b)),
+    ind!("ttm_trend", "TTM Trend", TR, false, [("Length", 6.0)], |b, p| extra::ttm_trend(b, n(p[0]))),
+    ind!("avwap", "Anchored VWAP (calendar)", TR, true, [("Months", 1.0)], |b, p| extra::avwap(b, n(p[0]))),
+    ind!("kdj", "KDJ", MO, false, [("Length", 9.0), ("Smoothing", 3.0)], |b, p| extra::kdj(b, n(p[0]), n(p[1]))),
+    ind!("pgo", "Pretty Good Oscillator", MO, false, [("Length", 14.0)], |b, p| extra::pgo(b, n(p[0]))),
+    ind!("cg", "Center of Gravity", MO, false, [("Length", 10.0)], |b, p| extra::cg(b, n(p[0]))),
+    ind!("inertia", "Inertia", MO, false, [("Length", 20.0), ("RVI length", 14.0)], |b, p| {
+        let c = px(b).c;
+        let len = n(p[1]);
+        let sd = map(&stdev(&c, len), |v| v * (len as f64 / (len.max(2) - 1) as f64).sqrt());
+        let d = change(&c, 1);
+        let up = ema(&zip(&d, &sd, |d, s| if d.is_nan() || s.is_nan() { NAN } else if d > 0.0 { s } else { 0.0 }), len);
+        let dn = ema(&zip(&d, &sd, |d, s| if d.is_nan() || s.is_nan() { NAN } else if d < 0.0 { s } else { 0.0 }), len);
+        let rvi = zip(&up, &dn, |u, d| if u + d == 0.0 { 50.0 } else { 100.0 * u / (u + d) });
+        lv(vec![line("Inertia", linreg(&rvi, n(p[0]), 0.0))], &[50.0])
+    }),
+    ind!("cfo", "Forecast Oscillator", MO, false, [("Length", 9.0)], |b, p| extra::cfo(b, n(p[0]))),
+    ind!("cti", "Correlation Trend Indicator", MO, false, [("Length", 12.0)], |b, p| extra::cti(b, n(p[0]))),
+    ind!("brar", "BRAR", MO, false, [("Length", 26.0)], |b, p| extra::brar(b, n(p[0]))),
+    ind!("qstick", "Qstick", MO, false, [("Length", 10.0)], |b, p| extra::qstick(b, n(p[0]))),
+    ind!("rsx", "Jurik RSX", MO, false, [("Length", 14.0)], |b, p| extra::rsx(b, n(p[0]))),
+    ind!("accbands", "Acceleration Bands", VT, true, [("Length", 20.0), ("Multiplier", 4.0)], |b, p| extra::accbands(b, n(p[0]), p[1])),
+    ind!("thermo", "Elder Thermometer", VT, false, [("Length", 20.0)], |b, p| extra::thermo(b, n(p[0]))),
+    ind!("pdist", "Price Distance", VT, false, [], |b, _| extra::pdist(b)),
+    ind!("pvol", "Price Volume", VO, false, [], |b, _| extra::pvol(b)),
+    ind!("pvr", "Price Volume Rank", VO, false, [], |b, _| extra::pvr(b)),
+    ind!("aobv", "Archer On Balance Volume", VO, false, [("Fast", 4.0), ("Slow", 12.0)], |b, p| extra::aobv(b, n(p[0]), n(p[1]))),
+    ind!("ht_dcperiod", "Hilbert Dominant Cycle Period", SS, false, [], |b, _| extra::ht_dcperiod(b)),
+    ind!("ht_dcphase", "Hilbert Dominant Cycle Phase", SS, false, [], |b, _| extra::ht_dcphase(b)),
+    ind!("ht_sine", "Hilbert Sine Wave", SS, false, [], |b, _| extra::ht_sine(b)),
+    ind!("ht_phasor", "Hilbert Phasor", SS, false, [], |b, _| extra::ht_phasor(b)),
+    ind!("kurtosis", "Kurtosis", SS, false, [("Length", 30.0)], |b, p| extra::kurtosis(b, n(p[0]))),
+    ind!("skew", "Skew", SS, false, [("Length", 30.0)], |b, p| extra::skew(b, n(p[0]))),
+    ind!("mad", "Mean Absolute Deviation", SS, false, [("Length", 30.0)], |b, p| extra::mad(b, n(p[0]))),
+    ind!("rolling_median", "Rolling Median", SS, true, [("Length", 30.0)], |b, p| extra::quantile(b, n(p[0]), 0.5, "Median")),
+    ind!("quantile", "Rolling Quantile", SS, true, [("Length", 30.0), ("Quantile", 0.75)], |b, p| extra::quantile(b, n(p[0]), p[1], "Quantile")),
+    ind!("entropy", "Entropy", SS, false, [("Length", 10.0)], |b, p| extra::entropy(b, n(p[0]))),
+    ind!("log_return", "Log Return", SS, false, [("Length", 1.0)], |b, p| extra::log_return(b, n(p[0]))),
+    ind!("pct_return", "Percent Return", SS, false, [("Length", 1.0)], |b, p| extra::percent_return(b, n(p[0]))),
+    ind!("drawdown", "Drawdown", SS, false, [], |b, _| extra::drawdown(b)),
 ];
 
 fn volume_index(b: &[Bar], signal: usize, rising: bool) -> Output {

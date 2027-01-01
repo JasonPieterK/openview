@@ -1,0 +1,95 @@
+[
+  {
+    "VarDecl": {
+      "name": "result",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Literal": {
+                  "String": "Hello"
+                }
+              },
+              "op": "Add",
+              "right": {
+                "Literal": {
+                  "String": " World"
+                }
+              }
+            }
+          },
+          "op": "Add",
+          "right": {
+            "Literal": {
+              "String": " Test"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "value",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Literal": {
+                  "Int": 10
+                }
+              },
+              "op": "Add",
+              "right": {
+                "Literal": {
+                  "Int": 20
+                }
+              }
+            }
+          },
+          "op": "Add",
+          "right": {
+            "Literal": {
+              "Int": 30
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "text",
+      "type_annotation": null,
+      "initializer": {
+        "Binary": {
+          "left": {
+            "Binary": {
+              "left": {
+                "Literal": {
+                  "String": "Line 1"
+                }
+              },
+              "op": "Add",
+              "right": {
+                "Literal": {
+                  "String": "\nLine 2"
+                }
+              }
+            }
+          },
+          "op": "Add",
+          "right": {
+            "Literal": {
+              "String": "\nLine 3"
+            }
+          }
+        }
+      }
+    }
+  }
+]

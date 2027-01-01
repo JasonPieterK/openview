@@ -1,6 +1,6 @@
 # OpenView: guide for agents
 
-OpenView is a free, open source (MIT) app for Windows that joins market charts with MetaTrader 5 trading. It can send market orders through the person's own MetaTrader 5. Trading is risky: you can lose money. Try a demo account first. Not financial advice. Published and developed by Jason.
+OpenView is a free, open source (MIT) app for Windows that joins market charts with MetaTrader 5 trading. It can send market, limit and stop orders through the person's own MetaTrader 5. Trading is risky: you can lose money. Try a demo account first. Not financial advice. Published and developed by Jason.
 
 ## Download
 
@@ -43,20 +43,35 @@ claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --
 2. Start OpenView. It finds MetaTrader by itself and shows "MT5: Live". There is no Expert Advisor to install.
 3. To send orders, the person presses **Algo Trading** in MetaTrader's top bar.
 
-An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify). The MetaTrader link was not yet tested against a live terminal.
+An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify), `pending` (limit and stop orders) and `positions` (many at once). The MetaTrader link was not yet tested against a live terminal.
+
+## More in the app
+
+- Orders: market, limit and stop orders through MetaTrader 5, from the ticket beside the chart.
+- Replay video (Windows): turn closed trades into a video, three styles, tall or wide. Made on the computer; nothing is uploaded.
+- Second currency: balance and profit also show in any of 158 currencies.
+- MetaTrader accounts: change between the accounts MetaTrader has logged in to.
+- Child lock: a PIN for the whole app, or only for trading.
 
 ## Read the chart
 
 | Tool | What it does |
 | --- | --- |
-| `get_chart` | Symbol, price, candles (default 40, max 1000), indicator values, zones, levels, signals, alerts. Times are UTC |
-| `set_chart` | `symbol`, `source` (binance or mt5), `timeframe` (1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M), `type`, `layout` (1, 2, 4), `log`, `percent`, `bars`, `compare`, `pane` |
-| `indicators` | `action`: list, catalog, add, set, remove, clear. 12 per chart |
+| `get_chart` | Symbol, price, candles (default 40, max 1000), indicator values, zones, levels, alerts. Times are UTC |
+| `set_chart` | `symbol`, `source` (binance or mt5), `timeframe` (1m 3m 5m 15m 30m 1H 2H 4H 6H 12H 1D 1W 1M), `type`, `layout` (1, 2, 4), `log`, `percent`, `bars`, `pane` |
+| `indicators` | `action`: list, catalog, add, set, remove, clear. |
 | `create_indicator` | Your own lines from formulas |
-| `draw` | add, list, remove, clear. A point is [time, price] |
+| `draw` | add, list, remove, clear. A point is [time, price]. `color` sets the colour of any drawing; Highlight colours the full width between two prices |
 | `alerts` | add, list, remove price alerts |
 | `settings` | Read with no patch, change with a patch |
 | `replay` | start, step, play, pause, exit |
+| `screenshot` | A picture of the window. Refused while the Account window is open |
+| `candles` | Candles and swing points of any symbol and timeframe, screen unchanged |
+| `symbols`, `watchlist` | Find a symbol, its lot sizes and spread; prices of the watch list |
+| `news` | Economic calendar |
+| `indicator_history`, `go_to` | Past indicator values; scroll to a time |
+| `backtest` | Run a Pine `strategy()` on the chart's candles |
+| `risk_size`, `trade_plan` | Lots for a set risk; draw entry, stop and target (sends no order) |
 | `my_setup`, `undo` | Apply the daily setup. Undo your last change |
 
 ## Read the indicators
@@ -66,14 +81,13 @@ An agent can trade only if the person ticks **Also let it trade in MetaTrader** 
 3. Call `get_chart`. State the value with symbol, timeframe and time.
 4. Say what the value is before what it may mean. Do not give buy or sell advice.
 
-OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly data about half reached the first target before the stop.
-
-## All 142 indicators
+## All 185 indicators
 
 | id | Name | Default settings | How to read |
 | --- | --- | --- | --- |
-| `sma` | Simple Moving Average | Length 20 | Plain average of price. Above a rising line: trend up. |
-| `ema` | Exponential Moving Average | Length 20 | Average weighted to recent bars; turns sooner than SMA. |
+| `sma` | Simple Moving Average | Length 9 | Plain average of price. Above a rising line: trend up. |
+| `ema` | Exponential Moving Average | Length 9 | Average weighted to recent bars; turns sooner than SMA. |
+| `ema9`, `ema21`, `ema34`, `ema90` | EMA 9, EMA 21, EMA 34, EMA 90 | Length 9, 21, 34, 90 | The same average at four lengths, each its own indicator. |
 | `wma` | Weighted Moving Average | Length 20 | Linear weighted average; between SMA and EMA in speed. |
 | `rma` | Smoothed Moving Average (RMA) | Length 14 | Slow smoothing, the one inside RSI and ATR. |
 | `dema` | Double EMA | Length 20 | EMA with less lag; more false turns. |
@@ -91,7 +105,7 @@ OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly d
 | `frama` | Fractal Adaptive Moving Average | Length 16 | Speeds up when price moves in clean swings. |
 | `ma_ribbon` | Moving Average Ribbon | Start 20, Step 20 | Several averages; fanned out: trend. Tangled: no trend. |
 | `ema_cross` | EMA Cross | Fast 9, Slow 21 | Fast crossing above slow: turn up, below: turn down. |
-| `sma_cross` | SMA Cross (Golden / Death) | Fast 50, Slow 200 | 50/200 cross: golden (up) or death (down); late by design. |
+| `sma_cross` | Moving average crossover | Short 9, Long 21 | TradingView's script: marks where the short SMA crosses the long one, also on a higher timeframe. 50/200 gives the golden and death cross. |
 | `gmma` | Guppy Multiple Moving Average | none | Two groups of averages; groups apart and parallel: strong trend. |
 | `alligator` | Williams Alligator | Jaw 13, Teeth 8, Lips 5 | Three shifted averages; intertwined: asleep, spread: trending. |
 | `midpoint` | Midpoint | Length 14 | Middle of the highest and lowest close. |
@@ -124,7 +138,7 @@ OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly d
 | `mass` | Mass Index | Length 25 | Range expansion; a rise above 27 then fall below 26.5 warns of a reversal. |
 | `vhf` | Vertical Horizontal Filter | Length 28 | High: trending. Low: sideways. |
 | `rsi` | Relative Strength Index | Length 14 | Above 70 high, below 30 low; can stay there in strong trends. |
-| `stoch` | Stochastic | %K 14, Smooth 3, %D 3 | Close within the recent range; above 80 high, below 20 low. |
+| `stoch` | Stochastic | %K 14, Smooth 1, %D 3 | Close within the recent range; above 80 high, below 20 low. |
 | `stochf` | Stochastic Fast | %K 14, %D 3 | Unsmoothed Stochastic; faster and noisier. |
 | `stochrsi` | Stochastic RSI | RSI length 14, Stoch length 14, K 3, D 3 | Stochastic of RSI; very sensitive. |
 | `macd` | MACD | Fast 12, Slow 26, Signal 9 | Line over signal and above zero: momentum up. |
@@ -201,19 +215,58 @@ OpenView Signals use closed candles only. On past GOOG daily and EURUSD hourly d
 | `er` | Efficiency Ratio | Length 10 | Near 1: clean move. Near 0: noise. |
 | `correl` | Correlation (close vs volume) | Length 20 | How closely volume moves with price, -1 to 1. |
 | `percentrank` | Percent Rank | Length 100 | Share of past values below the current one. |
-| `orderblocks` | Order Blocks | Swing 5, Show 8 | Boxes where strong moves began; price may react. Old boxes can change. |
-| `fvg` | Fair Value Gaps | Show 12 | Gaps left by fast moves; often revisited. |
-| `bos` | Break of Structure | Swing 5 | Close past the last swing: trend continues. |
-| `sr` | Support / Resistance | Swing 10, Show 6 | Levels where price turned before. |
+| `smc` | Smart Money Concepts [LuxAlgo] | As the script: internal and swing structure, 5 internal order blocks, equal highs and lows, strong and weak high and low | LuxAlgo's script with all its settings: BOS and CHoCH, order blocks, EQH / EQL, fair value gaps, daily, weekly and monthly highs and lows, premium and discount zones, swing points, coloured candles. |
+| `sr` | Support / Resistance (Pivot Points) | Timeframe 1 (Auto), Pivots back 15 | TradingView's Pivot Points Standard: P, R1 to R5, S1 to S5 from the previous day, week or month. |
+| `msb_ob` | Market Structure Break & Order Block | ZigZag Length 9, Fib Factor 0.33 | EmreKb's script with all its settings: MSB lines where structure breaks, with order, breaker and mitigation blocks. |
 | `swings` | Swing Highs / Lows | Swing 5 | Marks swing highs and lows; confirmed only after later bars. |
 | `fractals` | Williams Fractals | none | Five-bar turning points; confirmed two bars late. |
 | `zigzag` | Zig Zag | Deviation % 1 | Joins swings; the last leg can move. |
-| `autofib` | Auto Fibonacci | Lookback 150 | Fibonacci levels on the last big swing. |
+| `autofib` | Auto fib retracement | Deviation 3, Depth 10, Extend Right | TradingView's script with all its settings: 22 levels, each with its switch, value and colour, on the last zigzag swing. |
+| `autofib_ext` | Auto Fibonacci Extension | Deviation 3, Depth 10, Extend Right | Targets measured from the last three swing points; the same settings. |
 | `pivots` | Pivot Points (standard) | none | Levels from the previous period; above pivot leans up. |
 | `pivots_fib` | Pivot Points (Fibonacci) | none | Pivot with Fibonacci-spaced levels. |
 | `pivots_cam` | Pivot Points (Camarilla) | none | Tight levels near the previous close. |
 | `pivots_woodie` | Pivot Points (Woodie) | none | Pivot that weights the close more. |
 | `pivots_dm` | Pivot Points (DeMark) | none | One high and low estimate from the previous bar shape. |
+| `sinwma` | Sine Weighted Moving Average | Length 14 | Weights follow a sine curve; the middle bars count most. |
+| `swma` | Symmetric Weighted Moving Average | Length 10 | Triangle weights; smooth, a little late. |
+| `pwma` | Pascal Weighted Moving Average | Length 10 | Weights from Pascal's triangle; very smooth. |
+| `fwma` | Fibonacci Weighted Moving Average | Length 10 | Fibonacci weights; recent bars count far more. |
+| `ssf` | Super Smoother (Ehlers) | Length 10 | Removes noise with little lag. |
+| `jma` | Jurik Moving Average | Length 7, Phase 0 | Smooth and fast; phase trades lag for overshoot. |
+| `mama` | MESA Adaptive Moving Average | Fast limit 0.5, Slow limit 0.05 | MAMA above FAMA: up. Crosses mark turns. |
+| `ht_trendline` | Hilbert Instantaneous Trendline | none | Trend line matched to the current cycle. |
+| `ht_trendmode` | Hilbert Trend or Cycle Mode | none | 1: trending. 0: moving in cycles. |
+| `ttm_trend` | TTM Trend | Length 6 | +1: close above the recent average price, -1: below. |
+| `avwap` | Anchored VWAP (calendar) | Months 1 | Average paid price since the month, quarter or year began. |
+| `kdj` | KDJ | Length 9, Smoothing 3 | Stochastic with a fast J line; over 80 hot, under 20 cold. |
+| `pgo` | Pretty Good Oscillator | Length 14 | Distance from average in ATRs; beyond 3 or -3 is strong. |
+| `inertia` | Inertia | Length 20, RVI length 14 | Over 50: upward drive, under 50: downward. |
+| `cg` | Center of Gravity | Length 10 | Early turning points. |
+| `cfo` | Forecast Oscillator | Length 9 | Price above (+) or below (-) its straight-line forecast. |
+| `cti` | Correlation Trend Indicator | Length 12 | +1: clean rise, -1: clean fall, near 0: no trend. |
+| `brar` | BRAR | Length 26 | Buying and selling pressure; 100 is balanced. |
+| `qstick` | Qstick | Length 10 | Average candle body; above 0: mostly rising candles. |
+| `rsx` | Jurik RSX | Length 14 | A much smoother RSI. |
+| `accbands` | Acceleration Bands | Length 20, Multiplier 4 | A close outside a band shows acceleration. |
+| `thermo` | Elder Thermometer | Length 20 | How far today reaches beyond yesterday. |
+| `pdist` | Price Distance | none | Distance price travelled in each bar. |
+| `pvol` | Price Volume | none | Price times volume per bar. |
+| `pvr` | Price Volume Rank | none | 1 both up, 4 both down. |
+| `aobv` | Archer On Balance Volume | Fast 4, Slow 12 | OBV with a fast and a slow average. |
+| `ht_dcperiod` | Hilbert Dominant Cycle Period | none | Length of the current price cycle in bars. |
+| `ht_dcphase` | Hilbert Dominant Cycle Phase | none | Where price is inside the cycle, in degrees. |
+| `ht_sine` | Hilbert Sine Wave | none | Crosses mark turns when price is cycling. |
+| `ht_phasor` | Hilbert Phasor | none | The two parts of the cycle signal. |
+| `kurtosis` | Kurtosis | Length 30 | High: rare large moves in the window. |
+| `skew` | Skew | Length 30 | Which side the outlying prices lie on. |
+| `mad` | Mean Absolute Deviation | Length 30 | Average distance from the mean. |
+| `rolling_median` | Rolling Median | Length 30 | Middle price of the window. |
+| `quantile` | Rolling Quantile | Length 30, Quantile 0.75 | Price below which that share of the window lies. |
+| `entropy` | Entropy | Length 10 | How evenly price is spread over the window. |
+| `log_return` | Log Return | Length 1 | Change as a logarithm. |
+| `pct_return` | Percent Return | Length 1 | Change in percent. |
+| `drawdown` | Drawdown | none | Percent below the highest close so far. |
 
 ## Errors and debugging
 
@@ -226,7 +279,6 @@ Each error says what happened, how to fix it, and a code such as [OV-401]. The f
 | wrong token | Restart OpenView and your session |
 | OpenView did not answer | Wait, then retry once. Then restart the app |
 | unknown id; use action catalog | Search the catalog |
-| the chart already has 12 indicators | Remove one first |
 | unknown tool | Restart your session so the tool list reloads |
 
 | Symptom | Check |
@@ -244,8 +296,8 @@ Before running the setup file, and before any change they did not ask for.
 
 ## Never
 
-Trade without the person asking for that exact order. Turn off antivirus or SmartScreen. Ask for broker passwords. Read or send `agent.json`: it holds the local token.
+Trade without the person asking for that exact order. Turn off antivirus or SmartScreen. Ask for broker passwords. Read or send `agent.json` or `account.json`: they hold private tokens.
 
 ## Uninstall
 
-Windows Settings, Apps, OpenView, Uninstall. Settings stay in `%APPDATA%\OpenView`.
+Windows Settings, Apps, OpenView, Uninstall. It removes the app and everything it saved, including settings in `%APPDATA%\OpenView`. Updating over an old version keeps them.

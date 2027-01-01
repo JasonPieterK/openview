@@ -1,0 +1,38 @@
+[
+  {
+    "VarDecl": {
+      "name": "counter",
+      "type_annotation": "int",
+      "initializer": {
+        "Literal": {
+          "Int": 0
+        }
+      },
+      "var_kind": "Varip"
+    }
+  },
+  {
+    "Assignment": {
+      "target": {
+        "Variable": {
+          "name": "counter"
+        }
+      },
+      "value": {
+        "Binary": {
+          "left": {
+            "Variable": {
+              "name": "counter"
+            }
+          },
+          "op": "Add",
+          "right": {
+            "Literal": {
+              "Int": 1
+            }
+          }
+        }
+      }
+    }
+  }
+]

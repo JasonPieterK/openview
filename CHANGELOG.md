@@ -1,5 +1,169 @@
 # Changelog
 
+## Unreleased
+- Wide symbol picker with a chart preview; wide Indicators with a short description and preview; a live chart under short Settings pages.
+- Layout menu: one, two or four charts and saved layouts as picture tiles. Multi-chart is back.
+- The empty positions panel folds to its tab row; an empty Closed tab says why.
+- The PIN card frosts the window, and a wrong PIN shakes the dots. First run: a chart preview on step one and currencies in columns.
+- Phones: the menu and timeframes open as sheets that drag down to close.
+- Quieter top bar and status bar; News in three columns; plain installer errors.
+- Motion: sliding first-run steps, price flashes and rolling digits, a light and dark cross-fade, stacked messages, a draining Undo line, an alert pulse, installer fades and more. Windows "Animation effects" off stops movement.
+- Fixed: wide popups opening in the top left corner; one Escape closes News and Settings.
+- Popups are frosted glass (the second of three strengths), the first run too.
+- First run: wide, with pictures of each mode, theme and candle look, indicators to tick, and only your broker's own symbols. Enter presses Next.
+- Your computer's currency is first in the currency list.
+- Closed lists one row a trade, with a box to tick for Replay video.
+- Replay video: a preview that plays, a picture of each style, many trades as one video, a progress bar and Stop.
+- The installer shows a progress bar of the files written.
+- The Alerts button left the toolbar; alerts are in Settings, Alerts, and on the chart's right-click menu.
+- Every account but the one in use can be taken off the list at once.
+- Replay videos of closed trades (Windows): pick trades, style, tall or wide, colors, timeframe, averages, labels and extras. No AI, nothing is uploaded. Made by the script from tradereport.
+- Sign in and sign up are on Settings, Account itself, not on a page over the app.
+- The installer is one card: Install, and OpenView opens. The setup under it is the same, so updates and the uninstaller are unchanged.
+- A first run of six short, skippable steps: name, look, currency, chart, trading, child lock. Run it again from Settings.
+- The second currency can be any of 158, searched by name, with flags; amounts have each currency's own decimals.
+- A message and sound 15 minutes before a big release for the chart or an open trade (Settings, Events; on by default).
+- A press on a chart tag's cross closes or removes, and no longer drags the line under it. A click never sets a stop.
+- A stop that was not sent says so; a broker's refusal stays on screen with its reason and the least distance.
+- Chart tags stand in one column: Buy or Sell, SL, TP, with plain lot sizes. Reverse left the chart.
+- The Home screen and multi-chart are gone. A saved multi-chart layout opens as one chart.
+- All / Average stands beside My setup; Replay is in the chart's right-click menu.
+- Right-click a position, order or deal for its actions.
+- Averages have full names and the ready lengths add at once; Simple Moving Average and Auto Fibonacci Extension start in the Archive, which has folders.
+- MetaTrader accounts can be taken off the list, and refused ones leave it.
+- Popups are glass over what is behind them (they photographed themselves before).
+- One button for each job: panels keep only their fold arrow (Settings, Layout, takes one off the screen); one Alert button holds new and waiting alerts; light and dark, and your account, are in Settings; the A and L buttons left the price scale (right click it, or Alt+L).
+- Messages are frosted glass like dialogs and menus. Settings, Appearance, Reduce transparency makes all of them solid.
+- Settings is one list: Chart, Trading, App and You, with MetaTrader and Child lock on pages of their own.
+- Home is new: your accounts with their last balance, equity, the last 7 days, what your stops would leave, room to the daily loss limit, the next big release, open trades by symbol and the alerts closest to firing. The watchlist and positions panels stay with the chart.
+- The order ticket now stands beside the chart and the watchlist at the right edge.
+- The All / Average switch moved from the positions panel to the top bar. It now rules both the chart lines and the positions table.
+- The Log and % buttons left the top bar. Both scales are in Settings, Scales, and on Alt+L and Alt+P.
+- Replay no longer starts on the newest candle, where it could only hold the chart still; Play at the end goes back and plays.
+- Indicators, News, Settings and the other boxes open in the middle of the screen, and can be dragged by their top.
+- An indicator with inputs asks for them first and is added with Add.
+- The account box lists the accounts MetaTrader has logged in to, under their servers, as its Navigator does; press one to change. Typing a new account and password is gone.
+- The child lock can hold the whole app or only trading (Settings): charts stay in use, orders, stops, one-click, limits and the MetaTrader account ask for the PIN.
+- The zoom and scroll buttons on the chart show only on touch. Reset view: double click the time axis, or Alt+R.
+- The Compare feature is gone. Animations are always on.
+- The second currency is set in General, and shows with room: 20.00  ≈ Rp 369,660.
+- Watchlist: pin any symbol (gold, bitcoin and oil start pinned), drag to reorder, drag to the top to pin, and make folders.
+- Pivot level names are small, stand above their line at the right and no longer cut it. Side and size are in the indicator's inputs.
+- The 1 tick chart is a price line instead of tiny dashes.
+- Stop loss and take profit tags on the chart are smooth and rounded.
+- Stop loss and take profit lines follow the pointer anywhere while dragged, past the price too, with the scale held still. They stay where you drop them while the order is confirmed or answered; the broker's refusal says why.
+- Child lock: the whole app is blurred, with one Unlock button. The PIN has 6 digits; an older PIN still unlocks and is then replaced. "Forgot PIN?" shows how to start again.
+- The sell, lots and buy box on the chart is gone: the order ticket at the right has them, now with 0.1, 0.5 and 1 lot one press away. Buy and sell are also in the chart's right-click menu.
+- One-click form: picking it in the order ticket turns one-click on (after the warning); picking another form turns it off.
+- Popups can be dragged by their top, and let a little more of the window show through.
+- Setup: when OpenView is running, also with no window (an agent can start it so), a page says so and has a Force close button.
+- Second currency: Settings, OpenView, Appearance, "Second currency". Balance, equity, profit, positions, closed trades, stops and targets also show in it (for example IDR beside USD), at the day's rate from frankfurter.dev or at your own.
+- Change the MetaTrader account from the app (the arrows button in the positions panel, or MetaTrader account in the phone's menu). OpenView keeps account numbers and server names, never passwords.
+- Phone: with Send my money and trades on the PC, the phone shows the account and its trades, read only. With Phone can switch account, the phone can ask the PC to change to an account the PC has been on.
+- Layered trades: the chart draws the average of each side, or every trade (the two sheet buttons in the top bar, Settings, Trading, or the phone's menu).
+- Lighter: prices that come together share a frame, about 15 a second at the most, and what you do still moves at the screen's full rate. The colour a price leaves in the watchlist no longer keeps the window drawing. No price waits longer than about a tenth of a second, answers to orders are shown at once.
+- Lighter MetaTrader link: far fewer questions to the terminal, one helper that sends orders in place of four, and the others only while you have several trades and use the window, or Auto close or an agent may act. With no terminal open the history helper sleeps.
+- Windows: OpenView loads DirectX alone, on the graphics chip of your screen, and in small blocks of memory. `WGPU_BACKEND` and `WGPU_POWER_PREF` still choose another.
+- Everything moves now, short and without bounce: menus, lists, tooltips and boxes grow from where you pressed and fade as they close, side windows slide in from the right and phone sheets from the bottom, the mark of a tab or segmented control slides to the new choice, pages and forms change with a small slide, folding panels and panes glide, table rows clear, close up and fade, ticks are drawn, and buttons answer the pointer and give under a press. What a key does stays instant, and so do prices. Settings > OpenView > Appearance > Animations switches it all off.
+- Settings > OpenView > General has two switches for MetaTrader 5. Trading off: no order leaves OpenView by any way, also not from an agent or Auto close. Charts off: no MT5 candles or prices for charts. Both off: OpenView does not run its MetaTrader helpers at all.
+- Child lock: the padlock at the bottom (in the menu on a phone) locks OpenView with a PIN. Charts stay live and nothing else works until the PIN is typed, also after a restart. An agent may then only read. Auto close goes on. Only a salted hash of the PIN is kept, in `lock.json`; wrong tries have to wait longer and longer.
+- Releases can be published without an Android APK.
+- Positions panel: tabs Open, Pending and Closed with their counts. Open shows one row for each symbol and side (total lots, average price, price now, T/P, S/L, swap, P/L) or, with the second of the two sheet buttons, every trade. The pencil opens one box for take profit and stop loss with − and +, typed as price, pips, money or percent, what each is worth in money and as a share of the balance, and "Modify all": one press for every trade of the group. The three dots hold the actions on many positions (breakeven, half, reverse, close winners, losers or all, auto close).
+- Chart: one line for each side at its average price, with lots, result and a close button on its tag. Dotted SL and TP tags beside it pull out a stop loss or a take profit for all trades of that side; once set each has its own line and tag: drag to move it, x to take it off. Point at the lots to see and close each trade.
+- Order ticket at the right of the chart, which folds and closes like the watchlist and is a sheet on a phone. Regular form: pick Sell or Buy, market or pending (limit or stop by itself), volume, take profit, stop loss and deviation, then confirm. One-click form. Risk calculator: the money or share of the balance you may lose and the stop loss give the lots. Fees (the spread), leverage and the margin MetaTrader works out are shown before you confirm, and the order's lines on the chart.
+- Deviation is sent with market orders; before it was always 20 points, which stays the standard.
+- Settings, Trading: colours for buy (blue) and sell (red), used by every order button, position and line.
+- Settings is TradingView's window: Symbol, Status line, Scales and lines, Canvas, Trading, Alerts and Events, with a Template menu, Cancel (everything as it was when the window opened) and Ok. The app's own pages are under OpenView. New: candle body, border and wick each with switch, colours and opacity; precision; 38 time zones; solid or gradient background; both grids, cursor lines, pane separators, watermark words, scale text and lines; margins; bid, ask, high, low, previous close and indicator labels with name, value and line; price scale left or right, locked price to bar ratio, date and hour formats; navigation and pane buttons; the plus button at the pointer's price; session breaks and economic events on the chart.
+- The chart's standard colours are those TradingView settings: purple and red candles. Whoever chose colours of their own or another theme keeps the look. The template "TradingView, white" gives the white chart in the dark app too.
+- Waiting limit and stop orders show on the chart: drag one to another price, across the price it can turn from limit to stop, or cancel it. A position has a Reverse button beside Close. Trades done can be marked on the chart.
+- Order and alert sounds have their own switch, loudness and choice of six sounds.
+- MetaTrader charts read their times and the countdown right when the broker's clock is ahead of UTC.
+- "Smart Money Concepts [LuxAlgo]" is now LuxAlgo's script with every setting and default it has on TradingView: modes, colours, label sizes, confluence filter, swing points, strong and weak highs and lows, order blocks, equal highs and lows, gaps on any timeframe, daily, weekly and monthly highs and lows, premium and discount zones, coloured candles. It replaces Smart Money Concept, Break of Structure, Order Blocks and Fair Value Gaps; charts that had them keep what they showed. The script may not be used commercially (CC BY-NC-SA 4.0), so neither may OpenView with it.
+- "Market Structure Break & Order Block", "Moving average crossover" and "Auto fib retracement" have the names, settings and defaults of their TradingView scripts, all colours and 22 Fibonacci levels included. Charts that had them keep their look; "Reset to defaults" gives the script's.
+- The "Structure and zones" window is gone. Its parts are in the settings of the indicators they belong to; the watermark is in Settings, Canvas; the chart's Fill / Lines button is "Fill between the lines" in the Fibonacci settings.
+- Support / Resistance: support, resistance and the pivot each have their own switch, colour and line under Style. Levels typed by hand replace its own.
+- Indicators: EMA 9, EMA 21, EMA 34 and EMA 90 are four indicators in the list. Auto Fibonacci Extension can be starred. Volume starts in the Archive; the button at the end of a row moves any indicator into the Archive or out of it.
+- The indicator list is as large as what it shows on every tab, with the group badges in line at the right.
+- Panes under the chart (RSI, Stochastic and others) resize by dragging the edge above them; the heights are saved. A double-click puts them back.
+- The indicator names on the chart stay sorted by colour: moving averages on top, then structure, then the rest.
+- Buy and Sell are larger, never see-through, and have the lots between them: press the number to type it, or use 0.1, 0.5, 1 and the step buttons. Works on phones, small charts and the desktop; drag its edge to move it.
+- Actions on many positions no longer call "No changes" an error: "Done: 11 changed, 1 already set". A position closed meanwhile counts as already closed and is never reopened by Reverse. A real failure names the trade and the reason, and more of the broker's reasons are in plain words.
+- Support, resistance and pivot names have no box behind them and stand in the middle of the chart you see, also while you move and zoom. The running period's lines cross the whole chart and past ones are hidden; both can be changed under Settings > Scales and lines and in the indicator's settings.
+- The pointer is an open hand on the chart and a closed one while you drag it (Windows showed a four-way arrow), a pointing hand on everything you can press, and an arrow over plain words.
+- Many open trades: their lines get thinner and fainter, and ones that lie together share a line and a tag with the count, lots and profit. Point at or tap the tag to see and close each. Dragging a shared stop or target asks once for all of them.
+- Every stop loss and take profit says what it is worth, "3546.00 · +$163.95": on the chart, while you drag it, in the order boxes, for each split target and in the positions table.
+- Phones: the chart opens full of candles (it showed five), also after changing symbol or timeframe. Yesterday's table and the price tags no longer cover the chart or the panes below; level names that lie together share one.
+- Phones on their side: the menu and the pop-ups scroll, all timeframes show at once, and the status and alerts move into the top bar so the chart is taller. Alerts are reachable on every phone.
+- Tablets and unfolded Folds get the desktop layout: drawing tools, replay, compare, chart types, several charts and the watchlist. Buttons are made for a finger; tap an indicator's name to show its eye, settings and remove buttons.
+- Narrow and tall windows: the app fits a 1080p monitor turned upright at 125% and 150% scaling; positions keep Close, Buy / Sell and Profit on a narrow card; news and watchlist text no longer overlap or run off the edge; on a tall screen positions stay low until dragged.
+- The indicator names no longer show rows of raw switch numbers.
+- New Smart Money Concept indicator: internal and swing structure (BOS / CHoCH), internal and swing order blocks, equal highs and lows, fair value gaps, MSB & OB and support / resistance in one, each part with its switch and LuxAlgo's settings (order block filter Atr or cumulative mean range, mitigation High/Low or Close, EQH/EQL bars and threshold, FVG auto threshold and extend).
+- Order Blocks now include swing (major) blocks as well as internal ones, as LuxAlgo draws them: green bullish, magenta bearish, swing blocks darker, internal lighter. Fair value gaps: blue bullish, orange bearish, extended to the right edge by default.
+- MSB-OB: switches for the zigzag and for deleting broken boxes; breaker and mitigation block names in black.
+- Fibonacci: Retracement and Extension each have their own look; labels Right by default (Left in settings); the extension keeps TradingView's level colours and fill.
+- Stochastic defaults to 5, 3, 3 with TradingView's blue and orange lines, bands at 80, 50, 20 and a light blue fill.
+- The watchlist, positions and drawing tools have fixed places. Each folds to a strip, closes, and opens again from its button in the top bar; drag the line between two parts to size them. A saved arrangement from before loads and keeps its sizes; parts that had been moved go back to their places.
+- News and Indicators open from the top bar only; their tabs beside the watchlist are gone.
+- Pop-ups are as large as what they show. On a wide screen the ones about the chart sit at its right, with long lists in two or three columns. Menus have the same frosted glass as pop-ups. Fixed: Auto close did not close with Esc, and a drawing's settings opened again by themselves.
+- News for any symbol: search it, or use the quick picks. A pair gets its own arrow (a stronger dollar is EURUSD down). The loading sign always ends in a list or a message.
+- The status bar shows the version.
+- Saved layouts keep the sizes. Settings > Layout > "Usual sizes" resets them. A phone looks as before.
+- The indicator names on a chart move below the buy and sell buttons instead of lying under them.
+- Removed: OpenView Signals (buy and sell marks, stop and target lines, past-signal score and signal alerts). Indicator lines named Signal (MACD and others) and price alerts stay.
+- A chart takes any number of indicators (was 12, and a 13th was dropped without a word).
+- Auto Fib labels are plain text, with no dark box behind them.
+- Indicator groups have colours: purple Momentum, amber Moving averages, teal Structure, rose Volume. The list shows each group's icon, a tag in its colour and a tinted cover on the picked group; the chart legend puts each indicator's name on a cover of its group colour.
+- The "Added" list in the indicator menu is gone: the chart legend already lists what is on the chart, with show or hide, settings and remove.
+- The top-bar buttons for indicator names and Buy / Sell are lit while their part is shown.
+- Buy and Sell show only while MetaTrader 5 is connected and logged in to an account.
+- Agent (MCP): 13 new tools — screenshot, candles of any symbol and timeframe, symbols, watch list, economic calendar, indicator history, go to date, strategy backtest, position size for a set risk, trade plan drawing, trade history, actions on many positions, and limit and stop orders. Order tools need "Also let it trade" and ask on screen unless One-click is on.
+- Agent: a stop loss and take profit given with a buy or sell are no longer dropped.
+- Agent: trend lines land where meant. Candles are counted as candles (not clock hours), times carry the year, points snap to highs and lows, the chart lists swing points, and each line is checked for touches and closes through it. The app tells a connected agent how to draw lines and plan a trade.
+- The daily loss limit also cancels OpenView's waiting limit and stop orders.
+- News has a tab for each symbol: Gold, BTC, US Oil, EUR, GBP, JPY and CNY. Each shows only the releases that move it, with only that symbol's arrow.
+- The watchlist keeps gold, bitcoin and US oil on top, then your own order. The fire button (sort by today's biggest move) is gone, so rows can always be dragged.
+- A MetaTrader symbol shows "Market closed" on weekends and after 5 minutes without a new price.
+- US oil is also found under the name OILCash.
+- Support / Resistance can be locked to a timeframe: Auto, 1 hour, 4 hours, Daily, Weekly, Monthly or Yearly. The levels come from that timeframe's own candles, so 4-hour pivots keep the same numbers on every chart; on a chart with longer candles only the running period is drawn. New charts use Daily (the day before, D-1).
+- Support / Resistance rounds like a hand-kept sheet: the pivot to cents first, then each level from it (prices of 100 and more). "Rounding: None" gives TradingView's unrounded numbers. R1–R3 and S1–S3 by default; "Levels" shows up to R5 and S5.
+- The chart looks like a TradingView daily setup (drawing only; every number is unchanged):
+  - Support / Resistance: the running period's lines reach the price axis with "◆ RESISTANCE #1 ◆", "◆ PIVOT POINT ◆" and "◆ SUPPORT #1 ◆" in bold italic on the right and a coloured price tag; maroon, yellow and blue, lighter on dark themes. Older periods are thin lines with no name.
+  - New charts keep 46 empty bars right of the newest bar, so names and labels sit clear of the candles.
+  - Auto Fib: one line colour, no fill and "0.618(price)" labels just past the newest bar, drawn over the other lines. "One colour" in its settings brings back the level colours.
+  - MSB-OB: filled boxes (magenta and pink bearish, greens bullish) reaching 10 bars past the newest bar with the name in white at their right end; blue zigzag, green and red MSB lines.
+  - Order blocks and gaps use LuxAlgo's colours with no name; BOS / CHoCH write their name above a rising break and below a falling one, internal ones dashed and smaller.
+  - RSI purple with a dotted pink average and a light purple band; level lines in sub-panes are dashed; Stochastic, Volume average and the MA crossover use TradingView's colours.
+  - Legend uses the short titles (MA, EMA, RSI, Stoch, Vol, MSB-OB, Moving average crossover).
+- The 12 indicators in daily use give TradingView's output, checked by `cargo test --test tradingview`:
+  - EMA starts on the first bar, as TradingView's `ta.ema` does; RSI reads 100 when there are no losses.
+  - Stochastic defaults to %K smoothing 1, as TradingView's.
+  - Order blocks, fair value gaps and BOS / CHoCH follow LuxAlgo's Smart Money Concepts rules (own code), with internal and swing structure.
+  - Auto Fib picks the same swing as TradingView's Auto fib retracement and adds the 3.618 level.
+  - Support / Resistance is TradingView's Pivot Points Standard (Traditional).
+- Defaults and drawing as on TradingView's own indicators:
+  - SMA and EMA default to length 9.
+  - Fair value gaps: up to 250 shown (was 50).
+  - Support / Resistance on Auto uses monthly pivots on every chart of a day or more.
+  - Auto Fib draws each level in its own colour, labels "0.618(price)" on the left and shades between levels; the level colours follow TradingView's.
+  - Support / Resistance lines are one orange, labelled "P (price)" on the left.
+  - New: Market Structure Break & Order Block (MSB-OB). Moving Average Crossover defaults to 9 / 21.
+- The other indicators sit in an Archive group in the list, still there to add and to find by search. New charts open with the Moving Average Crossover.
+- New Highlight drawing tool colours the band between two prices; the agent `draw` tool accepts `color`.
+- Fixed: changes made by an agent are saved at once, also when the window is minimised.
+- Settings is a wide window with the pages at the left; a phone keeps the full-screen list.
+- Money is written 10,312.90. Type amounts the same way: 50.5 is correct, 1.000 is refused.
+- Price boxes refuse a decimal comma: 1,07 shows a message and is no longer read as 107. 65,467.29 is correct.
+- Deleting all drawings shows an Undo button.
+- Prices, candles and the balance show the real value at once; only the colour flash moves.
+- Fixed: a crash in very narrow charts, and a second one with the automatic Fibonacci.
+- Fixed: Replay changed the scale to Log; the phone bars for drawing and replay went off the screen.
+- Popups open and close faster, and an empty chart no longer draws without a break.
+- Clearer names, contrast, text size and button sizes, also for screen readers.
+- Uninstalling on Windows now removes everything, including settings and sign-in; updating keeps them.
+- Bars and indicator lines follow the chosen theme.
+- Fixed: typing on Android and on text drawings; boxes no longer overshoot or jump.
+- One-click trading shows a warning to accept; Settings has a Legal page with the licences.
+
 ## 0.1.0 - 2026-12-23
 ### New
 - First version: live charts, 142 indicators, 21 drawing tools, replay, price alerts, multi-chart, dark and light mode.

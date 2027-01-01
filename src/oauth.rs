@@ -5,6 +5,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Fixed so that it can be on the server's allowed list.
@@ -12,6 +13,41 @@ pub const PORT: u16 = 53682;
 
 pub fn redirect() -> String {
     format!("http://127.0.0.1:{PORT}/callback")
+}
+
+/// OpenView's own Google "Desktop app" client, given at build time. Google's screen then
+/// names OpenView instead of the account server. Until both are set, Google sign-in goes
+/// through the account server as before.
+pub const GOOGLE_CLIENT_ID: &str = match option_env!("OPENVIEW_GOOGLE_CLIENT_ID") {
+    Some(v) => v,
+    None => "REPLACE_ME_GOOGLE_CLIENT_ID",
+};
+/// Google does not treat a desktop client's secret as confidential, but it stays out of the code.
+pub const GOOGLE_CLIENT_SECRET: &str = match option_env!("OPENVIEW_GOOGLE_CLIENT_SECRET") {
+    Some(v) => v,
+    None => "REPLACE_ME_GOOGLE_CLIENT_SECRET",
+};
+pub const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+
+/// Google allows this flow for computers, not for phone apps.
+pub fn google_direct() -> bool {
+    let set = |v: &str| !v.is_empty() && !v.starts_with("REPLACE_ME");
+    !cfg!(target_os = "android") && set(GOOGLE_CLIENT_ID) && set(GOOGLE_CLIENT_SECRET)
+}
+
+/// What Google is told of a nonce; the account server gets the nonce itself and compares.
+pub fn fingerprint(nonce: &str) -> String {
+    Sha256::digest(nonce.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The page to open. `nonce` is the secret whose fingerprint Google puts in its answer,
+/// so that answer is good for this sign-in only.
+pub fn google_url(client_id: &str, challenge: &str, nonce: &str) -> String {
+    let fingerprint = fingerprint(nonce);
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={client_id}&redirect_uri={}&response_type=code&scope=openid%20email%20profile&prompt=select_account&code_challenge={challenge}&code_challenge_method=S256&nonce={fingerprint}",
+        redirect()
+    )
 }
 
 /// (verifier, challenge).
@@ -73,8 +109,13 @@ impl Waiting {
     }
 
     pub fn code(self, patience: Duration) -> Result<String, String> {
+        self.code_unless(patience, &AtomicBool::new(false))
+    }
+
+    /// As `code`, but gives up (and frees the port) when `stop` is set.
+    pub fn code_unless(self, patience: Duration, stop: &AtomicBool) -> Result<String, String> {
         let until = Instant::now() + patience;
-        while Instant::now() < until {
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
             let Ok((stream, _)) = self.0.accept() else {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;

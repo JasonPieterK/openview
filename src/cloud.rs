@@ -5,6 +5,7 @@
 use crate::core::{Bar, Source, Symbol};
 use crate::errors;
 use crate::feed::{Event, Key, Want};
+use crate::mt5::{Account, Position};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -12,11 +13,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-pub const URL: &str = "https://ouowvdjtxsabldingqrf.supabase.co";
+/// The account server: the PHP one in `server/`. Build with OPENVIEW_SERVER set to use
+/// another that answers the same requests.
+pub const URL: &str = match option_env!("OPENVIEW_SERVER") {
+    Some(v) => v,
+    None => "https://openview.360framed.com/openview-api",
+};
+/// What `sign_in` answers when the account wants its two-step code as well.
+pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.";
 pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
 
 /// Settings that belong to one device and never travel.
-const LOCAL: [&str; 2] = ["agent_control", "phone_relay"];
+const LOCAL: [&str; 6] = ["agent_control", "phone_relay", "phone_account", "phone_switch", "tiles", "saved_tiles"];
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -113,17 +121,24 @@ impl Client {
         true
     }
 
-    /// Returns what to tell the person.
-    pub fn sign_up(&mut self, email: &str, password: &str) -> Result<String, String> {
-        let (status, v) = self.raw("POST", "/auth/v1/signup", Some(&json!({"email": email, "password": password})), "")?;
+    /// True when signed in at once; false when a confirmation mail was sent, whose
+    /// link comes back to this computer with a one-time code (never to a web page).
+    pub fn sign_up(&mut self, email: &str, password: &str, challenge: &str) -> Result<bool, String> {
+        let path = format!("/auth/v1/signup?redirect_to={}", crate::oauth::redirect());
+        let body = json!({"email": email, "password": password, "code_challenge": challenge, "code_challenge_method": "s256"});
+        let (status, v) = self.raw("POST", &path, Some(&body), "")?;
         if status >= 300 {
             return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
         }
-        Ok(if self.take_session(email, &v) { "Account made".into() } else { "Check your email, press the link, then sign in".into() })
+        Ok(self.take_session(email, &v))
     }
 
-    pub fn sign_in(&mut self, email: &str, password: &str) -> Result<String, String> {
-        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password})), "")?;
+    /// `code` is the two-step code, or empty.
+    pub fn sign_in(&mut self, email: &str, password: &str, code: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password, "totp": code})), "")?;
+        if v["error_code"] == "mfa_required" {
+            return Err(NEEDS_CODE.to_string());
+        }
         if status < 300 && self.take_session(email, &v) {
             Ok("Signed in".into())
         } else {
@@ -131,13 +146,13 @@ impl Client {
         }
     }
 
-    /// Which browser sign-ins the server has switched on: (Google, GitHub).
-    pub fn providers(&self) -> Result<(bool, bool), String> {
+    /// What the server has switched on: (Google, GitHub, two-step sign-in).
+    pub fn providers(&self) -> Result<(bool, bool, bool), String> {
         let (status, v) = self.raw("GET", "/auth/v1/settings", None, "")?;
         if status >= 300 {
             return Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)));
         }
-        Ok((v["external"]["google"] == true, v["external"]["github"] == true))
+        Ok((v["external"]["google"] == true, v["external"]["github"] == true, v["mfa"] == true))
     }
 
     /// The page to open for a Google or GitHub sign-in.
@@ -167,9 +182,67 @@ impl Client {
         }
     }
 
+    /// Finish a sign-in made with Google itself: trade its code for Google's proof of
+    /// who this is, and hand that proof to the account server.
+    pub fn google(&mut self, token_url: &str, client: (&str, &str), code: &str, verifier: &str, nonce: &str) -> Result<String, String> {
+        let form = [("client_id", client.0), ("client_secret", client.1), ("code", code), ("code_verifier", verifier), ("grant_type", "authorization_code"), ("redirect_uri", &crate::oauth::redirect())];
+        let offline = |_| errors::SIGN_IN.report("Google cannot be reached");
+        let mut response = self.http.post(token_url).send_form(form).map_err(offline)?;
+        let status = response.status().as_u16();
+        let text = response.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| e.to_string())?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let Some(id_token) = v["id_token"].as_str().filter(|_| status < 300) else {
+            return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
+        };
+        self.id_token(id_token, nonce)
+    }
+
+    /// Google's proof of who this is becomes a session.
+    pub fn id_token(&mut self, id_token: &str, nonce: &str) -> Result<String, String> {
+        let body = json!({"provider": "google", "id_token": id_token, "nonce": nonce});
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=id_token", Some(&body), "")?;
+        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
+        if status < 300 && self.take_session(&email, &v) {
+            Ok("Signed in".into())
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        }
+    }
+
+    /// The Google web client the account server signs in with, read from where it sends
+    /// a browser. Phones ask Android for a token made out to it.
+    pub fn google_client_id(&self) -> Option<String> {
+        let url = format!("{}/auth/v1/authorize?provider=google", self.base);
+        let response = self.http.get(&url).config().max_redirects(0).max_redirects_will_error(false).build().call().ok()?;
+        let to = response.headers().get("location")?.to_str().ok()?;
+        let id = to.split(['?', '&']).find_map(|p| p.strip_prefix("client_id="))?;
+        Some(id.to_string()).filter(|i| !i.is_empty())
+    }
+
     pub fn set_password(&mut self, password: &str) -> Result<String, String> {
         self.call("PUT", "/auth/v1/user", Some(&json!({"password": password})), "")?;
         Ok("Password changed".into())
+    }
+
+    pub fn two_step_on(&mut self) -> Result<bool, String> {
+        Ok(self.call("GET", "/auth/v1/factors", None, "")?["on"] == true)
+    }
+
+    /// The secret to add to an authenticator app.
+    pub fn two_step_start(&mut self) -> Result<String, String> {
+        let v = self.call("POST", "/auth/v1/factors", Some(&json!({})), "")?;
+        v["secret"].as_str().map(String::from).ok_or_else(|| errors::ACCOUNT_DOWN.report("no secret"))
+    }
+
+    /// A first code from the app switches it on; the answer is the backup codes.
+    pub fn two_step_confirm(&mut self, code: &str) -> Result<Vec<String>, String> {
+        let v = self.call("POST", "/auth/v1/factors/verify", Some(&json!({"code": code})), "")?;
+        Ok(v["backup_codes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+
+    pub fn two_step_off(&mut self, code: &str) -> Result<(), String> {
+        self.call("POST", "/auth/v1/factors/remove", Some(&json!({"code": code})), "")?;
+        Ok(())
     }
 
     pub fn sign_out(&mut self) {
@@ -263,11 +336,33 @@ pub fn merged(local: &crate::state::State, remote: &Value) -> Option<crate::stat
     Some(next)
 }
 
+/// The PC's MetaTrader account as a phone is shown it. Never a password.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PcAccount {
+    /// Balance and the rest; only while the person sends their money to the phone.
+    pub account: Option<Account>,
+    pub positions: Vec<Position>,
+    /// The login the PC is on, and those it has been on; only while the phone may switch.
+    pub login: u64,
+    pub accounts: Vec<(u64, String)>,
+    /// The holder's name of each, in the same order; empty where it is not known.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// The last change the phone asked for: its number, whether it was done, and why not.
+    pub switched: Option<(u64, bool, String)>,
+}
+
 /// What a phone asks the PC for through the account.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Live {
+    /// Gold, bitcoin and oil as the PC's broker names them.
+    #[serde(default)]
+    names: Vec<String>,
     bars: Vec<(Key, Vec<Bar>)>,
     quotes: Vec<(Symbol, f64, f64)>,
+    #[serde(default)]
+    pc: Option<PcAccount>,
 }
 
 /// Seconds between two server times such as `2026-01-02T03:04:05.6+00:00`.
@@ -278,7 +373,7 @@ fn age(now: &str, then: &str) -> Option<i64> {
 
 /// PC side, called about every 3 seconds. Uploads only while a phone asked lately.
 /// Returns what the phone wants so the app can subscribe to it.
-pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar>>, quotes: &std::collections::HashMap<Symbol, (f64, f64)>, sent: &mut Vec<Key>) -> Result<Want, String> {
+pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar>>, quotes: &std::collections::HashMap<Symbol, (f64, f64)>, sent: &mut Vec<Key>, pc: Option<&PcAccount>) -> Result<Want, String> {
     let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
     let Some(row) = c.row("relay", "want,want_at")? else { return Ok(Want::default()) };
     let fresh = age(now.as_str().unwrap_or(""), row["want_at"].as_str().unwrap_or("")).is_some_and(|a| a < 30);
@@ -289,14 +384,23 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
     }
     want.charts.retain(|k| k.0.src == Source::Mt5);
     want.watch.retain(|s| s.src == Source::Mt5);
-    want.charts.truncate(4);
+    // Up to four charts, and the hourly candles their pivots come from.
+    want.charts.truncate(8);
     want.watch.truncate(30);
+    // Tick candles share seconds and come too fast for this road.
+    want.charts.retain(|k| crate::core::known(k.1) && !crate::core::is_ticks(k.1));
+    want.depth.clear();
+    let mine: Vec<_> = quotes.keys().filter(|s| s.src == Source::Mt5).map(|s| crate::core::Offer { name: &s.name, ..Default::default() }).collect();
+    let locked: Vec<String> = crate::core::locked(&mine, false).into_iter().map(|s| s.name).collect();
     let tail = |k: &Key, n: usize| bars.get(k).map(|b| (k.clone(), b[b.len().saturating_sub(n)..].to_vec()));
     let have: Vec<Key> = want.charts.iter().filter(|k| bars.contains_key(*k)).cloned().collect();
     let mut up = json!({
         "live": Live {
-            bars: have.iter().filter_map(|k| tail(k, 3)).collect(),
+            names: locked.clone(),
+            // The phone asks every three seconds.
+            bars: have.iter().filter_map(|k| tail(k, if crate::core::secs(k.1) < 60 { 12 } else { 3 })).collect(),
             quotes: want.watch.iter().filter_map(|s| quotes.get(s).map(|q| (s.clone(), q.0, q.1))).collect(),
+            pc: pc.cloned(),
         },
         "live_at": "now",
     });
@@ -310,13 +414,24 @@ pub fn serve_phone(c: &mut Client, bars: &std::collections::HashMap<Key, Vec<Bar
     Ok(want)
 }
 
+/// Write over what was sent for the phone, once the person stops sending their account.
+pub fn forget_phone(c: &mut Client) -> Result<(), String> {
+    let empty = Live { names: Vec::new(), bars: Vec::new(), quotes: Vec::new(), pc: None };
+    c.upsert("relay", &json!({"live": empty, "live_at": "now"}))?;
+    Ok(())
+}
+
 /// Phone side, called about every 3 seconds when the PC is not on this Wi-Fi.
 pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl Fn(Event) -> bool) -> Result<bool, String> {
-    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect() };
+    for k in want.charts.iter().filter(|k| k.0.src == Source::Mt5 && crate::core::is_ticks(k.1)) {
+        emit(Event::NoData(k.clone(), errors::TICKS_ON_PC.into()));
+    }
+    let want = Want { charts: want.charts.iter().filter(|k| k.0.src == Source::Mt5).cloned().collect(), watch: want.watch.iter().filter(|s| s.src == Source::Mt5).cloned().collect(), switch: want.switch, ..Want::default() };
     c.upsert("relay", &json!({"want": want, "want_at": "now"}))?;
     let now = c.call("POST", "/rest/v1/rpc/server_now", Some(&json!({})), "")?;
     let Some(row) = c.row("relay", "live,live_at,hist_at")? else { return Ok(false) };
     if !age(now.as_str().unwrap_or(""), row["live_at"].as_str().unwrap_or("")).is_some_and(|a| a < 20) {
+        emit(Event::Pc(None));
         return Ok(false);
     }
     let hist_at = row["hist_at"].as_str().unwrap_or("").to_string();
@@ -334,9 +449,13 @@ pub fn ask_pc(c: &mut Client, want: &Want, seen_hist: &mut String, emit: &impl F
             emit(Event::Bar(k.clone(), b));
         }
     }
+    if !live.names.is_empty() {
+        emit(Event::Symbols(Source::Mt5, live.names));
+    }
     for (s, last, change) in live.quotes {
         emit(Event::Quote(s, last, change));
     }
+    emit(Event::Pc(live.pc.map(Box::new)));
     Ok(true)
 }
 
@@ -400,6 +519,60 @@ mod tests {
         assert!(got.agent_control && !got.phone_relay && !got.dark);
     }
 
+    /// A stand-in for Google and the account server: the code becomes a session.
+    #[test]
+    fn signs_in_with_google_itself() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let answers = [r#"{"id_token":"proof"}"#, r#"{"access_token":"a","refresh_token":"r","user":{"email":"a@example.com"}}"#];
+            for (body, stream) in answers.into_iter().zip(server.incoming().flatten()) {
+                let mut r = BufReader::new(stream.try_clone().unwrap());
+                let (mut head, mut len) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    head += &line;
+                }
+                r.take(len).read_to_string(&mut head).unwrap();
+                seen.push(head);
+                write!(&stream, "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            seen
+        });
+        let path = std::env::temp_dir().join(format!("openview-google-{}.json", std::process::id()));
+        let mut c = Client::new(&base, path.clone());
+        c.google(&format!("{base}/token"), ("id", "sec"), "the-code", "ver", "raw-nonce").unwrap();
+        let seen = handle.join().unwrap();
+        assert!(seen[0].contains("code=the-code") && seen[0].contains("code_verifier=ver"), "{}", seen[0]);
+        assert!(seen[1].contains("grant_type=id_token") && seen[1].contains(r#""id_token":"proof""#) && seen[1].contains("raw-nonce"), "{}", seen[1]);
+        assert_eq!(c.session.as_ref().unwrap().email, "a@example.com");
+        assert!(crate::oauth::google_url("id", "ch", "raw-nonce").contains("nonce=") && !crate::oauth::google_url("id", "ch", "raw-nonce").contains("raw-nonce"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn reads_the_google_client_from_the_redirect() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let stream = server.incoming().next().unwrap().unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            write!(&stream, "HTTP/1.1 302 X\r\nLocation: https://accounts.google.com/o/oauth2/v2/auth?scope=a&client_id=123.apps.googleusercontent.com&x=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let c = Client::new(&base, std::env::temp_dir().join("openview-client-id.json"));
+        assert_eq!(c.google_client_id().as_deref(), Some("123.apps.googleusercontent.com"));
+    }
+
     /// A stand-in server: an expired token is renewed once and the call repeated.
     #[test]
     fn renews_an_expired_session() {
@@ -436,7 +609,7 @@ mod tests {
         });
         let path = std::env::temp_dir().join(format!("openview-account-{}.json", std::process::id()));
         let mut c = Client::new(&base, path.clone());
-        c.sign_in("a@example.com", "pw").unwrap();
+        c.sign_in("a@example.com", "pw", "").unwrap();
         assert_eq!(c.changed_at().unwrap().as_deref(), Some("2026-01-01T00:00:00+00:00"));
         let seen = handle.join().unwrap();
         assert!(seen[3].contains("Bearer new"), "{}", seen[3]);

@@ -1,0 +1,41 @@
+[
+  {
+    "TypeDecl": {
+      "name": "pivotPoint",
+      "fields": [
+        {
+          "name": "x",
+          "type_annotation": "int",
+          "default_value": null
+        },
+        {
+          "name": "y",
+          "type_annotation": "float",
+          "default_value": null
+        }
+      ]
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "foundPoint",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "pivotPoint"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "args": [],
+          "id": 1
+        }
+      }
+    }
+  }
+]

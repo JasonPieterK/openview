@@ -1,0 +1,31 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": "int",
+      "initializer": {
+        "Unary": {
+          "op": "Neg",
+          "expr": {
+            "Literal": {
+              "Int": 1
+            }
+          }
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "y",
+      "type_annotation": "float",
+      "initializer": {
+        "Literal": {
+          "Number": 3.14
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

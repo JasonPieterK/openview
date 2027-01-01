@@ -1,0 +1,36 @@
+[
+  {
+    "VarDecl": {
+      "name": "length",
+      "type_annotation": "int",
+      "initializer": {
+        "Literal": {
+          "Int": 10
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "price",
+      "type_annotation": "float",
+      "initializer": {
+        "Literal": {
+          "Number": 100.5
+        }
+      }
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "something",
+      "type_annotation": null,
+      "initializer": {
+        "Literal": {
+          "Int": 42
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

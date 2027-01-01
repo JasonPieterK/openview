@@ -1,5 +1,6 @@
 //! Drawing tools: anchors in (time, price), geometry in screen pixels.
 
+use crate::smc::{FibStyle, Levels};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +27,7 @@ pub enum Tool {
     FibFan,
     FibTimeZones,
     Rect,
+    Highlight,
     Ellipse,
     Triangle,
     Brush,
@@ -35,10 +37,10 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 21] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Trend, Tool::Ray, Tool::Extended, Tool::Arrow, Tool::HLine, Tool::HRay, Tool::VLine, Tool::Cross,
         Tool::Channel, Tool::Pitchfork, Tool::FibRetracement, Tool::FibExtension, Tool::FibFan, Tool::FibTimeZones,
-        Tool::Rect, Tool::Ellipse, Tool::Triangle, Tool::Brush, Tool::Text, Tool::PriceLabel, Tool::Measure,
+        Tool::Rect, Tool::Highlight, Tool::Ellipse, Tool::Triangle, Tool::Brush, Tool::Text, Tool::PriceLabel, Tool::Measure,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +60,7 @@ impl Tool {
             Tool::FibFan => "Fibonacci fan",
             Tool::FibTimeZones => "Fibonacci time zones",
             Tool::Rect => "Rectangle",
+            Tool::Highlight => "Highlight",
             Tool::Ellipse => "Ellipse",
             Tool::Triangle => "Triangle",
             Tool::Brush => "Brush",
@@ -84,6 +87,50 @@ pub struct Drawing {
     pub at: Vec<Anchor>,
     #[serde(default)]
     pub text: String,
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// How one drawing is painted. Unset colours follow the theme.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Line colour with opacity (red, green, blue, alpha; not premultiplied).
+    pub color: Option<[u8; 4]>,
+    pub text: Option<[u8; 4]>,
+    pub width: f32,
+    /// 0 solid, 1 dashed, 2 dotted.
+    pub dash: u8,
+    pub locked: bool,
+    /// Text size in points.
+    pub size: f32,
+    pub bold: bool,
+    /// Colour behind the text; None has nothing behind it.
+    pub back: Option<[u8; 4]>,
+    /// 0 text starts at its point, 1 centred on it, 2 ends at it.
+    pub align: u8,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { color: None, text: None, width: 1.5, dash: 0, locked: false, size: 13.0, bold: false, back: None, align: 0 }
+    }
+}
+
+/// Quick colours, read by the selection bar and the agent.
+pub const COLOURS: [(&str, [u8; 3]); 5] = [("green", [38, 166, 91]), ("red", [229, 72, 77]), ("orange", [245, 146, 30]), ("blue", [59, 130, 246]), ("gray", [128, 134, 148])];
+
+/// A colour given as a name from `COLOURS`, `[r,g,b]` or `[r,g,b,a]`.
+pub fn parse_colour(v: &serde_json::Value) -> Result<[u8; 4], String> {
+    let named = v.as_str().and_then(|s| COLOURS.iter().find(|c| c.0.eq_ignore_ascii_case(s))).map(|&(_, [r, g, b])| [r, g, b, 255]);
+    let listed = v.as_array().filter(|a| a.len() == 3 || a.len() == 4).and_then(|a| {
+        let mut c = [255; 4];
+        for (slot, x) in c.iter_mut().zip(a) {
+            *slot = u8::try_from(x.as_u64()?).ok()?;
+        }
+        Some(c)
+    });
+    named.or(listed).ok_or_else(|| format!("color is one of {}, or [r,g,b] or [r,g,b,a] with integers from 0 to 255", COLOURS.map(|c| c.0).join(", ")))
 }
 
 type P = (f32, f32);
@@ -95,8 +142,35 @@ pub enum Prim {
     Level(P, P, usize),
     /// Translucent band between two edges, as a quad.
     Fill([P; 4]),
+    /// Translucent band that the pointer does not hit.
+    Wash([P; 4]),
     Path(Vec<P>),
     Label(P, String),
+    /// Tinted band between two Fibonacci levels.
+    Band([P; 4], usize),
+    /// A level's caption, ending at the point, in the level's colour.
+    /// A level's words; the flag puts them to the left of the point, not the right.
+    Tag(P, String, usize, bool),
+}
+
+/// Lines, bands and captions for one set of levels between `x0` and `x1`.
+fn levels(o: &mut Vec<Prim>, table: &Levels, extension: bool, style: &FibStyle, (x0, x1): (f32, f32), area: Area, price_at: impl Fn(f64) -> f64, y: impl Fn(f64) -> f32) {
+    let x0 = if style.extend_left { area.0 } else { x0 };
+    let x1 = if style.extend_right { area.2 } else { x1 };
+    let mut order: Vec<usize> = (0..table.len()).filter(|&i| if extension { table[i].ext } else { table[i].on }).collect();
+    order.sort_by(|&a, &b| table[a].ratio.total_cmp(&table[b].ratio));
+    let mut before: Option<f32> = None;
+    for i in order {
+        let p = price_at(table[i].ratio);
+        let yy = y(p);
+        if let (Some(b), true) = (before, style.fill) {
+            o.push(Prim::Band([(x0, b), (x1, b), (x1, yy), (x0, yy)], i));
+        }
+        o.push(Prim::Level((x0, yy), (x1, yy), i));
+        let at = if style.left { (x0.max(area.0), yy) } else { (x1.min(area.2), yy) };
+        o.push(Prim::Tag(at, style.label(table[i].ratio, &num(p)), i, !style.left));
+        before = Some(yy);
+    }
 }
 
 /// Pixel rectangle of the chart: (left, top, right, bottom).
@@ -126,8 +200,8 @@ fn quad(a: P, b: P, c: P, d: P) -> Prim {
 }
 
 /// `pts` are the anchors in pixels; `y` maps price to pixels.
-pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) -> Vec<Prim> {
-    use Prim::{Label, Level, Line, Path};
+pub fn primitives(d: &Drawing, pts: &[P], area: Area, table: &Levels, style: &FibStyle, y: impl Fn(f64) -> f32) -> Vec<Prim> {
+    use Prim::{Label, Line, Path};
     let (l, t, r, b) = area;
     let mut o = Vec::new();
     let Some(&a) = pts.first() else { return o };
@@ -148,7 +222,7 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         }
         Tool::HLine => {
             o.push(Line((l, a.1), (r, a.1)));
-            o.push(Label((r - 4.0, a.1), num(price(0))));
+            o.push(Label((r - 4.0, a.1), named(&d.text, price(0))));
         }
         Tool::HRay => o.push(Line(a, (r, a.1))),
         Tool::VLine => o.push(Line((a.0, t), (a.0, b))),
@@ -181,25 +255,16 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         }
         Tool::FibRetracement => {
             o.push(Line(a, z));
-            let (hi_x, lo_x) = (a.0.max(z.0), a.0.min(z.0));
-            for (i, k) in [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618].into_iter().enumerate() {
-                // 0 sits at the second anchor, 1 at the first, as on TradingView.
-                let p = price(1) + (price(0) - price(1)) * k;
-                let yy = y(p);
-                o.push(Level((lo_x, yy), (hi_x, yy), i));
-                o.push(Label((lo_x, yy), format!("{k}  {}", num(p))));
-            }
+            // 0 sits at the second anchor, 1 at the first, as on TradingView.
+            let (from, to) = if style.reverse { (price(1), price(0)) } else { (price(0), price(1)) };
+            levels(&mut o, table, false, style, (a.0.min(z.0), a.0.max(z.0)), area, |k| to + (from - to) * k, &y);
         }
         Tool::FibExtension => {
             o.push(Line(a, z));
             if pts.len() > 2 {
                 o.push(Line(z, w));
-                for (i, k) in [0.0, 0.618, 1.0, 1.272, 1.618, 2.618].into_iter().enumerate() {
-                    let p = price(2) + (price(1) - price(0)) * k;
-                    let yy = y(p);
-                    o.push(Level((w.0, yy), (w.0 + (z.0 - a.0).abs().max(80.0), yy), i));
-                    o.push(Label((w.0, yy), format!("{k}  {}", num(p))));
-                }
+                let step = if style.reverse { price(0) - price(1) } else { price(1) - price(0) };
+                levels(&mut o, table, true, style, (w.0, w.0 + (z.0 - a.0).abs().max(120.0)), area, |k| price(2) + step * k, &y);
             }
         }
         Tool::FibFan => {
@@ -225,6 +290,11 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
             o.push(Line((a.0, z.1), a));
             o.push(quad(a, (z.0, a.1), z, (a.0, z.1)));
         }
+        Tool::Highlight => {
+            o.push(Line((l, a.1), (r, a.1)));
+            o.push(Line((l, z.1), (r, z.1)));
+            o.push(Prim::Wash([(l, a.1), (r, a.1), (r, z.1), (l, z.1)]));
+        }
         Tool::Ellipse => {
             let c = mul(add(a, z), 0.5);
             let (rx, ry) = ((z.0 - a.0) / 2.0, (z.1 - a.1) / 2.0);
@@ -245,7 +315,7 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         Tool::Text => o.push(Label(a, d.text.clone())),
         Tool::PriceLabel => {
             o.push(Line(a, (a.0 + 24.0, a.1)));
-            o.push(Label((a.0 + 28.0, a.1), num(price(0))));
+            o.push(Label((a.0 + 28.0, a.1), named(&d.text, price(0))));
         }
         Tool::Measure => {
             o.push(quad(a, (z.0, a.1), z, (a.0, z.1)));
@@ -257,6 +327,15 @@ pub fn primitives(d: &Drawing, pts: &[P], area: Area, y: impl Fn(f64) -> f32) ->
         }
     }
     o
+}
+
+/// The person's words and the price as one label, so neither covers the other.
+fn named(text: &str, price: f64) -> String {
+    if text.is_empty() {
+        num(price)
+    } else {
+        format!("{text}  {}", num(price))
+    }
 }
 
 /// Price with as many decimals as its size needs.
@@ -287,12 +366,30 @@ fn seg_dist(p: P, a: P, b: P) -> f32 {
 }
 
 /// Is the pointer on any stroke or label of the drawing?
+fn inside(p: P, q: &[P; 4]) -> bool {
+    let mut odd = false;
+    for i in 0..4 {
+        let (a, b) = (q[i], q[(i + 3) % 4]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
 pub fn hit(prims: &[Prim], p: P) -> bool {
     prims.iter().any(|s| match s {
         Prim::Line(a, b) | Prim::Level(a, b, _) => seg_dist(p, *a, *b) <= 6.0,
         Prim::Path(v) => v.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= 6.0),
-        Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.0 * t.len() as f32 && (p.1 - a.1).abs() <= 9.0,
-        Prim::Fill(_) => false,
+        Prim::Label(a, t) => p.0 >= a.0 - 4.0 && p.0 <= a.0 + 7.5 * t.lines().map(str::len).max().unwrap_or(0) as f32 && p.1 >= a.1 - 18.0 * t.lines().count().max(1) as f32 && p.1 <= a.1 + 9.0,
+        Prim::Tag(a, t, _, before) => {
+            let wide = 7.0 * t.len() as f32;
+            let from = if *before { a.0 - wide - 8.0 } else { a.0 };
+            p.0 >= from && p.0 <= from + wide + 8.0 && (p.1 - a.1 + 7.0).abs() <= 9.0
+        }
+        Prim::Fill(q) | Prim::Band(q, _) => inside(p, q),
+        // A full-width band must not take the drag that moves the chart.
+        Prim::Wash(_) => false,
     })
 }
 
@@ -305,25 +402,56 @@ mod tests {
         for tool in Tool::ALL {
             let n = tool.points().min(4);
             let at: Vec<Anchor> = (0..n).map(|i| Anchor { t: 60 * i as i64, p: 100.0 + i as f64 }).collect();
-            let d = Drawing { tool, at, text: "note".into() };
+            let d = Drawing { tool, at, text: "note".into(), look: Default::default() };
             let pts: Vec<P> = (0..n).map(|i| (100.0 + 50.0 * i as f32, 200.0 - 20.0 * i as f32 * i as f32)).collect();
-            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), |p| (500.0 - p * 3.0) as f32);
+            let prims = primitives(&d, &pts, (0.0, 0.0, 800.0, 400.0), &crate::smc::LEVELS, &FibStyle::drawn(), |p| (500.0 - p * 3.0) as f32);
             assert!(!prims.is_empty(), "{tool:?}");
-            let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_))).unwrap() {
+            let on = match &prims.iter().find(|s| !matches!(s, Prim::Fill(_) | Prim::Wash(_) | Prim::Band(..))).unwrap() {
                 Prim::Line(a, b) | Prim::Level(a, b, _) => ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0),
                 Prim::Path(v) => v[0],
                 Prim::Label(a, _) => *a,
-                Prim::Fill(_) => unreachable!(),
+                Prim::Tag(a, _, _, before) => (if *before { a.0 - 12.0 } else { a.0 + 12.0 }, a.1 - 6.0),
+                Prim::Fill(_) | Prim::Wash(_) | Prim::Band(..) => unreachable!(),
             };
             assert!(hit(&prims, on), "{tool:?}");
         }
     }
 
     #[test]
+    fn highlight_spans_the_width_and_is_picked_by_its_edges() {
+        let d = Drawing { tool: Tool::Highlight, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new(), look: Default::default() };
+        let prims = primitives(&d, &[(300.0, 100.0), (400.0, 200.0)], (10.0, 0.0, 800.0, 400.0), &crate::smc::LEVELS, &FibStyle::drawn(), |p| p as f32);
+        assert!(prims.contains(&Prim::Wash([(10.0, 100.0), (800.0, 100.0), (800.0, 200.0), (10.0, 200.0)])));
+        assert!(hit(&prims, (50.0, 100.0)) && hit(&prims, (700.0, 200.0)));
+        assert!(!hit(&prims, (350.0, 150.0)));
+    }
+
+    #[test]
+    fn words_stand_left_of_the_price() {
+        assert_eq!(named("", 100.0), "100.000");
+        assert_eq!(named("Range top", 50704.68), "Range top  50704.68");
+    }
+
+    #[test]
+    fn colours_parse_or_are_refused() {
+        use serde_json::json;
+        assert_eq!(parse_colour(&json!("Green")), Ok([38, 166, 91, 255]));
+        assert_eq!(parse_colour(&json!([1, 2, 3])), Ok([1, 2, 3, 255]));
+        assert_eq!(parse_colour(&json!([0, 255, 3, 4])), Ok([0, 255, 3, 4]));
+        for bad in [json!("pink"), json!([256, 0, 0]), json!([-1, 0, 0]), json!([1.5, 0, 0]), json!([1, 2]), json!([1, 2, 3, 4, 5]), json!(7)] {
+            assert!(parse_colour(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn fib_levels_run_from_second_anchor_to_first() {
-        let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new() };
-        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), |p| (200.0 - p) as f32);
-        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Label(_, s) = p { Some(s.as_str()) } else { None }).collect();
-        assert!(labels.contains(&"0.618  138.200"), "{labels:?}");
+        let d = Drawing { tool: Tool::FibRetracement, at: vec![Anchor { t: 0, p: 100.0 }, Anchor { t: 60, p: 200.0 }], text: String::new(), look: Default::default() };
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, &FibStyle::drawn(), |p| (200.0 - p) as f32);
+        let labels: Vec<&str> = prims.iter().filter_map(|p| if let Prim::Tag(_, s, _, _) = p { Some(s.as_str()) } else { None }).collect();
+        assert!(labels.contains(&"0.618(138.200)"), "{labels:?}");
+        let flipped = FibStyle { reverse: true, fill: false, ratio: false, ..FibStyle::drawn() };
+        let prims = primitives(&d, &[(0.0, 100.0), (60.0, 0.0)], (0.0, 0.0, 100.0, 100.0), &crate::smc::LEVELS, &flipped, |p| (200.0 - p) as f32);
+        assert!(prims.iter().any(|p| matches!(p, Prim::Tag(at, s, _, true) if s == "161.800" && at.0 == 60.0)));
+        assert!(!prims.iter().any(|p| matches!(p, Prim::Band(..))));
     }
 }

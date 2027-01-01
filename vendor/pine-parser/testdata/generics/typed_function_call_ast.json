@@ -1,0 +1,118 @@
+[
+  {
+    "VarDecl": {
+      "name": "m",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "matrix"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "type_args": [
+            "int"
+          ],
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 2
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 3
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 0
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "arr",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "array"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "type_args": [
+            "float"
+          ],
+          "args": [
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 10
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Number": 0.0
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "map",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "MemberAccess": {
+              "object": {
+                "Variable": {
+                  "name": "map"
+                }
+              },
+              "member": "new"
+            }
+          },
+          "type_args": [
+            "string",
+            "int"
+          ],
+          "args": [],
+          "id": 3
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]

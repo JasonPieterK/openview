@@ -77,8 +77,19 @@ fn recursive(x: &[f64], n: usize, alpha: f64) -> S {
     }
     out
 }
+/// TradingView `ta.ema`: starts on the first value, then moves `2 / (n + 1)` of the way
+/// to each new value. A missing value keeps the last average.
 pub fn ema(x: &[f64], n: usize) -> S {
-    recursive(x, n, 2.0 / (n as f64 + 1.0))
+    let alpha = 2.0 / (n.max(1) as f64 + 1.0);
+    let mut prev = NAN;
+    x.iter()
+        .map(|&v| {
+            if v.is_finite() {
+                prev = if prev.is_finite() { prev + alpha * (v - prev) } else { v };
+            }
+            prev
+        })
+        .collect()
 }
 /// Wilder's smoothing (TradingView `ta.rma`).
 pub fn rma(x: &[f64], n: usize) -> S {
@@ -134,8 +145,9 @@ pub fn rsi(x: &[f64], n: usize) -> S {
     zip(&up, &dn, |u, d| {
         if !u.is_finite() || !d.is_finite() {
             NAN
-        } else if u + d == 0.0 {
-            50.0
+        } else if d == 0.0 {
+            // TradingView's RSI: no losses reads 100, even with no gains either.
+            100.0
         } else {
             100.0 * u / (u + d)
         }

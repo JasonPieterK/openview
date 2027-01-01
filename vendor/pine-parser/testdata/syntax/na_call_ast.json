@@ -1,0 +1,35 @@
+[
+  {
+    "VarDecl": {
+      "name": "x",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Literal": "Na"
+          },
+          "args": [
+            {
+              "Positional": {
+                "Index": {
+                  "expr": {
+                    "Variable": {
+                      "name": "close"
+                    }
+                  },
+                  "index": {
+                    "Literal": {
+                      "Int": 1
+                    }
+                  },
+                  "id": 2
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      }
+    }
+  }
+]

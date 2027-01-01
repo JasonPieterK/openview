@@ -2,7 +2,6 @@
 //! key levels, RSI divergence and crossover marks. Written from the textbook concepts.
 
 use crate::core::Bar;
-use crate::indicators::by_id;
 use crate::indicators::math::rma;
 
 /// Bars that are the extreme of `k` neighbours on each side: (index, is high).
@@ -81,90 +80,99 @@ pub fn swing_labels(b: &[Bar], k: usize) -> Vec<(usize, f64, bool, &'static str)
         .collect()
 }
 
-/// The current dealing range, for premium, equilibrium and discount zones.
-#[derive(Debug, Clone, Copy)]
-pub struct Range {
-    pub start: usize,
-    pub top: f64,
-    pub bottom: f64,
-    /// The low was made after the high.
-    pub bearish: bool,
-}
-
-/// From the last swing high and low (`len` bars each side), stretched by newer extremes.
-pub fn swing_range(b: &[Bar], len: usize) -> Option<Range> {
-    let (h, l) = split(b);
-    let len = len.min(b.len().saturating_sub(1) / 4).max(2);
-    let found = pivots(&h, &l, len);
-    let hi = found.iter().rev().find(|p| p.1)?.0;
-    let lo = found.iter().rev().find(|p| !p.1)?.0;
-    let top = (hi..b.len()).max_by(|&a, &c| h[a].total_cmp(&h[c]))?;
-    let bottom = (lo..b.len()).min_by(|&a, &c| l[a].total_cmp(&l[c]))?;
-    Some(Range { start: hi.min(lo), top: h[top], bottom: l[bottom], bearish: bottom > top })
-}
-
-/// Swing points of a zigzag (`depth` bars, reversals of at least `deviation`
-/// average true ranges): (bar, price, is high).
+/// Swing points of TradingView's ZigZag library (v7), as its Auto Fib Retracement uses it:
+/// (bar, price, is high).
+///
+/// A pivot needs `depth / 2` bars (at least 2) on each side: the older ones strictly
+/// beyond it, the newer ones beyond or level. It is judged on the bar that confirms it,
+/// `depth / 2` bars later. A pivot the other way counts when it lies at least
+/// ATR(10) / close × `deviation` percent from the last point, both read on that bar; a
+/// pivot the same way that goes further moves the last point. Pivot highs are checked
+/// before pivot lows on the same bar.
 fn zigzag(b: &[Bar], deviation: f64, depth: usize) -> Vec<(usize, f64, bool)> {
-    if b.len() < depth + 2 {
+    let k = (depth / 2).max(2);
+    let n = b.len();
+    if n < 2 * k + 1 {
         return Vec::new();
     }
-    let tr: Vec<f64> = (0..b.len())
-        .map(|i| {
-            let c = if i == 0 { b[i].o } else { b[i - 1].c };
-            (b[i].h - b[i].l).max((b[i].h - c).abs()).max((b[i].l - c).abs())
-        })
+    // TradingView's ATR: Wilder's average of the true range, the first bar's being high - low.
+    let tr: Vec<f64> = (0..n)
+        .map(|i| if i == 0 { b[0].h - b[0].l } else { (b[i].h - b[i].l).max((b[i].h - b[i - 1].c).abs()).max((b[i].l - b[i - 1].c).abs()) })
         .collect();
-    let atr = rma(&tr, depth);
+    let atr = rma(&tr, 10);
     let (h, l) = split(b);
-    // (bar, price, is high)
-    let mut legs: Vec<(usize, f64, bool)> = Vec::new();
-    for (i, high) in pivots(&h, &l, (depth / 2).max(1)) {
-        let price = if high { h[i] } else { l[i] };
-        match legs.last().copied() {
-            Some((_, last, was)) if was == high => {
-                if (high && price > last) || (!high && price < last) {
-                    if let Some(l) = legs.last_mut() {
-                        *l = (i, price, high);
+    let mut points: Vec<(usize, f64, bool)> = Vec::new();
+    for at in 2 * k..n {
+        let p = at - k;
+        let threshold = atr[at] / b[at].c * 100.0 * deviation;
+        for high in [true, false] {
+            let v = if high { &h } else { &l };
+            let price = v[p];
+            let beyond = |x: f64, level: bool| if high { if level { x >= price } else { x > price } } else if level { x <= price } else { x < price };
+            // Newer bars may be level with the pivot; older bars may not.
+            if (p + 1..=at).any(|j| beyond(v[j], false)) || (p - k..p).any(|j| beyond(v[j], true)) {
+                continue;
+            }
+            match points.last().copied() {
+                Some((_, last, was)) if was == high => {
+                    if (high && price > last) || (!high && price < last) {
+                        *points.last_mut().expect("checked") = (p, price, high);
                     }
                 }
-            }
-            Some((_, last, _)) => {
-                if atr[i].is_finite() && (price - last).abs() >= deviation * atr[i] {
-                    legs.push((i, price, high));
+                Some((_, last, _)) => {
+                    let moved = 100.0 * (price - last) / last.abs();
+                    if threshold.is_finite() && ((high && moved >= threshold) || (!high && moved <= -threshold)) {
+                        points.push((p, price, high));
+                    }
                 }
+                None => points.push((p, price, high)),
             }
-            None => legs.push((i, price, high)),
         }
     }
-    legs
+    points
 }
 
 /// The last swing leg: (start bar, start price, end price).
-pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64)> {
+pub fn swing_fib(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, usize, f64, f64)> {
     let legs = zigzag(b, deviation, depth);
     let n = legs.len();
-    (n >= 2).then(|| (legs[n - 2].0, legs[n - 2].1, legs[n - 1].1))
+    (n >= 2).then(|| (legs[n - 2].0, legs[n - 1].0, legs[n - 2].1, legs[n - 1].1))
 }
 
-/// The last three swing points for an extension: (bar of the third, A, B, C).
-pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<(usize, f64, f64, f64)> {
+/// The last three swing points for an extension: their bars, then A, B, C.
+pub fn swing_ext(b: &[Bar], deviation: f64, depth: usize) -> Option<([usize; 3], f64, f64, f64)> {
     let legs = zigzag(b, deviation, depth);
     let n = legs.len();
-    (n >= 3).then(|| (legs[n - 1].0, legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
+    (n >= 3).then(|| ([legs[n - 3].0, legs[n - 2].0, legs[n - 1].0], legs[n - 3].1, legs[n - 2].1, legs[n - 1].1))
 }
 
-pub const LEVEL_NAMES: [&str; 6] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2"];
+pub const LEVEL_NAMES: [&str; 7] = ["Resistance #3", "Resistance #2", "Resistance #1", "Pivot point", "Support #1", "Support #2", "Support #3"];
 
-/// Floor pivots from the previous day (week on daily charts), in `LEVEL_NAMES` order.
-pub fn key_levels(b: &[Bar]) -> [Option<f64>; 6] {
-    let Some(ind) = by_id("pivots") else { return [None; 6] };
-    let out = ind.run(b, &[]);
-    // Plots are P, R1, S1, R2, S2, R3, S3.
-    [5, 3, 1, 0, 2, 4].map(|k| {
-        let v = *out.plots.get(k)?.values.last()?;
-        v.is_finite().then(|| if v.abs() >= 100.0 { v.round() } else { v })
-    })
+/// The finished day before the newest bar's day (the week, for daily bars and above).
+/// `ahead` is how many seconds the day's clock runs ahead of the bars' times.
+pub fn yesterday(b: &[Bar], ahead: i64) -> Option<Bar> {
+    let weekly = b.len() > 1 && b[b.len() - 1].t - b[b.len() - 2].t >= 86400;
+    // 3 days shifts the week to start on Monday.
+    let key = |t: i64| if weekly { (t + 3 * 86400).div_euclid(604800) } else { (t + ahead).div_euclid(86400) };
+    let now = key(b.last()?.t);
+    let end = b.iter().rposition(|x| key(x.t) != now)?;
+    let day = key(b[end].t);
+    let start = b[..=end].iter().rposition(|x| key(x.t) != day).map(|i| i + 1);
+    // Without an older bar the day may be cut short.
+    let part = &b[start?..=end];
+    let mut d = part[0];
+    for x in &part[1..] {
+        (d.h, d.l, d.c) = (d.h.max(x.h), d.l.min(x.l), x.c);
+    }
+    Some(d)
+}
+
+/// Floor pivots in `LEVEL_NAMES` order, rounded the way a hand-kept sheet does it:
+/// the pivot to 2 decimals first, then every level from that.
+pub fn floor_levels(d: Bar) -> [f64; 7] {
+    let round = |v: f64| if d.c.abs() >= 100.0 { (v * 100.0).round() / 100.0 } else { v };
+    let (h, l, p) = (d.h, d.l, round((d.h + d.l + d.c) / 3.0));
+    [h + 2.0 * (p - l), p + (h - l), 2.0 * p - l, p, 2.0 * p - h, p - (h - l), l - 2.0 * (h - p)].map(round)
 }
 
 #[cfg(test)]
@@ -193,13 +201,10 @@ mod tests {
     }
 
     #[test]
-    fn swing_leg_and_range() {
+    fn swing_leg() {
         let b = path(&legs(&[100.0, 130.0, 80.0, 120.0, 95.0, 110.0], 20));
-        let (_, from, to) = swing_fib(&b, 3.0, 10).unwrap();
+        let (_, _, from, to) = swing_fib(&b, 3.0, 10).unwrap();
         assert_eq!((from, to), (120.5, 94.5));
-        let r = swing_range(&b, 10).unwrap();
-        assert!((r.top, r.bottom, r.bearish) == (120.5, 94.5, true));
-        assert!(swing_range(&b[..3], 10).is_none());
     }
 
     #[test]
@@ -210,9 +215,15 @@ mod tests {
     }
 
     #[test]
-    fn levels_are_ordered() {
-        let b = crate::core::synthetic(200, 3600, 1_700_000_000, 3600.0, 5);
-        let v: Vec<f64> = key_levels(&b).into_iter().map(Option::unwrap).collect();
-        assert!(v.windows(2).all(|w| w[0] >= w[1]), "{v:?}");
+    fn yesterday_and_its_levels() {
+        // Hourly bars over three days; the day is counted 2 hours ahead of the bars.
+        let b: Vec<Bar> = (0..72).map(|i| { let c = 100.0 + i as f64; Bar { t: i * 3600, o: c, h: c + 1.0, l: c - 1.0, c, v: 1.0 } }).collect();
+        // Newest bar 71h is day 3 (73h); yesterday runs from hour 46 to hour 69.
+        let d = yesterday(&b, 7200).unwrap();
+        assert_eq!((d.o, d.h, d.l, d.c), (146.0, 170.0, 145.0, 169.0));
+        // A day with nothing older in hand may be cut short, so it is not used.
+        assert_eq!(yesterday(&b[50..], 7200), None);
+        let made_up = Bar { t: 0, o: 0.0, h: 2100.0, l: 2000.0, c: 2050.55, v: 0.0 };
+        assert_eq!(floor_levels(made_up), [2200.36, 2150.18, 2100.36, 2050.18, 2000.36, 1950.18, 1900.36]);
     }
 }

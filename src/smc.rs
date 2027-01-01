@@ -1,92 +1,187 @@
-//! Settings for the structure and zone drawings. Every item can be switched,
-//! recoloured and unlabelled on its own.
+//! Settings of the chart's watermark and of the Fibonacci drawings, and what older versions
+//! saved for structure and zones.
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub on: bool,
     pub label: bool,
     pub color: [u8; 3],
+    /// 0 keeps the standard line width.
+    #[serde(default)]
+    pub width: f32,
+    /// 0 solid, 1 dashed, 2 dotted.
+    #[serde(default)]
+    pub dash: u8,
 }
 
-pub const FIB_COLORS: [[u8; 3]; 8] = [[120, 123, 134], [242, 54, 69], [255, 152, 0], [76, 175, 80], [8, 153, 129], [100, 181, 246], [149, 117, 205], [41, 98, 255]];
-pub const RETRACEMENT: [f64; 8] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0, 1.618];
-pub const EXTENSION: [f64; 8] = [0.0, 0.382, 0.618, 1.0, 1.272, 1.618, 2.0, 2.618];
-
-macro_rules! items {
-    ($($field:ident $color:expr, $name:literal, $help:literal;)*) => {
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-        #[serde(default)]
-        pub struct Smc {
-            $(pub $field: Item,)*
-            pub bos_len: usize,
-            pub ob_len: usize,
-            pub ob_show: usize,
-            pub fvg_show: usize,
-            pub swing_len: usize,
-            pub range_len: usize,
-            pub fib_deviation: f64,
-            pub fib_depth: usize,
-            /// One colour per Fibonacci level, smallest level first.
-            pub fib_colors: [[u8; 3]; 8],
-        }
-
-        impl Default for Smc {
-            fn default() -> Self {
-                Smc {
-                    $($field: Item { on: false, label: true, color: $color },)*
-                    bos_len: 5, ob_len: 5, ob_show: 4, fvg_show: 5, swing_len: 5, range_len: 50, fib_deviation: 3.0, fib_depth: 10, fib_colors: FIB_COLORS,
-                }
-            }
-        }
-
-        impl Smc {
-            /// Name, plain explanation and the item itself, in the order shown.
-            pub fn items(&mut self) -> Vec<(&'static str, &'static str, &mut Item)> {
-                vec![$(($name, $help, &mut self.$field),)*]
-            }
-        }
-    };
+impl Default for Item {
+    fn default() -> Self {
+        Item { on: false, label: true, color: [120, 123, 134], width: 0.0, dash: 0 }
+    }
 }
 
-items! {
-    bos [8, 153, 129], "BOS (break of structure)", "Price closed past the last swing point in the same direction as before: the trend carries on.";
-    choch [242, 54, 69], "CHoCH (change of character)", "Price closed past a swing point against the trend: the first sign that it may turn.";
-    order_blocks [41, 98, 255], "Order blocks", "The last candle before a strong move. Price often reacts when it comes back to this box.";
-    fvg [255, 152, 0], "FVG (fair value gap)", "A gap left by a fast three-candle move. Price often returns to fill it.";
-    swings [120, 123, 134], "HH, HL, LH, LL", "Each swing point compared with the one before: higher high, higher low, lower high, lower low.";
-    premium [236, 64, 160], "Premium zone", "The top of the current range: price is expensive here.";
-    equilibrium [134, 137, 147], "Equilibrium", "The middle of the current range.";
-    discount [38, 198, 218], "Discount zone", "The bottom of the current range: price is cheap here.";
-    extremes [149, 117, 205], "Strong and weak high/low", "A weak high or low is likely to be broken. A strong one is likely to hold.";
-    fib [100, 181, 246], "Auto Fib retracement", "Levels that split the last big price swing. Traders watch them for pullbacks.";
-    fib_ext [41, 98, 255], "Auto Fib extension", "Targets measured from the last three swing points: how far the next move may reach.";
-    resistance [178, 40, 60], "Resistance", "Prices above, where rising price often stops.";
-    pivot [240, 150, 20], "Pivot point", "The average of yesterday's high, low and close. Above it leans up, below it leans down.";
-    support [20, 130, 170], "Support", "Prices below, where falling price often stops.";
-    watermark [120, 123, 134], "Symbol watermark", "The symbol and timeframe, faded, behind the chart.";
+/// One Fibonacci level: of the drawing tools.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    pub ratio: f64,
+    pub color: [u8; 3],
+    /// Shown on a retracement.
+    pub on: bool,
+    /// Shown on an extension.
+    pub ext: bool,
+    #[serde(default)]
+    pub width: f32,
+    #[serde(default)]
+    pub dash: u8,
+}
+
+const fn level(ratio: f64, color: [u8; 3], on: bool, ext: bool) -> Level {
+    Level { ratio, color, on, ext, width: 0.0, dash: 0 }
+}
+
+/// TradingView's levels and colours.
+/// The Fibonacci ratios every set offers.
+pub type Levels = [Level; 12];
+
+pub const LEVELS: Levels = [
+    level(0.0, [120, 123, 134], true, true), level(0.236, [244, 67, 54], true, true), level(0.382, [129, 199, 132], true, true),
+    level(0.5, [76, 175, 80], true, true), level(0.618, [0, 150, 136], true, true), level(0.786, [100, 181, 246], true, true),
+    level(1.0, [120, 123, 134], true, true), level(1.272, [129, 199, 132], false, false), level(1.618, [41, 98, 255], true, true),
+    level(2.618, [244, 67, 54], true, true), level(3.618, [156, 39, 176], true, true), level(4.236, [233, 30, 99], true, true),
+];
+
+/// Older settings files hold fewer levels: each saved one keeps its look, and a ratio
+/// that is new here comes in with its default.
+fn saved_levels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Levels, D::Error> {
+    let saved: Vec<Level> = Vec::deserialize(d)?;
+    let mut out = LEVELS;
+    for l in &mut out {
+        if let Some(s) = saved.iter().find(|s| (s.ratio - l.ratio).abs() < 1e-9) {
+            *l = *s;
+        }
+    }
+    Ok(out)
+}
+
+/// How drawn Fibonacci levels are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FibStyle {
+    /// Labels at the left end; off puts them at the right.
+    pub left: bool,
+    pub ratio: bool,
+    pub value: bool,
+    pub fill: bool,
+    /// Count 0 from the other end.
+    pub reverse: bool,
+    pub extend_left: bool,
+    pub extend_right: bool,
+    /// The dashed line through the swing points.
+    pub trend: bool,
+    /// Every level in the text colour, as on the person's TradingView chart; off uses each
+    /// level's own colour.
+    pub plain: bool,
+}
+
+impl Default for FibStyle {
+    fn default() -> Self {
+        FibStyle { left: false, ratio: true, value: true, fill: false, reverse: false, extend_left: false, extend_right: true, trend: true, plain: true }
+    }
+}
+
+impl FibStyle {
+    /// Drawn ones stop at their own points unless extended.
+    pub fn drawn() -> Self {
+        FibStyle { extend_right: false, fill: true, plain: false, ..Default::default() }
+    }
+
+    pub fn label(&self, ratio: f64, price: &str) -> String {
+        match (self.ratio, self.value) {
+            (true, true) => format!("{ratio}({price})"),
+            (true, false) => ratio.to_string(),
+            (false, true) => price.to_string(),
+            (false, false) => String::new(),
+        }
+    }
+}
+
+/// The levels switched on for one kind, smallest first.
+pub fn shown(levels: &Levels, extension: bool) -> Vec<Level> {
+    let mut v: Vec<Level> = levels.iter().copied().filter(|l| if extension { l.ext } else { l.on }).collect();
+    v.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
+    v
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Smc {
+    /// The symbol and timeframe, faded, behind the chart; `label` adds where the prices are from.
+    pub watermark: Item,
+    #[serde(deserialize_with = "saved_levels")]
+    pub fib_levels: Levels,
+    pub fib_drawn: FibStyle,
+    #[serde(flatten, skip_serializing)]
+    pub old: Old,
+}
+
+impl Default for Smc {
+    fn default() -> Self {
+        Smc { watermark: Item::default(), fib_levels: LEVELS, fib_drawn: FibStyle::drawn(), old: Old::default() }
+    }
+}
+
+/// What older versions kept here for the whole chart. Read once and moved into the
+/// indicators' own settings (`upgrade`); never written again.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Old {
+    pub bos: Option<Item>,
+    pub choch: Option<Item>,
+    pub order_blocks: Option<Item>,
+    pub fvg: Option<Item>,
+    pub swings: Option<Item>,
+    pub premium: Option<Item>,
+    pub equilibrium: Option<Item>,
+    pub discount: Option<Item>,
+    pub extremes: Option<Item>,
+    pub fib: Option<Item>,
+    pub fib_ext: Option<Item>,
+    pub resistance: Option<Item>,
+    pub pivot: Option<Item>,
+    pub support: Option<Item>,
+    pub ob_show: Option<usize>,
+    pub swing_structure_len: Option<usize>,
+    pub fib_deviation: Option<f64>,
+    pub fib_depth: Option<usize>,
+    pub fib_style: Option<FibStyle>,
+    pub fib_ext_style: Option<FibStyle>,
+    pub fib_labels_moved: Option<bool>,
 }
 
 impl Smc {
-    /// Everything on, in the default colours: part of "My setup".
-    pub fn switch_all_on(&mut self) {
-        for (_, _, item) in self.items() {
-            item.on = true;
-        }
-        self.swings.on = false;
-        self.fvg.on = false;
-        // Two sets of Fibonacci lines at once are hard to read.
-        self.fib_ext.on = false;
-    }
     pub fn sanitize(&mut self) {
-        for v in [&mut self.bos_len, &mut self.ob_len, &mut self.swing_len, &mut self.range_len, &mut self.fib_depth] {
-            *v = (*v).clamp(2, 500);
+        if self.fib_levels.iter().any(|l| !l.ratio.is_finite()) {
+            self.fib_levels = LEVELS;
         }
-        self.ob_show = self.ob_show.clamp(1, 50);
-        self.fvg_show = self.fvg_show.clamp(1, 50);
-        if !(0.1..=50.0).contains(&self.fib_deviation) {
-            self.fib_deviation = 3.0;
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_the_3618_level_still_load() {
+        let mut old = serde_json::to_value(Smc::default()).unwrap();
+        // An older file: 11 levels, the 0.5 one recoloured, no 3.618.
+        let mut levels: Vec<serde_json::Value> = old["fib_levels"].as_array().unwrap().iter().filter(|l| l["ratio"] != 3.618).cloned().collect();
+        levels[3]["color"] = serde_json::json!([1, 2, 3]);
+        old["fib_levels"] = serde_json::Value::Array(levels);
+        let smc: Smc = serde_json::from_value(old).unwrap();
+        assert_eq!(smc.fib_levels[3].color, [1, 2, 3]);
+        assert!(smc.fib_levels.iter().any(|l| l.ratio == 3.618 && l.on));
     }
 }

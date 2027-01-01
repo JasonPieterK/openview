@@ -1,0 +1,86 @@
+[
+  {
+    "VarDecl": {
+      "name": "sma14",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "sma"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "close"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Literal": {
+                  "Int": 14
+                }
+              }
+            }
+          ],
+          "id": 1
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "max_val",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "max"
+            }
+          },
+          "args": [
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "high"
+                }
+              }
+            },
+            {
+              "Positional": {
+                "Variable": {
+                  "name": "low"
+                }
+              }
+            }
+          ],
+          "id": 2
+        }
+      },
+      "var_kind": "Var"
+    }
+  },
+  {
+    "VarDecl": {
+      "name": "result",
+      "type_annotation": null,
+      "initializer": {
+        "Call": {
+          "callee": {
+            "Variable": {
+              "name": "foo"
+            }
+          },
+          "args": [],
+          "id": 3
+        }
+      },
+      "var_kind": "Var"
+    }
+  }
+]
