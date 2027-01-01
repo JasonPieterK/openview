@@ -1,6 +1,6 @@
 # OpenView: guide for agents
 
-OpenView is a free, open source (MIT) app for Windows that joins market charts with MetaTrader 5 trading. It can send market orders through the person's own MetaTrader 5. Trading is risky: you can lose money. Try a demo account first. Not financial advice. Published and developed by Jason.
+OpenView is a free, open source (MIT) app for Windows that joins market charts with MetaTrader 5 trading. It can send market, limit and stop orders through the person's own MetaTrader 5. Trading is risky: you can lose money. Try a demo account first. Not financial advice. Published and developed by Jason.
 
 ## Download
 
@@ -43,7 +43,7 @@ claude mcp add openview -- "$env:LOCALAPPDATA\Programs\OpenView\OpenView.exe" --
 2. Start OpenView. It finds MetaTrader by itself and shows "MT5: Live". There is no Expert Advisor to install.
 3. To send orders, the person presses **Algo Trading** in MetaTrader's top bar.
 
-An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify). The MetaTrader link was not yet tested against a live terminal.
+An agent can trade only if the person ticks **Also let it trade in MetaTrader** under **Agent**. It is off by default, and each order waits for their confirmation on screen unless they switched One-click on. Never trade unless the person asked for that order. Tools: `account` (balance, positions, history) and `trade` (buy, sell, close, modify), `pending` (limit and stop orders) and `positions` (many at once). The MetaTrader link was not yet tested against a live terminal.
 
 ## Errors and debugging
 
@@ -73,7 +73,7 @@ Before running the setup file, and before any change they did not ask for.
 
 ## Never
 
-Trade without the person asking for that exact order. Turn off antivirus or SmartScreen. Ask for broker passwords. Read or send `agent.json`: it holds the local token.
+Trade without the person asking for that exact order. Turn off antivirus or SmartScreen. Ask for broker passwords. Read or send `agent.json` or `account.json`: they hold private tokens.
 
 ## Uninstall
 
