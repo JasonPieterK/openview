@@ -772,8 +772,11 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         // Never dragged off the screen: what would stick out is given back.
         let r = window.response.rect;
         let back = |low: f32, high: f32| if low < 0.0 { -low } else if high < 0.0 { high } else { 0.0 };
-        moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
-        moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
+        // Only once dragged: on a box's first frame its place is not yet known.
+        if moved != egui::Vec2::ZERO {
+            moved.x += back(r.left() - bounds.left(), bounds.right() - r.right());
+            moved.y += back(r.top() - bounds.top(), bounds.bottom() - r.bottom());
+        }
         ctx.data_mut(|d| d.insert_temp(moved_id, moved));
         ctx.data_mut(|d| d.insert_temp(drag_id, pulled));
         // Held it follows the finger; let go it eases back.
