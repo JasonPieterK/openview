@@ -144,8 +144,13 @@ pub struct App {
     ticks: HashMap<Symbol, (Instant, bool)>,
     /// When each symbol's first price came in, to tell a price that stands still.
     first_quote: HashMap<Symbol, Instant>,
-    /// The toast's text and the Undo offer's count, kept while they fade out.
-    toast_shown: (Option<String>, Option<usize>),
+    /// The messages on screen, newest last, up to three.
+    toasts: Vec<toasts::Toast>,
+    /// The typed timeframe, kept while its box fades out.
+    typed_shown: String,
+    /// The phone's sheets.
+    menu_sheet: bool,
+    tf_sheet: bool,
     picking_last: &'static str,
     editing_last: usize,
     stage: motion::Stage,
@@ -197,6 +202,8 @@ pub(crate) mod trade;
 mod lock_view;
 #[path = "phone.rs"]
 mod phone;
+#[path = "toasts.rs"]
+mod toasts;
 #[path = "news_view.rs"]
 mod news_view;
 #[path = "frames.rs"]
@@ -809,7 +816,10 @@ impl App {
             styled: (-1.0, String::new()),
             ticks: HashMap::new(),
             first_quote: HashMap::new(),
-            toast_shown: (None, None),
+            toasts: Vec::new(),
+            typed_shown: String::new(),
+            menu_sheet: false,
+            tf_sheet: false,
             picking_last: "",
             editing_last: 0,
             stage: Default::default(),
@@ -3036,62 +3046,19 @@ impl eframe::App for App {
         self.bulk_window(&ctx, pal);
         self.guard_window(&ctx, pal);
         self.split_window(&ctx, pal);
-        let text = self.toast.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8) || self.sticky == Some(*at)).map(|(text, _)| text.clone());
-        let offer = self.wiped.as_ref().filter(|w| w.2.elapsed() < Duration::from_secs(6)).map(|w| w.1.len());
-        let live = text.is_some() || offer.is_some();
-        if live {
-            self.toast_shown = (text, offer);
-            ctx.request_repaint_after(Duration::from_millis(250));
+        self.phone_sheets(&ctx);
+        self.toasts(&ctx, pal);
+        if !self.typed_tf.is_empty() {
+            self.typed_shown.clone_from(&self.typed_tf);
         }
-        let t = motion::presence(&ctx, egui::Id::unique("toast-t"), live);
+        let t = motion::presence(&ctx, egui::Id::unique("typed-tf-t"), !self.typed_tf.is_empty());
         if t > 0.0 {
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-up"), pass));
             let mut back = false;
             let shown = egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).fade_in(false).show(&ctx, |ui| {
                 ui.set_opacity(t);
-                let glass = self.state.blur && blur::ready(ui.ctx());
-                let mut frame = theme::solid(ui.style());
-                if glass {
-                    frame.fill = frame.fill.gamma_multiply(theme::GLASS);
-                }
-                frame.show(ui, |ui| {
-                    // As wide as its words, but a long message wraps.
-                    let words = self.toast_shown.0.as_deref().unwrap_or_default();
-                    let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
-                    ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
-                    let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
-                    if let Some(text) = &self.toast_shown.0 {
-                        ui.add(line(format!("{}  {text}", icon::BELL_RINGING)));
-                        if self.sticky.is_some() && ui.button(format!("{}  Close", icon::X)).clicked() {
-                            self.sticky = None;
-                            self.toast = None;
-                        }
-                    }
-                    if let Some(n) = self.toast_shown.1 {
-                        ui.horizontal(|ui| {
-                            ui.add(line(format!("{}  Deleted {n} drawing{}", icon::TRASH, if n == 1 { "" } else { "s" })));
-                            back = ui.add(egui::Button::new(format!("{}  Undo", icon::ARROW_COUNTER_CLOCKWISE)).min_size(if phone::compact(&ctx) || kit::finger() { vec2(88.0, 44.0) } else { vec2(64.0, 28.0) })).clicked();
-                        });
-                    }
-                });
-            });
-            let by = vec2(40.0 * (1.0 - t), 0.0);
-            motion::slide(&shown.response, by);
-            if self.state.blur {
-                blur::paint(&ctx, shown.response.rect.translate(by), ctx.global_style().visuals.menu_corner_radius.nw, t);
-            }
-            // `offer` is None once the time is up, so a fading button does nothing.
-            if back && offer.is_some() {
-                if let Some((key, list, _)) = self.wiped.take() {
-                    put_back(&mut self.state.drawings, key, list);
-                    self.toast_shown.1 = None;
-                }
-            }
-        }
-        if !self.typed_tf.is_empty() {
-            let shown = egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).fade_in(false).show(&ctx, |ui| {
-                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_tf)).font(bold(20.0))));
+                theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_shown)).font(bold(20.0))));
             });
             // Typed: it is there with the key.
             motion::slide(&shown.response, egui::Vec2::ZERO);
