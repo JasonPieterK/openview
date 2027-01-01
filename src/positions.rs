@@ -310,17 +310,26 @@ impl App {
         let ticked = self.trade.positions.iter().filter(|p| self.trade.ticked.contains(&p.ticket)).count();
         let (locked, connected) = (self.trade.locked(), self.trade.account.is_some());
         let armed = self.trade.rules_on() && (self.trade.prefs.loss_limit > 0.0 || self.trade.prefs.profit_target > 0.0);
+        let bare = self.trade.positions.is_empty();
         let button = egui::Button::new(RichText::new(icon::DOTS_THREE_VERTICAL).size(16.0)).frame_when_inactive(false).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(24.0, 24.0) });
         let (res, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(210.0);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.label(RichText::new(if ticked > 0 { format!("The {ticked} ticked") } else { "All positions".into() }).size(12.0).color(if ticked > 0 { pal.accent } else { pal.mute }));
-            for (kind, glyph, name) in Bulk::ALL {
-                let n = counts.iter().find(|x| x.0 == kind).map_or(0, |x| x.1);
-                let all = kind == Bulk::CloseAll;
-                let text = RichText::new(format!("{glyph}  {name}  {n}")).color(if all && n > 0 { pal.down } else { ui.visuals().text_color() });
-                if ui.add_enabled(n > 0, egui::Button::new(text)).clicked() {
-                    bulk = Some(kind);
+            if bare {
+                ui.label(RichText::new("No open positions").color(pal.mute));
+                // Auto close is set up before a trade too.
+                if !connected {
+                    return;
+                }
+            } else {
+                ui.label(RichText::new(if ticked > 0 { format!("The {ticked} ticked") } else { "All positions".into() }).size(12.0).color(if ticked > 0 { pal.accent } else { pal.mute }));
+                for (kind, glyph, name) in Bulk::ALL {
+                    let n = counts.iter().find(|x| x.0 == kind).map_or(0, |x| x.1);
+                    let all = kind == Bulk::CloseAll;
+                    let text = RichText::new(format!("{glyph}  {name}  {n}")).color(if all && n > 0 { pal.down } else { ui.visuals().text_color() });
+                    if ui.add_enabled(n > 0, egui::Button::new(text)).clicked() {
+                        bulk = Some(kind);
+                    }
                 }
             }
             ui.separator();
