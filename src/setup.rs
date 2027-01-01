@@ -169,13 +169,19 @@ impl App {
                 });
                 ui.add_space(8.0);
                 let (dots, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+                let dot = |at: f32| pos2(dots.center().x + (at - (STEPS - 1) as f32 / 2.0) * 16.0, dots.center().y);
                 for i in 0..STEPS {
-                    let x = dots.center().x + (i as f32 - (STEPS - 1) as f32 / 2.0) * 16.0;
-                    ui.painter().circle_filled(pos2(x, dots.center().y), 4.0, if i == step { pal.accent } else { pal.line });
+                    ui.painter().circle_filled(dot(i as f32), 4.0, pal.line);
                 }
+                let at = motion::measure(ui.ctx(), egui::Id::unique("setup-dot"), step as f32, step as f32, false);
+                ui.painter().circle_filled(dot(at), 4.0, pal.accent);
                 ui.add_space(8.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    egui::ScrollArea::vertical().id_salt(("setup", step)).auto_shrink([false, false]).show(ui, |ui| self.setup_step(ui, pal, step));
+                    egui::ScrollArea::vertical().id_salt(("setup", step)).auto_shrink([false, false]).show(ui, |ui| {
+                        let page = motion::Page::start(ui, "setup-step", step).far(48.0);
+                        self.setup_step(ui, pal, step);
+                        page.end(ui);
+                    });
                 });
             });
         });
@@ -221,6 +227,43 @@ impl App {
         ["XAUUSD", "EURUSD", "GBPUSD", "BTCUSD", "USOIL"].iter().filter_map(|id| openview::core::best(id, &offers)).map(|n| Symbol::new(Source::Mt5, n)).collect()
     }
 
+    /// The chart that will open, with its real candles once they are in.
+    fn setup_preview(&self, ui: &mut egui::Ui, pal: Palette) {
+        let high = (ui.clip_rect().bottom() - ui.cursor().top() - 22.0).min(260.0);
+        if high < 90.0 {
+            return;
+        }
+        ui.add_space(14.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+        let with = pal.with(&self.state.look);
+        let back = self.state.look.get("background").map_or(with.bg.to_opaque(), |c| Color32::from_rgb(c[0], c[1], c[2]));
+        let paint = ui.painter().with_clip_rect(rect);
+        paint.rect_filled(rect, 8.0, back);
+        paint.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
+        let key = self.key(0);
+        let bars = self.bars.get(&key).map_or(&[][..], Vec::as_slice);
+        let room = rect.shrink2(vec2(12.0, 10.0)).with_min_y(rect.top() + 30.0);
+        let name = format!("{}  {}", key.0.name, TIMEFRAMES[key.1].0);
+        paint.text(rect.min + vec2(12.0, 10.0), Align2::LEFT_TOP, name, theme::ui_font(13.0), pal.mute);
+        if bars.len() < 2 {
+            mini(&paint, room, Color32::TRANSPARENT, with.candle[0][0], with.candle[1][0], Color32::TRANSPARENT);
+            return;
+        }
+        let shown = &bars[bars.len() - bars.len().min((room.width() / 9.0) as usize)..];
+        let (low, top) = shown.iter().fold((f64::MAX, f64::MIN), |(l, h), b| (l.min(b.l), h.max(b.h)));
+        let y = |v: f64| room.bottom() - ((v - low) / (top - low).max(f64::EPSILON)) as f32 * room.height();
+        let w = room.width() / shown.len() as f32;
+        for (i, b) in shown.iter().enumerate() {
+            let x = room.left() + w * (i as f32 + 0.5);
+            let colour = if b.c >= b.o { with.candle[0][0] } else { with.candle[1][0] };
+            paint.vline(x, y(b.h)..=y(b.l), Stroke::new(1.0, colour));
+            let body = Rect::from_x_y_ranges(x - w * 0.33..=x + w * 0.33, y(b.o.max(b.c))..=y(b.o.min(b.c)).max(y(b.o.max(b.c)) + 1.0));
+            paint.rect_filled(body, 1.0, colour);
+        }
+        let last = shown[shown.len() - 1].c;
+        paint.text(rect.right_top() + vec2(-12.0, 10.0), Align2::RIGHT_TOP, chart::price(last), mono(13.0), pal.ink);
+    }
+
     fn setup_step(&mut self, ui: &mut egui::Ui, pal: Palette, step: usize) {
         let name = self.state.name.trim().to_string();
         let columns = if ui.available_width() >= 640.0 { 2 } else { 1 };
@@ -242,6 +285,7 @@ impl App {
                         });
                     }
                 });
+                self.setup_preview(ui, pal);
             }
             1 => {
                 title(ui, pal, icon::PALETTE, "Make it look right", "You see each change at once.");

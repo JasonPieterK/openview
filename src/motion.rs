@@ -306,9 +306,16 @@ pub struct Page {
     way: f32,
     t: f32,
     before: f32,
+    far: f32,
 }
 
 impl Page {
+    /// Comes in from further than a tab's content does, for a whole step.
+    pub fn far(mut self, points: f32) -> Page {
+        self.far = points;
+        self
+    }
+
     pub fn start(ui: &mut egui::Ui, id: impl Hash + std::fmt::Debug, key: usize) -> Page {
         let ctx = ui.ctx().clone();
         let id = Id::unique(("page", id));
@@ -325,13 +332,13 @@ impl Page {
         let before = ui.opacity();
         // Never from nothing, so no frame is blank.
         ui.multiply_opacity(0.3 + 0.7 * t);
-        Page { from: next_shape(ui), way, t, before }
+        Page { from: next_shape(ui), way, t, before, far: 12.0 }
     }
 
     pub fn end(self, ui: &mut egui::Ui) {
         ui.set_opacity(self.before);
         if self.t < 1.0 {
-            shift(ui, self.from, TSTransform::from_translation(vec2(12.0 * self.way * (1.0 - self.t), 0.0)));
+            shift(ui, self.from, TSTransform::from_translation(vec2(self.far * self.way * (1.0 - self.t), 0.0)));
         }
     }
 }
