@@ -274,13 +274,6 @@ fn tool_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool
     named(ui.add(b).on_hover_text(tip), tip).clicked()
 }
 
-/// Gives an icon-only control a name for screen readers.
-fn named(res: egui::Response, name: &str) -> egui::Response {
-    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, res.enabled(), name));
-    res
-}
-
-/// A symbol name cut to what the top bar has room for.
 /// A switch that is on most of the time: a faint ground, not the accent's solid block.
 fn quiet_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
     let lit = motion::lit(ui, on);
@@ -310,6 +303,13 @@ fn source_dot(ui: &mut egui::Ui, pal: Palette, id: &str, line: &str, trouble: bo
     res
 }
 
+/// Gives an icon-only control a name for screen readers.
+fn named(res: egui::Response, name: &str) -> egui::Response {
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, res.enabled(), name));
+    res
+}
+
+/// A symbol name cut to what the top bar has room for.
 fn short(name: &str) -> String {
     match name.char_indices().nth(14) {
         Some(_) => name.chars().take(13).chain(['\u{2026}']).collect(),
@@ -725,7 +725,7 @@ fn dialog(ctx: &egui::Context, title: &str, id: &str, t: f32, open: &mut bool, b
         let rect = window.response.rect.translate(vec2(0.0, down));
         let by = motion::opened(ctx, window.response.layer_id, rect, from, t);
         if blur_on(ctx) {
-            blur::paint(ctx, by * window.response.rect, radius, clear);
+            blur::paint(ctx, by * rect, radius, clear);
         }
     }
 }
@@ -746,7 +746,7 @@ impl App {
         if let Some(tf) = state.opening_tf {
             state.layout.panes.iter_mut().for_each(|p| p.tf = tf);
         }
-        theme::apply(&cc.egui_ctx, light, true, &state.look, state.compact, state.corners);
+        theme::apply(&cc.egui_ctx, light, !motion::reduced(), &state.look, state.compact, state.corners);
         let ctx = cc.egui_ctx.clone();
         let trade = trade::Trading::load(&path);
         let pace = std::sync::Arc::new(crate::pace::Pace::new());
@@ -924,6 +924,7 @@ impl App {
                 Event::Quote(symbol, last, change) => {
                     for a in self.state.alerts.iter_mut().filter(|a| a.symbol == symbol) {
                         if a.check(last) {
+                            motion::pulse_start(ctx, a.price);
                             let (now, set) = (Instant::now(), &self.state.chart.alerts);
                             self.toast = Some((format!("{} reached {}", symbol.name, price(a.price)), now));
                             self.sticky = (!set.hide).then_some(now);
@@ -1705,13 +1706,15 @@ impl App {
             };
             // A phone has room for the source's name only; a hold shows the rest.
             let narrow = off == Some("off") || ui.ctx().content_rect().width() < 900.0;
+            // A dot and the name while all is well; words and colour only on trouble.
+            let off_by_choice = off == Some("off");
+            let trouble = !*ok && !off_by_choice;
             let line = match off {
-                Some(off) if narrow => format!("{glyph} {name} {off}"),
-                Some(off) => format!("{glyph} {name}: {short}, {off}"),
-                None if narrow => format!("{glyph} {name}"),
-                None => format!("{glyph} {name}: {short}"),
+                Some(off) if trouble && !narrow => format!("{name}: {short}, {off}"),
+                Some(off) => format!("{name} {off}"),
+                None if trouble && !narrow => format!("{name}: {short}"),
+                None => name.to_string(),
             };
-            let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
             source_dot(ui, pal, name, &line, trouble, off_by_choice).on_hover_text(text);
         }
@@ -1747,9 +1750,6 @@ impl App {
             for (i, a) in self.state.alerts.iter().enumerate() {
                 moves.show(ui, key(a), |ui| ui.horizontal(|ui| {
                     let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
-            // A dot and the name while all is well; words and colour only on trouble.
-            let off_by_choice = off == Some("off");
-            let trouble = !*ok && !off_by_choice;
                     let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
                     self.marks.inline(ui, &a.symbol, path);
                     ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
@@ -2584,7 +2584,7 @@ impl App {
             let key = self.key(i);
             let dkey = drawing_key(&key.0);
             let past = !self.state.chart.alerts.only_active;
-            let alerts = self.state.alerts.iter().filter(|a| (past || !a.fired) && a.symbol == key.0).map(|a| (a.price, a.above, a.fired)).collect();
+            let alerts = self.state.alerts.iter().filter(|a| (past || !a.fired || motion::pulse(ui.ctx(), a.price).is_some()) && a.symbol == key.0).map(|a| (a.price, a.above, a.fired)).collect();
             let info = self.chart_info(&key);
             let paint = crate::canvas::paint(&self.state, self.styled.0);
             let day = self.pivot_bar(i, &key);
@@ -3004,6 +3004,10 @@ impl eframe::App for App {
         inside.set_clip_rect(free);
         let ui = &mut inside;
         openview::cloud::drawn();
+        // A new theme waits for a picture of the old one, which then clears away over it.
+        let wanted = self.state.dark;
+        let drawn_dark = motion::fade_theme(&ctx, wanted);
+        self.state.dark = drawn_dark;
         theme::FAMILY.store(self.state.theme, std::sync::atomic::Ordering::Relaxed);
         crate::canvas::begin(&self.state);
         let t = &self.state.chart.trading;
@@ -3029,9 +3033,9 @@ impl eframe::App for App {
         if ctx.zoom_factor() != zoom {
             ctx.set_zoom_factor(zoom);
         }
-        let look = format!("{:?}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners);
+        let look = format!("{:?}{}{}{}{}", self.state.look, self.state.theme, self.state.compact, self.state.corners, motion::reduced());
         if (light, &look) != (self.styled.0, &self.styled.1) {
-            theme::apply(&ctx, light, true, &self.state.look, self.state.compact, self.state.corners);
+            theme::apply(&ctx, light, !motion::reduced(), &self.state.look, self.state.compact, self.state.corners);
             // This frame's page was made with the old style.
             ui.set_style(ctx.global_style());
             self.styled = (light, look);
@@ -3089,25 +3093,26 @@ impl eframe::App for App {
         }
         let t = motion::presence(&ctx, egui::Id::unique("typed-tf-t"), !self.typed_tf.is_empty());
         if t > 0.0 {
-            let pass = ctx.cumulative_pass_nr();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toast-up"), pass));
-            let mut back = false;
-            let shown = egui::Area::new(egui::Id::unique("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).fade_in(false).show(&ctx, |ui| {
+            let shown = egui::Area::new(egui::Id::unique("typed-tf")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).fade_in(false).interactable(false).show(&ctx, |ui| {
                 ui.set_opacity(t);
                 theme::solid(ui.style()).show(ui, |ui| ui.label(RichText::new(format!("{}  {}", icon::TIMER, self.typed_shown)).font(bold(20.0))));
             });
-            // Typed: it is there with the key.
-            motion::slide(&shown.response, egui::Vec2::ZERO);
+            motion::swell(&shown.response, t);
         }
         self.one_dialog(&ctx);
         #[cfg(target_os = "android")]
         self.typing.frame(&ctx, crate::android::prompt);
+        // Unless it was switched in this frame, the choice comes back before it is saved.
+        if self.state.dark == drawn_dark {
+            self.state.dark = wanted;
+        }
         self.remember(&ctx);
-                self.autosave(ctx.input(|i| i.viewport().close_requested()));
+        self.autosave(ctx.input(|i| i.viewport().close_requested()));
         self.trade.save();
         crate::cursor::finish(&ctx);
         self.lock_layer(&ctx, pal, held);
         self.stage.finish(&ctx);
+        motion::fade_paint(&ctx);
         // The clock and data ages keep moving without input.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
