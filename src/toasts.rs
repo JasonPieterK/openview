@@ -100,7 +100,7 @@ impl App {
                     // As wide as its words, but a long message wraps.
                     let words = &self.toasts[k].text;
                     let wide = ui.painter().layout_no_wrap(format!("{}  {words}", icon::BELL_RINGING), theme::ui_font(14.0), Color32::WHITE).size().x;
-                    ui.set_max_width(wide.max(300.0).min(560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
+                    ui.set_max_width(wide.clamp(300.0, 560.0).min(ui.ctx().content_rect().width() - 48.0) + 2.0);
                     let line = |text: String| egui::Label::new(RichText::new(text).color(Color32::from(pal.ink)).size(14.0)).wrap();
                     match undo {
                         None => {

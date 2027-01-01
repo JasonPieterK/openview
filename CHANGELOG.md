@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Wide symbol picker with a chart preview; wide Indicators with a short description and preview; a live chart under short Settings pages.
+- Layout menu: one, two or four charts and saved layouts as picture tiles. Multi-chart is back.
+- The empty positions panel folds to its tab row; an empty Closed tab says why.
+- The PIN card frosts the window, and a wrong PIN shakes the dots. First run: a chart preview on step one and currencies in columns.
+- Phones: the menu and timeframes open as sheets that drag down to close.
+- Quieter top bar and status bar; News in three columns; plain installer errors.
+- Motion: sliding first-run steps, price flashes and rolling digits, a light and dark cross-fade, stacked messages, a draining Undo line, an alert pulse, installer fades and more. Windows "Animation effects" off stops movement.
+- Fixed: wide popups opening in the top left corner; one Escape closes News and Settings.
 - Popups are frosted glass (the second of three strengths), the first run too.
 - First run: wide, with pictures of each mode, theme and candle look, indicators to tick, and only your broker's own symbols. Enter presses Next.
 - Your computer's currency is first in the currency list.
