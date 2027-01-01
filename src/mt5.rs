@@ -1389,7 +1389,7 @@ print(first, short, len(down), file=real)
         let close = Order::Close { ticket: 1, volume: 0.0 };
         let lines = [(2, "Demo-Server"), (1, "Other"), (0, "")].map(|(l, s)| order_line(1, &close, &(l, s.into())));
         let code = "import json,sys,openview_mt5 as h\nprint([h.trade(q)[0] for q in json.loads(sys.argv[1])], h.trade({'cmd':'close','ticket':1})[0])";
-        let out = Command::new("python3").args(["-c", code, &json!(lines).to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5:{root}/mt5")).env("FAKE_CONTROL", "none").output().unwrap();
+        let out = Command::new("python3").args(["-c", code, &json!(lines).to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5{}{root}/mt5", if cfg!(windows) { ";" } else { ":" })).env("FAKE_CONTROL", "none").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[False, False, False] False", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -1404,7 +1404,7 @@ print(first, short, len(down), file=real)
         let sent = |deviation: Option<u32>| {
             let line = order_line(1, &Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation }, &demo());
             let code = "import json,sys,MetaTrader5 as m,openview_mt5 as h\nseen=[]\nreal=m.order_send\nm.order_send=lambda r:(seen.append(r['deviation']),real(r))[1]\nh.trade(json.loads(sys.argv[1]))\nprint(seen)";
-            let out = Command::new("python3").args(["-c", code, &line.to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5:{root}/mt5")).env("TMPDIR", &own).output().unwrap();
+            let out = Command::new("python3").args(["-c", code, &line.to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5{}{root}/mt5", if cfg!(windows) { ";" } else { ":" })).env("TMPDIR", &own).output().unwrap();
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
         assert_eq!(sent(Some(37)), "[37]");
