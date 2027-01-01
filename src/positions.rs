@@ -654,7 +654,11 @@ impl App {
                         2 => side(ui, g.buy, ""),
                         3 => _ = ui.label(lots(g.lots)),
                         4 => _ = ui.label(format!("{}{:.digits$}", if many { "≈ " } else { "" }, g.open)),
-                        5 => _ = ui.label(format!("{:.digits$}", g.now)),
+                        5 => {
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let ink = ui.visuals().text_color();
+                            rolled(ui, egui::Id::unique(("live-price", key(g))), &format!("{:.digits$}", g.now), g.now, pal, ink, font);
+                        }
                         6 | 7 => {
                             let level = if k == 6 { g.tp } else { g.sl };
                             let name = if k == 6 { "Take profit" } else { "Stop loss" };
@@ -691,12 +695,14 @@ impl App {
                         11 if waiting => badge(ui, "SENDING", pal.accent),
                         11 => {
                             let text = money(g.profit);
+                            let id = egui::Id::unique(("live-profit", key(g)));
                             if let Some(more) = openview::convert::also(g.profit, currency) {
+                                flashed(ui, id, &text, g.profit, pal);
                                 stacked(ui, &text, &more, result(pal, g.profit), pal.mute);
                                 return;
                             }
                             let font = super::super::pill::fit(ui.painter(), &text, theme::ui_font(13.5), ui.available_width());
-                            ui.label(RichText::new(text).font(font).color(result(pal, g.profit)));
+                            rolled(ui, id, &text, g.profit, pal, result(pal, g.profit), font);
                         }
                         _ => {
                             ui.spacing_mut().item_spacing.x = 4.0;
