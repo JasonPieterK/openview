@@ -49,6 +49,16 @@ impl App {
     }
 
     pub(super) fn fold_button(&mut self, ui: &mut egui::Ui, pal: Palette, card: Card, size: egui::Vec2) {
+        // The positions also fold by themselves, so the arrow goes by what is on screen.
+        if card == Card::Trade {
+            let shut = self.trade_shut();
+            let (glyph, tip) = if shut { (icon::CARET_UP, "Unfold") } else { (icon::CARET_DOWN, "Fold to a strip") };
+            if head_button(ui, pal, size, glyph, tip) {
+                self.state.folded.trade = !shut;
+                self.trade.peek = shut;
+            }
+            return;
+        }
         let Some(folded) = self.folded(card) else { return };
         let (away, back) = match card {
             Card::Tools => (icon::CARET_DOUBLE_LEFT, icon::CARET_DOUBLE_RIGHT),
@@ -91,6 +101,7 @@ impl App {
         kit::set_free(ui.ctx(), all);
         let open = self.openness(ui.ctx());
         let folded = self.state.folded;
+        let trade_shut = self.trade_shut();
         // Standing, then lying flat. Thicker for a finger.
         let finger = kit::finger();
         let ends = move |card, shut: bool| match card {
@@ -105,7 +116,7 @@ impl App {
         let shut = move |card| match card {
             Card::Tools => folded.tools,
             Card::Watch => folded.watch,
-            Card::Trade => folded.trade,
+            Card::Trade => trade_shut,
             Card::Order => folded.order,
             _ => false,
         };

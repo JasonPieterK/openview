@@ -271,6 +271,11 @@ impl App {
         });
         how_to_read(ui, pal);
         let got = self.news.got.lock().map(|g| g.clone()).unwrap_or_default();
+        // The releases clear in when they arrive, not with a hard cut.
+        let here = motion::presence(ui.ctx(), egui::Id::unique("news-here"), matches!(got, Got::List(_)));
+        if matches!(got, Got::List(_)) {
+            ui.multiply_opacity(0.3 + 0.7 * here);
+        }
         let list = match got {
             Got::List(list) => list,
             Got::Failed(e) => {
@@ -321,9 +326,9 @@ impl App {
         let Some(t) = dialog_open(ctx, "news", self.news_open) else { return };
         let mut open = true;
         dialog(ctx, "News", "news", t, &mut open, |ui| {
-            // Two columns beside the chart, three on a large screen; fewer releases take fewer.
-            let columns = if !kit::beside(ui.ctx(), "news") { 1 } else if kit::free(ui.ctx()).width() >= 1900.0 { 3 } else { 2 };
-            kit::width(ui, [420.0, 760.0, 1130.0][columns - 1]);
+            // Three columns on a wide screen, one where there is no room beside the chart.
+            let columns = if kit::beside(ui.ctx(), "news") { 3 } else { 1 };
+            kit::width(ui, if columns == 1 { 420.0 } else { 1130.0 });
             self.news_list(ui, pal, columns);
         });
         self.news_open &= open;

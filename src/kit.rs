@@ -101,6 +101,8 @@ pub fn about(id: &str) -> (&'static str, &'static str) {
         "colours" => (icon::PALETTE, "Candles, lines and background"),
         "levels" => (icon::RULER, "Support, pivot, resistance"),
         "symbols" => (icon::MAGNIFYING_GLASS, "Search every market"),
+        "menu-sheet" => (icon::LIST, "OpenView"),
+        "tf-sheet" => (icon::TIMER, "How long each candle is"),
         "drawing" => (icon::PENCIL_SIMPLE, "Style and text"),
         "pine" => (icon::CODE, "Write your own indicator"),
         "agent" => (icon::ROBOT, "A local program that drives the app"),
@@ -193,8 +195,12 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
     need_glyphs(ui.ctx(), "\u{1F4CB}");
     let short = short(ui.ctx());
     let side = if finger() { 44.0 } else { 36.0 };
+    let (name_high, sub_high) = ui.fonts_mut(|f| (f.row_height(&bold(20.0)), f.row_height(&ui_font(12.0))));
+    let words_high = if short { name_high } else { name_high + sub_high };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
+        // The mark, the words and the close button share one middle.
+        ui.set_min_height(words_high.max(side));
         match back {
             Some(back) => {
                 if name(ui.add_sized([side, side], egui::Button::new(RichText::new(icon::CARET_LEFT).size(18.0))), "Back").on_hover_text("Back").clicked() {
@@ -204,14 +210,17 @@ pub fn header(ui: &mut Ui, glyph: &str, title: &str, sub: &str, back: Option<&mu
             None if short => {}
             None => {
                 let (pair, ink) = soft(ui);
-                let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+                let (room, _) = ui.allocate_exact_size(vec2(36.0, words_high.max(36.0)), Sense::hover());
+                let r = egui::Rect::from_center_size(room.center(), vec2(36.0, 36.0));
                 ui.painter().add(gradient(r, f32::from(radius(ui).nw.min(11)), pair));
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, ui_font(19.0), ink);
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = name(ui.add_sized([side, side], egui::Button::new(RichText::new(icon::X).size(18.0))), "Close").on_hover_text("Close").clicked();
-            ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+            // On a ground of its own, so that it ends where the cards below it end.
+            let ground = ui.visuals().widgets.inactive.bg_fill.gamma_multiply(0.6);
+            close = name(ui.add_sized([side, side], egui::Button::new(RichText::new(icon::X).size(18.0)).fill(ground)), "Close").on_hover_text("Close").clicked();
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), words_high), Layout::top_down(Align::LEFT), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new(title).font(bold(20.0))).selectable(false).truncate());
                 if !short {

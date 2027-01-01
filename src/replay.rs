@@ -73,7 +73,10 @@ struct Preview {
     shown: String,
     job: Option<Job>,
     frames: Vec<egui::TextureHandle>,
-    thumbs: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Each style's picture, and when its first one came.
+    thumbs: std::collections::HashMap<String, (egui::TextureHandle, Instant)>,
+    /// When the pictures on show came.
+    arrived: Option<Instant>,
     /// Pictures of the newer choices, coming in while the old ones play.
     next: Vec<egui::TextureHandle>,
     paused: bool,
@@ -226,11 +229,12 @@ fn folder() -> PathBuf {
 
 fn pick<T: PartialEq + Copy>(ui: &mut egui::Ui, now: &mut T, of: &[(T, &str)]) {
     ui.horizontal_wrapped(|ui| {
+        let id = ui.next_auto_id();
+        let mut mark = motion::Choice::new(ui);
         for &(value, text) in of {
-            if ui.selectable_label(*now == value, text).clicked() {
-                *now = value;
-            }
+            mark.value(ui, now, value, text);
         }
+        mark.end(ui, id);
     });
 }
 
@@ -340,17 +344,22 @@ impl App {
                 p.next.push(t);
             }
             if let Some((style, t)) = line.thumb.and_then(|(s, f)| picture(ctx, &f).map(|t| (s, t))) {
-                p.thumbs.insert(style, t);
+                let came = p.thumbs.get(&style).map_or_else(Instant::now, |old| old.1);
+                p.thumbs.insert(style, (t, came));
             }
             if let Some(e) = line.error {
                 p.error = e;
             }
             if line.done.is_some() {
                 p.frames = std::mem::take(&mut p.next);
+                p.arrived = Some(Instant::now());
             }
             ended |= line.end;
         }
         // The first choice of all plays as it arrives.
+        if p.frames.is_empty() && !p.next.is_empty() {
+            p.arrived = Some(Instant::now());
+        }
         if p.frames.is_empty() || ended && !p.next.is_empty() {
             p.frames.extend(std::mem::take(&mut p.next));
         }
@@ -450,14 +459,15 @@ impl App {
             ui.add_space(8.0);
             let r = &mut self.replay;
             let making = r.job.is_some() && r.status != "Reading your history";
-            if !r.status.is_empty() {
+            motion::reveal(ui, "replay-status", !r.status.is_empty(), |ui| {
                 theme::need_glyphs(ui.ctx(), &r.status);
                 let status = if making && r.progress > 0.0 { format!("{} · {:.0}%", r.status, r.progress * 100.0) } else { r.status.clone() };
                 ui.add(egui::Label::new(RichText::new(status).size(12.0).color(pal.mute)).wrap());
-            }
-            if making {
-                kit::progress(ui, r.progress);
-            }
+            });
+            motion::reveal(ui, "replay-bar", making, |ui| {
+                let at = motion::measure(ui.ctx(), egui::Id::unique("replay-progress"), r.progress, 0.0, false);
+                kit::progress(ui, at);
+            });
             ui.horizontal(|ui| {
                 if !r.made.is_empty() && ui.button(format!("{}  Open the folder", icon::FOLDER_OPEN)).clicked() {
                     let _ = Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(folder()).spawn();
@@ -496,8 +506,13 @@ impl App {
             let on = r.style == id;
             let paint = ui.painter();
             paint.rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
-            if let Some(t) = r.preview.thumbs.get(id) {
-                paint.image(t.id(), fit(t, rect.shrink(4.0).with_max_y(rect.bottom() - 22.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let room = rect.shrink(4.0).with_max_y(rect.bottom() - 22.0);
+            let clear = r.preview.thumbs.get(id).map_or(0.0, |(_, came)| motion::entered(ui.ctx(), came.elapsed().as_secs_f32(), motion::TIME));
+            if clear < 1.0 {
+                placeholder(paint, room, if r.wide { 16.0 / 9.0 } else { 9.0 / 16.0 }, pal.line.gamma_multiply(1.0 - clear));
+            }
+            if let Some((t, _)) = r.preview.thumbs.get(id) {
+                paint.image(t.id(), fit(t, room), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(clear));
             }
             paint.rect_stroke(rect, 8.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
             paint.text(pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), ui.visuals().text_color());
@@ -510,6 +525,7 @@ impl App {
     fn replay_preview(&mut self, ui: &mut egui::Ui, pal: Palette, size: egui::Vec2) {
         let working = self.replay.preview.job.is_some() || self.replay.preview.shown != self.replay.preview.wanted;
         let empty = self.replay.trades.is_empty();
+        let shape = if self.replay.wide { 16.0 / 9.0 } else { 9.0 / 16.0 };
         let p = &mut self.replay.preview;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         ui.painter().rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
@@ -525,6 +541,11 @@ impl App {
             } else {
                 "Drawing the preview".into()
             };
+            // Where the video will stand, while there is one to come.
+            if p.error.is_empty() && !empty {
+                placeholder(ui.painter(), rect.shrink(4.0), shape, pal.line.gamma_multiply(0.5));
+                ui.painter().text(rect.center() - vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::FILM_STRIP, egui::FontId::proportional(28.0), pal.mute);
+            }
             say(ui, rect.center(), &text);
             return;
         }
@@ -538,7 +559,11 @@ impl App {
         }
         // A second's rest on the result before it starts again.
         let t = &p.frames[(p.at as usize % (p.frames.len() + 8)).min(p.frames.len() - 1)];
-        ui.painter().image(t.id(), fit(t, rect.shrink(4.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let clear = p.arrived.map_or(1.0, |at| motion::entered(ui.ctx(), at.elapsed().as_secs_f32(), motion::TIME));
+        if clear < 1.0 {
+            placeholder(ui.painter(), rect.shrink(4.0), shape, pal.line.gamma_multiply(0.5 * (1.0 - clear)));
+        }
+        ui.painter().image(t.id(), fit(t, rect.shrink(4.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(clear));
         if p.paused {
             ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(160));
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::PLAY, egui::FontId::proportional(24.0), Color32::WHITE);
@@ -555,26 +580,23 @@ impl App {
         let mut reread = false;
         let top = ui.cursor().top();
         ui.horizontal_wrapped(|ui| {
+            let mut mark = motion::Choice::new(ui);
             for (days, text) in [(7, "Week"), (30, "Month"), (90, "3 months"), (365, "Year")] {
-                if ui.selectable_label(r.days == days, text).clicked() && r.days != days {
-                    r.days = days;
-                    reread = true;
-                }
+                reread |= mark.value(ui, &mut r.days, days, text).changed();
             }
+            mark.end(ui, "replay-days");
         });
         let symbols: BTreeSet<&str> = r.trades.iter().map(|t| t.symbol.as_str()).collect();
         ui.horizontal_wrapped(|ui| {
             pick(ui, &mut r.result, &[(0, "All"), (1, "Won"), (2, "Lost")]);
             if symbols.len() > 1 {
                 ui.separator();
-                if ui.selectable_label(r.symbol.is_empty(), "Any symbol").clicked() {
-                    r.symbol.clear();
-                }
+                let mut mark = motion::Choice::new(ui);
+                mark.value(ui, &mut r.symbol, String::new(), "Any symbol");
                 for s in symbols {
-                    if ui.selectable_label(r.symbol == s, s).clicked() {
-                        r.symbol = s.to_string();
-                    }
+                    mark.value(ui, &mut r.symbol, s.to_string(), s);
                 }
+                mark.end(ui, "replay-symbol");
             }
         });
         let shown: Vec<&Trade> = r
@@ -599,13 +621,15 @@ impl App {
         // Under the list: one video or many, and the two words on it.
         let below = 110.0;
         let list = (high - (ui.cursor().top() - top) - below).max(90.0);
-        egui::ScrollArea::vertical().id_salt("replay-trades").max_height(list).min_scrolled_height(list).auto_shrink([false, false]).show(ui, |ui| {
+        // A new period or filter comes in from its side.
+        let filter = (r.days as usize) * 3 + usize::from(r.result);
+        egui::ScrollArea::vertical().id_salt("replay-trades").max_height(list).min_scrolled_height(list).auto_shrink([false, false]).show(ui, |ui| motion::page(ui, "replay-list", filter, |ui| {
             for t in &shown {
                 let net = t.profit + t.commission + t.swap;
                 let when = chrono::DateTime::from_timestamp(t.exit_time, 0).map_or(String::new(), |d| d.format("%d %b %H:%M").to_string());
                 let mut on = r.chosen.contains(&t.id);
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut on, format!("{when}  {}  {} {}", t.symbol, t.side, t.lots)).changed() {
+                    if motion::check(ui, &mut on, format!("{when}  {}  {} {}", t.symbol, t.side, t.lots)).changed() {
                         if on {
                             r.chosen.insert(t.id);
                         } else {
@@ -615,7 +639,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(openview::core::money(net)).color(if net < 0.0 { pal.down } else { pal.up })));
                 });
             }
-        });
+        }));
         ui.horizontal(|ui| pick(ui, &mut r.combine, &[(true, "One video, all trades"), (false, "One video each")]));
         for (text, hint) in [(&mut r.title, "Title"), (&mut r.watermark, "Watermark, like your @name")] {
             ui.add(egui::TextEdit::singleline(text).hint_text(hint).margin(8).desired_width(f32::INFINITY));
@@ -640,7 +664,7 @@ impl App {
         head(ui, "Profit as");
         pick(ui, &mut r.unit, &[("money", "Money"), ("percent", "%"), ("pips", "Pips"), ("hide", "Hidden")]);
         if r.unit == "money" && !second.is_empty() {
-            ui.checkbox(&mut r.second, format!("In {second}"));
+            motion::check(ui, &mut r.second, format!("In {second}"));
         }
         head(ui, "Averages");
         ui.horizontal_wrapped(|ui| {
@@ -655,14 +679,20 @@ impl App {
         head(ui, "Colors");
         ui.horizontal_wrapped(|ui| {
             const SETS: [([u8; 3], [u8; 3], &str); 2] = [([55, 214, 160], [255, 107, 107], "Green / red"), ([64, 140, 255], [255, 150, 50], "Blue / orange")];
-            if ui.selectable_label(!r.own_colors, "Style").clicked() {
+            let mut mark = motion::Choice::new(ui);
+            let res = ui.selectable_label(!r.own_colors, "Style");
+            if res.clicked() {
                 r.own_colors = false;
             }
+            mark.saw(&res, !r.own_colors);
             for (up, down, name) in SETS {
-                if ui.selectable_label(r.own_colors && r.up == up && r.down == down, name).clicked() {
+                let res = ui.selectable_label(r.own_colors && r.up == up && r.down == down, name);
+                if res.clicked() {
                     (r.own_colors, r.up, r.down) = (true, up, down);
                 }
+                mark.saw(&res, r.own_colors && r.up == up && r.down == down);
             }
+            mark.end(ui, "replay-colors");
         });
         ui.horizontal(|ui| {
             if ui.color_edit_button_srgb(&mut r.up).changed() | ui.color_edit_button_srgb(&mut r.down).changed() {
@@ -680,6 +710,12 @@ impl App {
             }
         });
     }
+}
+
+/// A blank of the video's shape, where its picture will be.
+fn placeholder(paint: &egui::Painter, room: Rect, shape: f32, color: Color32) {
+    let wide = room.width().min(room.height() * shape);
+    paint.rect_filled(Rect::from_center_size(room.center(), vec2(wide, wide / shape)), 6.0, color);
 }
 
 /// The largest box of the picture's shape inside `room`.

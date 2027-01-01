@@ -334,6 +334,8 @@ struct Sent {
 pub(super) struct Trading {
     /// The child lock is on: nobody trades, though the closing rules go on.
     pub held: bool,
+    /// The person unfolded the positions panel while it was empty.
+    pub peek: bool,
     pub account: Option<Account>,
     pub positions: Vec<Position>,
     pub deals: Vec<Deal>,

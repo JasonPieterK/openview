@@ -28,6 +28,17 @@ pub(super) fn flag(ui: &mut egui::Ui, code: &str) {
     ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
+/// How many currencies stand side by side: one in a card, three or four across a wide box.
+fn columns(wide: f32) -> usize {
+    if wide >= 820.0 {
+        4
+    } else if wide >= 600.0 {
+        3
+    } else {
+        1
+    }
+}
+
 /// Every currency, found by code or name. `chosen` empty is "none". True when it changed.
 pub(super) fn currency_list(ui: &mut egui::Ui, salt: &str, chosen: &mut String, high: f32) -> bool {
     let id = egui::Id::unique((salt, "currency-search"));
@@ -46,29 +57,50 @@ pub(super) fn currency_list(ui: &mut egui::Ui, salt: &str, chosen: &mut String, 
     }
     let mut changed = false;
     let row = if kit::finger() { 40.0 } else { 28.0 };
-    egui::ScrollArea::vertical().id_salt(salt).max_height(high).auto_shrink([false, true]).show_rows(ui, row, shown.len(), |ui, seen| {
-        for &(code, name) in &shown[seen] {
-            let picked = chosen == code;
-            let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::click());
-            if picked || res.hovered() {
-                ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill.gamma_multiply(if picked { 1.0 } else { 0.5 }));
-            }
-            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
-            if code.is_empty() {
-                inner.allocate_exact_size(vec2(24.0, 18.0), Sense::hover());
-            } else {
-                flag(&mut inner, code);
-                inner.add(egui::Label::new(RichText::new(code).font(mono(12.0))).selectable(false));
-            }
-            inner.add(egui::Label::new(name).selectable(false).truncate());
-            if picked {
-                inner.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(icon::CHECK));
-            }
-            if res.clicked() && !picked {
-                *chosen = code.to_string();
-                changed = true;
+    let across = columns(ui.available_width());
+    egui::ScrollArea::vertical().id_salt(salt).max_height(high).auto_shrink([false, true]).show_rows(ui, row, shown.len().div_ceil(across), |ui, seen| {
+        for line in seen {
+            let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), row), Sense::hover());
+            let gap = ui.spacing().item_spacing.x;
+            let cell = (whole.width() - gap * (across - 1) as f32) / across as f32;
+            for (k, &(code, name)) in shown.iter().skip(line * across).take(across).enumerate() {
+                let picked = chosen == code;
+                let rect = Rect::from_min_size(whole.min + vec2(k as f32 * (cell + gap), 0.0), vec2(cell, row));
+                let res = ui.interact(rect, ui.scope_id().with((salt, code)), Sense::click());
+                let marked = crate::motion::presence(ui.ctx(), res.id.with("picked"), picked);
+                let lit = (0.5 * crate::motion::hover(&res)).max(marked);
+                if lit > 0.0 {
+                    ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill.gamma_multiply(lit));
+                }
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+                inner.set_clip_rect(ui.clip_rect().intersect(rect));
+                if code.is_empty() {
+                    inner.allocate_exact_size(vec2(24.0, 18.0), Sense::hover());
+                } else {
+                    flag(&mut inner, code);
+                    inner.add(egui::Label::new(RichText::new(code).font(mono(12.0))).selectable(false));
+                }
+                // The tick keeps its place at the end, so a long name is cut before it.
+                inner.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if picked {
+                        ui.label(icon::CHECK);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(name).selectable(false).truncate()));
+                });
+                if res.clicked() && !picked {
+                    *chosen = code.to_string();
+                    changed = true;
+                }
             }
         }
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_wide_box_lists_currencies_in_three_or_four_columns() {
+        assert_eq!([320.0, 604.0, 840.0].map(super::columns), [1, 3, 4]);
+    }
 }

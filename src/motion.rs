@@ -306,9 +306,16 @@ pub struct Page {
     way: f32,
     t: f32,
     before: f32,
+    far: f32,
 }
 
 impl Page {
+    /// Comes in from further than a tab's content does, for a whole step.
+    pub fn far(mut self, points: f32) -> Page {
+        self.far = points;
+        self
+    }
+
     pub fn start(ui: &mut egui::Ui, id: impl Hash + std::fmt::Debug, key: usize) -> Page {
         let ctx = ui.ctx().clone();
         let id = Id::unique(("page", id));
@@ -325,13 +332,13 @@ impl Page {
         let before = ui.opacity();
         // Never from nothing, so no frame is blank.
         ui.multiply_opacity(0.3 + 0.7 * t);
-        Page { from: next_shape(ui), way, t, before }
+        Page { from: next_shape(ui), way, t, before, far: 12.0 }
     }
 
     pub fn end(self, ui: &mut egui::Ui) {
         ui.set_opacity(self.before);
         if self.t < 1.0 {
-            shift(ui, self.from, TSTransform::from_translation(vec2(12.0 * self.way * (1.0 - self.t), 0.0)));
+            shift(ui, self.from, TSTransform::from_translation(vec2(self.far * self.way * (1.0 - self.t), 0.0)));
         }
     }
 }
@@ -550,6 +557,137 @@ fn part([a, b, c]: [egui::Pos2; 3], t: f32) -> Vec<egui::Pos2> {
     let (first, second) = (a.distance(b), b.distance(c));
     let far = t * (first + second);
     if far <= first { vec![a, a.lerp(b, far / first.max(0.001))] } else { vec![a, b, b.lerp(c, (far - first) / second.max(0.001))] }
+}
+
+/// Whether the system asks for no movement: Windows "Animation effects" off.
+/// `OPENVIEW_STILL=1` does the same, for testing.
+pub fn reduced() -> bool {
+    #[cfg(windows)]
+    fn system() -> bool {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, out: *mut i32, ini: u32) -> i32;
+        }
+        const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+        let mut on = 1i32;
+        // SAFETY: this query writes one BOOL through the pointer, which outlives the call.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on, 0) };
+        ok != 0 && on == 0
+    }
+    #[cfg(not(windows))]
+    fn system() -> bool {
+        false
+    }
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| std::env::var_os("OPENVIEW_STILL").is_some()) || system()
+}
+
+/// Seconds for light to turn to dark, and back.
+const THEME: f32 = 0.2;
+
+#[derive(Clone, Copy)]
+struct Fade {
+    shown: bool,
+    asked: Option<u64>,
+    since: f64,
+}
+
+#[derive(Clone)]
+struct Picture(egui::TextureHandle);
+
+/// The theme to draw this frame, when `dark` is wanted. A change photographs the window as
+/// it is first, so that `fade_paint` can clear that picture away over the new theme.
+pub fn fade_theme(ctx: &egui::Context, dark: bool) -> bool {
+    let id = Id::unique("theme-fade");
+    let picture = Id::unique("theme-picture");
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let mut fade = ctx.data(|d| d.get_temp::<Fade>(id)).unwrap_or(Fade { shown: dark, asked: None, since: 0.0 });
+    let came = ctx.data(|d| d.get_temp::<Picture>(picture)).is_some();
+    match fade.asked {
+        Some(at) if came || pass > at + 6 => fade = Fade { shown: dark, asked: None, since: now },
+        Some(_) => ctx.request_repaint(),
+        None if fade.shown != dark && still(ctx) => fade.shown = dark,
+        None if fade.shown != dark => {
+            fade.asked = Some(pass);
+            ctx.data_mut(|d| d.remove::<Picture>(picture));
+            let keep = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {
+                let texture = keep.load_texture("theme", shot, egui::TextureOptions::LINEAR);
+                keep.data_mut(|d| d.insert_temp(Id::unique("theme-picture"), Picture(texture)));
+                keep.request_repaint();
+            })));
+            ctx.request_repaint();
+        }
+        None => {}
+    }
+    ctx.data_mut(|d| d.insert_temp(id, fade));
+    fade.shown
+}
+
+/// The old theme's picture, going. Call once, when everything else was painted.
+pub fn fade_paint(ctx: &egui::Context) {
+    let picture = Id::unique("theme-picture");
+    let Some(fade) = ctx.data(|d| d.get_temp::<Fade>(Id::unique("theme-fade"))) else { return };
+    if fade.asked.is_some() {
+        return;
+    }
+    let Some(texture) = ctx.data(|d| d.get_temp::<Picture>(picture)) else { return };
+    let t = entered(ctx, (ctx.input(|i| i.time) - fade.since) as f32, THEME);
+    if t >= 1.0 {
+        ctx.data_mut(|d| d.remove::<Picture>(picture));
+        return;
+    }
+    let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    ctx.layer_painter(LayerId::new(Order::Debug, picture)).image(texture.0.id(), ctx.viewport_rect(), uv, Color32::WHITE.gamma_multiply(1.0 - t));
+}
+
+/// Seconds that the line of a reached alert swells and settles.
+const PULSE: f32 = 0.9;
+
+fn pulse_id(level: f64) -> Id {
+    Id::unique(("alert-pulse", level.to_bits()))
+}
+
+/// The alert at `level` was reached: its line swells once.
+pub fn pulse_start(ctx: &egui::Context, level: f64) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(pulse_id(level), now));
+}
+
+/// 0 to 1 and back to 0, once, after `pulse_start`; None when it is over.
+pub fn pulse(ctx: &egui::Context, level: f64) -> Option<f32> {
+    let since = ctx.data(|d| d.get_temp::<f64>(pulse_id(level)))?;
+    let age = (ctx.input(|i| i.time) - since) as f32;
+    if !(0.0..PULSE).contains(&age) {
+        return None;
+    }
+    ctx.request_repaint();
+    Some((std::f32::consts::PI * easing::sin_in_out(age / PULSE)).sin().max(0.0))
+}
+
+/// Draw a floating box `by` lower than its place, as while a sheet is pulled down. Before
+/// `opened`, so that its picture on the way out starts from there.
+pub fn lower(ctx: &egui::Context, layer: LayerId, by: f32) {
+    if by != 0.0 {
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            let end = list.next_idx();
+            list.transform_after_rounding_range(ShapeIdx(0), end, TSTransform::from_translation(vec2(0.0, by)));
+        });
+    }
+}
+
+/// A floating box `t` there, a little smaller about its middle until it is all there.
+pub fn swell(res: &egui::Response, t: f32) {
+    own(&res.ctx, res.layer_id);
+    if t < 1.0 && !still(&res.ctx) {
+        let by = about(res.rect.center(), 0.95 + 0.05 * t);
+        res.ctx.graphics_mut(|g| {
+            let list = g.entry(res.layer_id);
+            let end = list.next_idx();
+            list.transform_after_rounding_range(ShapeIdx(0), end, by);
+        });
+    }
 }
 
 /// A box that keeps its own movement; `Stage` leaves its layer alone.

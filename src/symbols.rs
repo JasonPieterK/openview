@@ -233,6 +233,102 @@ fn bars(painter: &egui::Painter, center: egui::Pos2, disc: Color32, [light, fron
     bar(0.0, -1.8);
 }
 
+/// Where a small chart put its candles and prices.
+pub(super) struct Mini {
+    /// The first bar shown.
+    pub from: usize,
+    step: f32,
+    left: f32,
+    low: f64,
+    high: f64,
+    rect: Rect,
+}
+
+impl Mini {
+    /// The middle of the bar with this number.
+    pub fn x(&self, i: usize) -> f32 {
+        self.left + (i as f32 - self.from as f32 + 0.5) * self.step
+    }
+    pub fn y(&self, v: f64) -> f32 {
+        self.rect.bottom() - ((v - self.low) / (self.high - self.low)) as f32 * self.rect.height()
+    }
+    pub fn step(&self) -> f32 {
+        self.step
+    }
+}
+
+/// The newest candles of `bars` in the colours and shape of the chart settings, small: for the
+/// previews of Settings, the symbol picker and the indicators. `with`: other values on the
+/// same price scale, one per bar, that must stay in sight.
+pub(super) fn mini_chart(p: &egui::Painter, rect: Rect, state: &State, light: f32, bars: &[Bar], kind: ChartType, with: &[&[f64]]) -> Option<Mini> {
+    let paint = crate::canvas::paint(state, light);
+    crate::canvas::background(p, rect, paint.back);
+    let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    // Room for the price labels at the right.
+    let plot = Rect::from_min_max(rect.min + vec2(6.0, 8.0), rect.max - vec2(62.0, 8.0));
+    let count = bars.len().min((plot.width() / 6.0).max(8.0) as usize);
+    if count == 0 || plot.height() < 10.0 {
+        return None;
+    }
+    let from = bars.len() - count;
+    let mut low = bars[from..].iter().map(|b| b.l).fold(f64::INFINITY, f64::min);
+    let mut high = bars[from..].iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max);
+    for values in with {
+        for v in values.iter().skip(from).filter(|v| v.is_finite()) {
+            (low, high) = (low.min(*v), high.max(*v));
+        }
+    }
+    let room = ((high - low) * 0.06).max(high.abs() * 1e-6).max(1e-9);
+    let m = Mini { from, step: plot.width() / count as f32, left: plot.left(), low: low - room, high: high + room, rect: plot };
+    for k in 1..4 {
+        let at = k as f32 / 4.0;
+        let y = plot.top() + plot.height() * at;
+        paint.horizontal.draw(&p, pos2(rect.left(), y), pos2(plot.right(), y));
+        let x = plot.left() + plot.width() * at;
+        paint.vertical.draw(&p, pos2(x, rect.top()), pos2(x, rect.bottom()));
+        let v = m.high - (m.high - m.low) * f64::from(at);
+        p.text(pos2(rect.right() - 4.0, y), Align2::RIGHT_CENTER, crate::canvas::label(v), mono(10.0), paint.text);
+    }
+    let set = &state.chart.symbol;
+    let half = (m.step * 0.32).max(1.0);
+    let closes = || (from..bars.len()).map(|i| pos2(m.x(i), m.y(bars[i].c)));
+    match kind {
+        ChartType::Line | ChartType::StepLine | ChartType::Area | ChartType::Baseline => {
+            crate::extras::stroked(&p, closes().collect(), paint.line.stroke, paint.line.dash);
+        }
+        _ => {
+            for (i, b) in bars.iter().enumerate().skip(from) {
+                let up = if set.by_previous && i > 0 { b.c >= bars[i - 1].c } else { b.c >= b.o };
+                let [color, wick, border] = paint.pal.candle[usize::from(!up)];
+                let x = m.x(i).round() + 0.5;
+                let (top, bottom) = (m.y(b.o.max(b.c)), m.y(b.o.min(b.c)));
+                if set.wick {
+                    p.vline(x, m.y(b.h)..=top, Stroke::new(1.0, wick));
+                    p.vline(x, bottom..=m.y(b.l), Stroke::new(1.0, wick));
+                }
+                let body = Rect::from_x_y_ranges(x - half..=x + half, top..=bottom.max(top + 1.0));
+                let hollow = kind == ChartType::Hollow && up;
+                if set.body && !hollow {
+                    p.rect_filled(body, 0.0, color);
+                }
+                if hollow || set.border && (border != color || !set.body) {
+                    p.rect_stroke(body, 0.0, Stroke::new(1.0, if set.border { border } else { color }), egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+    // The newest price.
+    let last = bars[bars.len() - 1];
+    let color = paint.last.unwrap_or(paint.pal.candle[usize::from(last.c < last.o)][0]);
+    let y = m.y(last.c);
+    crate::extras::stroked(&p, vec![pos2(rect.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, color), 2);
+    let text = p.layout_no_wrap(crate::canvas::label(last.c), mono(10.0), crate::canvas::ink_on(color));
+    let tag = Rect::from_min_size(pos2(rect.right() - text.size().x - 6.0, y - text.size().y / 2.0 - 1.0), text.size() + vec2(4.0, 2.0));
+    p.rect_filled(tag, 3.0, color);
+    p.galley(tag.min + vec2(2.0, 1.0), text, color);
+    Some(m)
+}
+
 /// What the picker lists, kept until the search or the lists change.
 #[derive(Default)]
 pub(super) struct Found {
@@ -312,8 +408,11 @@ impl App {
         let found = std::mem::take(&mut self.found);
         let title = self.picking_last;
         let mut tab = self.kind_tab;
+        let screen = ctx.content_rect().size();
+        // A large landscape screen: markets at the left, the list, and the chart of one beside it.
+        let wide = screen.x >= 900.0 && !kit::phone(ctx) && !kit::short(ctx);
         dialog(ctx, title, "symbols", t, &mut open, |ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 40.0).min(540.0));
+            ui.set_width((screen.x - if wide { 80.0 } else { 40.0 }).min(if wide { 1040.0 } else { 540.0 }));
             let res = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(format!("{}  Search, e.g. BTC, gold or EURUSD", icon::MAGNIFYING_GLASS)).desired_width(f32::INFINITY));
             if self.picking.is_some() {
                 res.request_focus();
@@ -321,6 +420,47 @@ impl App {
             ui.add_space(4.0);
             // A low screen keeps the chips on one row that slides, so that the list has room.
             let short = crate::kit::short(ui.ctx());
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                motion::jump(ui.ctx());
+                chosen = found.rows.iter().find(|x| x.2.name.eq_ignore_ascii_case(&q)).or(found.rows.first()).map(|x| x.2.clone());
+            }
+            let nth = self.kind_tab.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |k| k + 1);
+            if wide {
+                ui.separator();
+                let tall = (screen.y - 260.0).clamp(240.0, 460.0);
+                let mut over = None;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.allocate_ui_with_layout(vec2(136.0, tall), Layout::top_down_justified(Align::LEFT), |ui| {
+                        ui.set_width(136.0);
+                        ui.spacing_mut().button_padding = vec2(10.0, 7.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let mut mark = motion::Choice::new(ui);
+                        let kinds = std::iter::once(None).chain(Kind::ALL.into_iter().map(Some));
+                        for k in kinds {
+                            let name = k.map_or_else(|| format!("{}  All", icon::LIST), |k| format!("{}  {}", k.glyph(), k.name()));
+                            let res = ui.add(egui::Button::selectable(tab == k, name).right_text(""));
+                            mark.saw(&res, tab == k);
+                            if res.clicked() {
+                                tab = k;
+                            }
+                        }
+                        mark.end(ui, "symbol-kinds");
+                    });
+                    let side = (ui.available_width() * 0.45).min(380.0);
+                    let list = ui.available_width() - side - 12.0;
+                    ui.allocate_ui_with_layout(vec2(list, tall), Layout::top_down(Align::LEFT), |ui| {
+                        ui.set_width(list);
+                        over = self.symbol_list(ui, pal, &found, nth, tall, &mut chosen);
+                    });
+                    ui.allocate_ui_with_layout(vec2(side, tall), Layout::top_down(Align::LEFT), |ui| {
+                        ui.set_width(side);
+                        let first = found.rows.iter().find(|x| x.2.name.eq_ignore_ascii_case(&q)).or(found.rows.first()).map(|x| &x.2);
+                        self.symbol_preview(ui, pal, over.as_ref(), first, tall);
+                    });
+                });
+                return;
+            }
             let mut chips = |ui: &mut egui::Ui| {
                 // Rounded chips, as TradingView's.
                 let widgets = &mut ui.visuals_mut().widgets;
@@ -346,71 +486,12 @@ impl App {
                 ui.horizontal_wrapped(chips);
             }
             ui.separator();
-            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                motion::jump(ui.ctx());
-                chosen = found.rows.iter().find(|x| x.2.name.eq_ignore_ascii_case(&q)).or(found.rows.first()).map(|x| x.2.clone());
-            }
             let high = if short { (ui.ctx().content_rect().height() - 220.0).max(100.0) } else { 430.0 };
-            let nth = self.kind_tab.and_then(|k| Kind::ALL.iter().position(|a| *a == k)).map_or(0, |k| k + 1);
-            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high.min(360.0)).auto_shrink([false, false]).show_viewport(ui, |ui, view| {
-                let turn = motion::Page::start(ui, "symbol-list", nth);
-                // Brokers list thousands: only the rows in sight are drawn.
-                const ROW: f32 = 46.0;
-                const HEAD: f32 = 26.0;
-                let heads = found.rows.windows(2).filter(|w| w[0].0 != w[1].0).count() + usize::from(!found.rows.is_empty());
-                let (left, top, wide) = (ui.max_rect().left(), ui.max_rect().top(), ui.available_width());
-                if !found.rows.is_empty() {
-                    ui.set_height(found.rows.len() as f32 * ROW + heads as f32 * HEAD);
-                }
-                let (mut y, mut section) = (0.0, None);
-                for (at, k, s, desc) in &found.rows {
-                    if section != Some(*at) {
-                        section = Some(*at);
-                        ui.painter().text(pos2(left + 2.0, top + y + HEAD / 2.0), Align2::LEFT_CENTER, at.title(), bold(12.0), pal.mute);
-                        y += HEAD;
-                    }
-                    let from = y;
-                    y += ROW;
-                    if y < view.min.y || from > view.max.y {
-                        continue;
-                    }
-                    theme::need_glyphs(ctx, &s.name);
-                    theme::need_glyphs(ctx, desc);
-                    let rect = Rect::from_min_size(pos2(left, top + from), vec2(wide, ROW - 2.0));
-                    let res = ui.interact(rect, ui.scope_id().with(("symbol", s)), Sense::click());
-                    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {desc}, {}", s.name, src_name(s.src))));
-                    let spec = self.trade.specs.get(&s.name).filter(|_| s.src == Source::Mt5);
-                    let path = spec.map_or("", |x| x.path.as_str()).to_string();
-                    // Why a chart of it would stand still, or an order would be refused.
-                    let note = match spec {
-                        Some(x) if x.live == Some(false) => "No live prices",
-                        Some(x) if x.quote_only => "View only",
-                        _ => k.name(),
-                    };
-                    let lift = motion::hover(&res);
-                    let p = ui.painter();
-                    if lift > 0.0 {
-                        p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(lift));
-                    }
-                    self.marks.paint(p, rect.left_center() + vec2(18.0, 0.0), s, &path);
-                    p.text(rect.left_center() + vec2(40.0, -8.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
-                    let mut job = egui::text::LayoutJob::simple_singleline(desc.clone(), theme::ui_font(12.0), pal.mute);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 160.0).max(60.0));
-                    let words = p.layout_job(job);
-                    p.galley(rect.left_center() + vec2(40.0, 9.0 - words.size().y / 2.0), words, pal.mute);
-                    p.text(rect.right_center() + vec2(-10.0, -8.0), Align2::RIGHT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.ink);
-                    p.text(rect.right_center() + vec2(-10.0, 9.0), Align2::RIGHT_CENTER, note, theme::ui_font(12.0), pal.mute);
-                    if res.clicked() {
-                        chosen = Some(s.clone());
-                    }
-                }
-                if found.rows.is_empty() {
-                    let waiting = self.symbols.is_empty();
-                    ui.label(if waiting { "Waiting for the symbol lists. Check the status at the bottom." } else { "No match. MetaTrader symbols appear once MetaTrader 5 is open and logged in." });
-                }
-                turn.end(ui);
-            });
+            self.symbol_list(ui, pal, &found, nth, high, &mut chosen);
         });
+        if !wide || !open {
+            self.preview = None;
+        }
         self.found = found;
         self.kind_tab = tab;
         if let Some(s) = chosen {
@@ -430,6 +511,130 @@ impl App {
         if !open {
             self.picking = None;
         }
+    }
+
+    /// The rows of the picker. Returns the one under the pointer.
+    fn symbol_list(&mut self, ui: &mut egui::Ui, pal: Palette, found: &Found, nth: usize, high: f32, chosen: &mut Option<Symbol>) -> Option<Symbol> {
+        let ctx = ui.ctx().clone();
+        let mut over = None;
+        egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high.min(360.0)).auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+            let turn = motion::Page::start(ui, "symbol-list", nth);
+            // Brokers list thousands: only the rows in sight are drawn.
+            const ROW: f32 = 46.0;
+            const HEAD: f32 = 26.0;
+            let heads = found.rows.windows(2).filter(|w| w[0].0 != w[1].0).count() + usize::from(!found.rows.is_empty());
+            let (left, top, wide) = (ui.max_rect().left(), ui.max_rect().top(), ui.available_width());
+            if !found.rows.is_empty() {
+                ui.set_height(found.rows.len() as f32 * ROW + heads as f32 * HEAD);
+            }
+            let (mut y, mut section) = (0.0, None);
+            for (at, k, s, desc) in &found.rows {
+                if section != Some(*at) {
+                    section = Some(*at);
+                    ui.painter().text(pos2(left + 2.0, top + y + HEAD / 2.0), Align2::LEFT_CENTER, at.title(), bold(12.0), pal.mute);
+                    y += HEAD;
+                }
+                let from = y;
+                y += ROW;
+                if y < view.min.y || from > view.max.y {
+                    continue;
+                }
+                theme::need_glyphs(&ctx, &s.name);
+                theme::need_glyphs(&ctx, desc);
+                let rect = Rect::from_min_size(pos2(left, top + from), vec2(wide, ROW - 2.0));
+                let res = ui.interact(rect, ui.scope_id().with(("symbol", s)), Sense::click());
+                res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}, {desc}, {}", s.name, src_name(s.src))));
+                if res.hovered() || res.has_focus() {
+                    over = Some(s.clone());
+                }
+                let spec = self.trade.specs.get(&s.name).filter(|_| s.src == Source::Mt5);
+                let path = spec.map_or("", |x| x.path.as_str()).to_string();
+                // Why a chart of it would stand still, or an order would be refused.
+                let note = match spec {
+                    Some(x) if x.live == Some(false) => "No live prices",
+                    Some(x) if x.quote_only => "View only",
+                    _ => k.name(),
+                };
+                let lift = motion::hover(&res);
+                let p = ui.painter();
+                if lift > 0.0 {
+                    p.rect_filled(rect, 4.0, pal.panel2.gamma_multiply(lift));
+                }
+                self.marks.paint(p, rect.left_center() + vec2(18.0, 0.0), s, &path);
+                p.text(rect.left_center() + vec2(40.0, -8.0), Align2::LEFT_CENTER, &s.name, bold(13.5), pal.ink);
+                let mut job = egui::text::LayoutJob::simple_singleline(desc.clone(), theme::ui_font(12.0), pal.mute);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 160.0).max(60.0));
+                let words = p.layout_job(job);
+                p.galley(rect.left_center() + vec2(40.0, 9.0 - words.size().y / 2.0), words, pal.mute);
+                p.text(rect.right_center() + vec2(-10.0, -8.0), Align2::RIGHT_CENTER, src_name(s.src), theme::ui_font(12.0), pal.ink);
+                p.text(rect.right_center() + vec2(-10.0, 9.0), Align2::RIGHT_CENTER, note, theme::ui_font(12.0), pal.mute);
+                if res.clicked() {
+                    *chosen = Some(s.clone());
+                }
+            }
+            if found.rows.is_empty() {
+                let waiting = self.symbols.is_empty();
+                ui.label(if waiting { "Waiting for the symbol lists. Check the status at the bottom." } else { "No match. MetaTrader symbols appear once MetaTrader 5 is open and logged in." });
+            }
+            turn.end(ui);
+        });
+        over
+    }
+
+    /// The symbol under the pointer, once it rests there, else the first in the list: its name,
+    /// price and a small chart on the active chart's timeframe.
+    fn symbol_preview(&mut self, ui: &mut egui::Ui, pal: Palette, over: Option<&Symbol>, first: Option<&Symbol>, high: f32) {
+        let tf = self.state.layout.panes[self.active].tf;
+        let slot = egui::Id::unique("preview-hover");
+        // A pointer that only passes over a row loads nothing.
+        if let Some(s) = over {
+            let now = ui.input(|i| i.time);
+            let (was, since) = ui.data(|d| d.get_temp::<(Symbol, f64)>(slot)).filter(|k| k.0 == *s).unwrap_or_else(|| (s.clone(), now));
+            ui.data_mut(|d| d.insert_temp(slot, (was, since)));
+            if now - since >= 0.12 {
+                self.preview = Some((s.clone(), tf));
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(120));
+            }
+        }
+        let shown = self.preview.as_ref().map(|k| k.0.clone()).or_else(|| first.cloned());
+        let Some(s) = shown else { return };
+        // Hovering never adds anything to MetaTrader's Market Watch.
+        let closed = s.src == Source::Mt5 && (self.dark(Source::Mt5) || self.trade.specs.get(&s.name).is_some_and(|x| !x.watch));
+        if !closed {
+            self.preview = Some((s.clone(), tf));
+        }
+        egui::Frame::new().fill(pal.panel2.gamma_multiply(0.5)).corner_radius(12.0).inner_margin(12).show(ui, |ui| {
+            let wide = ui.available_width();
+            ui.set_width(wide);
+            let path = self.path_of(&s).to_string();
+            ui.horizontal(|ui| {
+                self.marks.inline(ui, &s, &path);
+                ui.add(egui::Label::new(RichText::new(&s.name).font(bold(18.0))).truncate());
+            });
+            let spec = self.trade.specs.get(&s.name).filter(|x| s.src == Source::Mt5 && !x.desc.is_empty());
+            let desc = spec.map_or_else(|| describe(&s), |x| x.desc.clone());
+            ui.add(egui::Label::new(RichText::new(format!("{desc}  ·  {}", openview::core::label(tf))).size(12.0).color(pal.mute)).truncate());
+            ui.horizontal(|ui| match self.quotes.get(&s) {
+                Some(&(last, change)) => {
+                    ui.label(RichText::new(crate::canvas::label(last)).font(mono(15.0)));
+                    ui.label(RichText::new(format!("{change:+.2}%")).font(mono(12.0)).color(if change >= 0.0 { pal.up } else { pal.down }));
+                }
+                None => _ = ui.label(RichText::new(" ").font(mono(15.0))),
+            });
+            let (rect, _) = ui.allocate_exact_size(vec2(wide, (high - 110.0).max(80.0)), Sense::hover());
+            let bars = self.bars.get(&(s.clone(), tf)).filter(|_| !closed).map_or(&[][..], Vec::as_slice);
+            let t = motion::presence(ui.ctx(), egui::Id::unique(("preview", &s)), !bars.is_empty());
+            if bars.is_empty() {
+                let why = if closed { "Open it to see its chart." } else if self.nodata.contains_key(&(s.clone(), tf)) { "No chart for this symbol." } else { "Loading chart" };
+                ui.painter().rect_filled(rect, 8.0, pal.panel.gamma_multiply(0.6));
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, why, theme::ui_font(12.0), pal.mute);
+            } else {
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                inner.set_opacity(t);
+                mini_chart(inner.painter(), rect, &self.state, self.styled.0, bars, self.state.layout.panes[self.active].kind, &[]);
+            }
+        });
     }
 
     /// Every symbol that fits the search: MetaTrader's Market Watch first, then all the broker

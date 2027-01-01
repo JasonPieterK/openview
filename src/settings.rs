@@ -149,7 +149,18 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(wide, tall), Layout::top_down(Align::LEFT), |ui| {
                     // One size for every page; only this column scrolls.
                     ui.set_min_size(vec2(wide, tall));
-                    egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| motion::page(ui, "settings-page", shown, |ui| self.settings_body(ui, pal, shown)));
+                    egui::ScrollArea::vertical().id_salt(("page", shown)).auto_shrink([false, false]).show(ui, |ui| {
+                        motion::page(ui, "settings-page", shown, |ui| {
+                            let top = ui.cursor().top();
+                            self.settings_body(ui, pal, shown);
+                            // What a short page leaves free shows the chart, as it changes.
+                            // Appearance has a picture of its own.
+                            let room = tall - (ui.cursor().top() - top) - 8.0;
+                            if shown != LOOK && room >= 130.0 {
+                                self.chart_preview(ui, pal, room);
+                            }
+                        });
+                    });
                 });
             });
             left = self.settings_foot(ui);
@@ -162,6 +173,20 @@ impl App {
         }
         self.settings_page = page;
         self.settings = (open && left == Left::Stay && self.settings.is_some()).then_some(page);
+    }
+
+    /// The active chart, small, in the colours and shape chosen.
+    fn chart_preview(&self, ui: &mut egui::Ui, pal: Palette, high: f32) {
+        let pane = &self.state.layout.panes[self.active];
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+        let bars = self.bars.get(&self.key(self.active)).map_or(&[][..], Vec::as_slice);
+        if super::symbols::mini_chart(ui.painter(), rect, &self.state, self.styled.0, bars, pane.kind, &[]).is_none() {
+            ui.painter().rect_filled(rect, 8.0, pal.panel2);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Loading chart", theme::ui_font(12.0), pal.mute);
+        }
+        let name = format!("{}  {}", pane.symbol.name, openview::core::label(pane.tf));
+        let ink = crate::canvas::paint(&self.state, self.styled.0).text;
+        ui.painter().text(rect.min + vec2(10.0, 8.0), Align2::LEFT_TOP, name, bold(12.0), ink);
     }
 
     /// Template at the left, Cancel and Ok at the right.

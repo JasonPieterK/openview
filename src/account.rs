@@ -387,15 +387,19 @@ impl App {
     /// Who is signed in, and what the account does.
     pub(super) fn account_body(&mut self, ui: &mut egui::Ui) {
         let email = self.account.as_ref().and_then(|a| a.email.clone());
+        // Signing in or out swaps the whole page.
+        let turn = motion::Page::start(ui, "account-who", usize::from(email.is_some()));
         let Some(email) = email else {
             // A column of its own width, not fields across the whole box.
             ui.set_max_width(ui.available_width().min(400.0));
             if self.account.is_none() {
                 kit::group(ui, "Your account", |ui| ui.label("The demo has no account."));
+                turn.end(ui);
                 return;
             }
             let pal = theme::blend(if self.state.dark { 0.0 } else { 1.0 }).with(&self.state.look);
             self.sign_in_form(ui, pal);
+            turn.end(ui);
             return;
         };
         super::settings::two(ui, |ui, side| {
@@ -421,6 +425,7 @@ impl App {
                 kit::group(ui, "Manage", |ui| self.account_actions(ui));
             }
         });
+        turn.end(ui);
     }
 
     fn account_actions(&mut self, ui: &mut egui::Ui) {
@@ -447,9 +452,9 @@ impl App {
                 self.wipe_armed = !self.wipe_armed;
             }
         });
-        if !a.message.is_empty() {
+        motion::reveal(ui, "account-message", !a.message.is_empty(), |ui| {
             ui.label(RichText::new(&a.message).size(12.0));
-        }
+        });
     }
 
     /// Two-step sign-in with an authenticator app, where the server has it.
@@ -475,6 +480,14 @@ impl App {
             let _ = a.ask.send(Ask::TwoStep(Step::Look));
             return;
         };
+        // Each stage of switching it on or off comes in as the next.
+        let stage = match () {
+            () if !a.two.backup.is_empty() => 2,
+            () if on => 3,
+            () if a.two.secret.is_empty() => 0,
+            () => 1,
+        };
+        let turn = motion::Page::start(ui, "two-step", stage);
         if !a.two.backup.is_empty() {
             ui.label("Keep these backup codes somewhere safe. Each works once, and they are not shown again.");
             let mut all = a.two.backup.join("\n");
@@ -507,6 +520,7 @@ impl App {
                 }
             });
         }
+        turn.end(ui);
     }
 
     /// Change the password, or choose one after following a reset link.
@@ -528,9 +542,9 @@ impl App {
                 a.choose = false;
             }
         });
-        if !a.message.is_empty() {
+        motion::reveal(ui, "account-message", !a.message.is_empty(), |ui| {
             ui.label(RichText::new(&a.message).size(12.0));
-        }
+        });
     }
 
     fn sign_in_form(&mut self, ui: &mut egui::Ui, pal: Palette) {
@@ -630,8 +644,8 @@ impl App {
             });
         });
         ui.ctx().data_mut(|d| d.insert_temp(creating_id, creating));
-        if !a.message.is_empty() {
+        motion::reveal(ui, "sign-in-message", !a.message.is_empty(), |ui| {
             ui.label(RichText::new(&a.message).size(12.5));
-        }
+        });
     }
 }

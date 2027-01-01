@@ -36,6 +36,17 @@ pub(super) struct Guard {
     forgot: bool,
     /// The choice waiting for the PIN: lock trading only.
     mode: bool,
+    /// When a wrong PIN was typed, on the frame clock: the dots shake.
+    wrong: Option<f64>,
+}
+
+/// Seconds the dots shake after a wrong PIN.
+const SHAKE: f32 = 0.4;
+
+/// How far to the side the dots are `age` seconds after a wrong PIN: three swings that die out.
+fn shake(age: f32) -> f32 {
+    let left = 1.0 - (age / SHAKE).clamp(0.0, 1.0);
+    10.0 * left * left * (age / SHAKE * std::f32::consts::TAU * 3.0).sin()
 }
 
 /// What an agent may still ask while the app is locked: reading, nothing else.
@@ -81,6 +92,7 @@ impl Guard {
         self.said.clear();
         self.enter = false;
         self.forgot = false;
+        self.wrong = None;
         self.heard = Some(Instant::now());
         if step != Some(Step::Again) {
             self.first.clear();
@@ -104,6 +116,7 @@ impl Guard {
         if c.is_ascii_digit() && self.typed.len() < self.longest() {
             self.typed.push(c);
             self.said.clear();
+            self.wrong = None;
         }
         self.heard = Some(Instant::now());
     }
@@ -247,35 +260,46 @@ impl App {
         if self.guard.on() && self.guard.asking.is_some() && self.guard.heard.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) {
             self.guard.ask(None);
         }
-        let t = motion::presence(ctx, egui::Id::unique("pin-t"), self.guard.asking.is_some());
+        // The card frosts the whole window behind it, unless transparency is turned down.
+        let frost = self.state.blur && self.guard.asking.is_some();
+        let mut hide = (self.guard.full() || frost).then(|| blur::locked(ctx));
+        // The card is clear until the picture is taken, so that it is not in it. It takes what
+        // is typed all the same.
+        let seen = self.guard.asking.is_some() && !matches!(hide, Some(blur::Cover::Photographing));
+        let t = motion::presence(ctx, egui::Id::unique("pin-t"), seen);
         // The button rises when it locks and sinks when it opens.
         let locked = motion::presence(ctx, egui::Id::unique("lock-t"), self.guard.full());
-        if !self.guard.full() {
-            blur::unlocked(ctx);
-        }
         if !self.guard.covers() && t <= 0.0 && locked <= 0.0 {
+            blur::unlocked(ctx);
             return;
         }
-        let hide = self.guard.full().then(|| blur::locked(ctx));
+        // The frost fades with the card.
+        if hide.is_none() && t > 0.0 && self.state.blur {
+            hide = Some(blur::locked(ctx));
+        }
+        let full = self.guard.full();
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("child-lock")).order(egui::Order::Debug).fixed_pos(screen.min).movable(false).constrain(false).fade_in(false).show(ctx, |ui| {
             // Over all of the window, so that nothing below is hovered or pressed.
             let (all, back) = ui.allocate_exact_size(screen.size(), if self.guard.covers() || t > 0.0 { Sense::click_and_drag() } else { Sense::hover() });
             // Nothing under a lock can be read: a blurred picture of it, or until that is
             // there, a blank.
+            let solid = if full { 1.0 } else { t };
             match &hide {
                 Some(blur::Cover::Picture(picture)) => {
-                    ui.painter().image(picture.id(), all, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque().gamma_multiply(0.35));
+                    ui.painter().image(picture.id(), all, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(solid));
+                    ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque().gamma_multiply(0.35 * solid));
                 }
-                Some(blur::Cover::Blank) => _ = ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque()),
+                // Where no picture can be taken, only a locked app is blanked.
+                Some(blur::Cover::Blank) if full => _ = ui.painter().rect_filled(all, 0.0, pal.panel.to_opaque()),
+                Some(blur::Cover::Blank) => {}
                 // The one frame that is photographed.
                 Some(blur::Cover::Photographing) | None => {}
             }
             if locked > 0.0 && t < 1.0 && !matches!(hide, Some(blur::Cover::Photographing)) {
                 self.lock_pill(ui, pal, all, locked * (1.0 - t));
             }
-            if let Some(step) = self.guard.shown.filter(|_| t > 0.0) {
+            if let Some(step) = self.guard.shown.filter(|_| t > 0.0 || self.guard.asking.is_some()) {
                 ui.painter().rect_filled(all, 0.0, Color32::from_black_alpha((90.0 * t) as u8));
                 let from = motion::next_shape(ui);
                 let card = self.pin_card(ui, pal, all, step, t);
@@ -302,12 +326,15 @@ impl App {
     /// The card with the keypad; says where it is.
     fn pin_card(&mut self, ui: &mut egui::Ui, pal: Palette, all: Rect, step: Step, t: f32) -> Rect {
         let low = all.height() < 540.0;
+        // The keypad beside the title wherever there is the width for both.
+        let wide = low || all.width() >= 720.0;
         let key = if low { vec2(64.0, 44.0) } else { vec2(84.0, 48.0) };
         let gap = 6.0;
+        let between = 24.0;
         let pad = vec2(3.0 * key.x + 2.0 * gap, 4.0 * key.y + 3.0 * gap);
-        let inner = if low { vec2((all.width() - 56.0).min(2.0 * pad.x + 40.0), pad.y) } else { vec2(pad.x, pad.y + 236.0) };
+        let inner = if wide { vec2((all.width() - 56.0).min(pad.x + between + 300.0), pad.y.max(236.0).min(all.height() - 40.0)) } else { vec2(pad.x, pad.y + 236.0) };
         let place = Rect::from_center_size(all.center(), inner);
-        let card = place.expand(18.0);
+        let card = place.expand(if wide && !low { 28.0 } else { 18.0 });
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)));
         ui.set_opacity(t);
         let round = ui.visuals().window_corner_radius;
@@ -340,7 +367,12 @@ impl App {
             };
             ui.add(egui::Label::new(RichText::new(line).size(12.5).color(ink)).wrap());
             let slots = guard.typed.len().max(guard.shortest());
-            let (r, _) = ui.allocate_exact_size(vec2(slots as f32 * 20.0, 22.0), Sense::hover());
+            let (mut r, _) = ui.allocate_exact_size(vec2(slots as f32 * 20.0, 22.0), Sense::hover());
+            let age = guard.wrong.map(|at| (ui.input(|i| i.time) - at) as f32);
+            if let Some(age) = age.filter(|a| *a < SHAKE && ui.style().animation_time > 0.0) {
+                r = r.translate(vec2(shake(age), 0.0));
+                ui.ctx().request_repaint();
+            }
             for k in 0..slots {
                 let c = pos2(r.left() + 10.0 + 20.0 * k as f32, r.center().y);
                 // Each digit fills its place; the last one empties it again.
@@ -393,11 +425,12 @@ impl App {
                 });
             }
         };
-        if low {
-            let words_wide = place.width() - pad.x - 20.0;
-            let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(words_wide, pad.y))).layout(Layout::top_down(Align::Center)));
-            words(&mut left, &self.guard, &mut cancel, &mut reveal);
-            let mut right = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min + vec2(words_wide + 20.0, 0.0), pad)));
+        if wide {
+            let words_wide = place.width() - pad.x - between;
+            let mut left = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(words_wide, place.height()))).layout(Layout::top_down(Align::Center)));
+            motion::page(&mut left, "pin-step", step as usize, |ui| words(ui, &self.guard, &mut cancel, &mut reveal));
+            let at = pos2(place.right() - pad.x, place.center().y - pad.y / 2.0);
+            let mut right = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, pad)));
             keys(&mut right, &mut self.guard);
         } else {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(place.min, vec2(pad.x, 226.0))).layout(Layout::top_down(Align::Center)));
@@ -430,6 +463,7 @@ impl App {
             Step::Again if pin != self.guard.first => {
                 self.guard.ask(Some(Step::New));
                 self.guard.said = "The two were not the same. Choose again.".into();
+                self.guard.wrong = Some(ctx.input(|i| i.time));
             }
             Step::Again => match self.guard.lock.set_pin(&pin) {
                 Ok(()) if self.guard.then_lock => self.lock_now(ctx),
@@ -461,9 +495,12 @@ impl App {
                             self.guard.said = format!("Choose a new PIN of {DIGITS} digits.");
                         }
                     }
-                    Answer::Wrong => self.guard.said = "That is not the PIN.".into(),
+                    Answer::Wrong => {
+                        self.guard.said = "That is not the PIN.".into();
+                        self.guard.wrong = Some(ctx.input(|i| i.time));
+                    }
                     // Said with the seconds left, for as long as they last.
-                    Answer::Wait(_) => {}
+                    Answer::Wait(_) => self.guard.wrong = Some(ctx.input(|i| i.time)),
                 }
             }
         }
@@ -557,3 +594,18 @@ impl App {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_pin_shakes_and_comes_to_rest() {
+        assert_eq!(shake(0.0), 0.0);
+        assert_eq!(shake(SHAKE), 0.0);
+        assert_eq!(shake(1.0), 0.0);
+        let far: Vec<f32> = (0..40).map(|k| shake(k as f32 * 0.01)).collect();
+        assert!(far.iter().any(|x| *x > 4.0) && far.iter().any(|x| *x < -2.0));
+        assert!(far.iter().all(|x| x.abs() <= 10.0));
+    }
+}

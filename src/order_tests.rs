@@ -338,3 +338,34 @@ fn closing_the_stops_box_unsent_says_the_stop_was_not_set() {
     assert!(r.app.toast.as_ref().is_some_and(|t| t.0.contains("not changed")));
     assert_eq!(r.orders(), 0);
 }
+
+#[test]
+fn an_empty_positions_panel_folds_by_itself() {
+    let mut r = rig("fold");
+    r.fresh();
+    r.app.state.folded.trade = false;
+    assert!(!r.app.trade_shut(), "two open positions");
+    r.app.trade.positions.clear();
+    assert!(r.app.trade_shut());
+    r.app.trade.peek = true;
+    assert!(!r.app.trade_shut(), "unfolded by hand");
+    r.app.trade.peek = false;
+    r.app.trade.tab = crate::app::trade::positions::Tab::Closed;
+    assert!(!r.app.trade_shut(), "Closed says why it is empty");
+}
+
+#[test]
+fn one_escape_closes_news_and_settings() {
+    let mut r = rig("escape");
+    for news in [true, false] {
+        if news {
+            r.app.news_open = true;
+        } else {
+            r.app.settings = Some(0);
+        }
+        r.frame(Vec::new());
+        r.frame(Vec::new());
+        r.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!r.app.news_open && r.app.settings.is_none(), "news: {news}");
+    }
+}
