@@ -210,7 +210,8 @@ pub enum Order {
 pub enum Msg {
     Want(Want),
     Switches(Switches),
-    Order(u64, Order),
+    /// The last is the login and server of the account the app showed when it was sent.
+    Order(u64, Order, (u64, String)),
     History(u32),
     /// Show a symbol in the terminal's Market Watch, or take it out.
     Select(String, bool),
@@ -534,15 +535,17 @@ fn change(last: f64, open: Option<f64>) -> f64 {
     open.filter(|o| *o != 0.0).map_or(0.0, |o| (last - o) / o * 100.0)
 }
 
-fn order_line(id: u64, o: &Order) -> Value {
-    match o {
+fn order_line(id: u64, o: &Order, (login, server): &(u64, String)) -> Value {
+    let mut line = match o {
         Order::Market { symbol, buy, volume, sl, tp, deviation } => json!({"cmd": "order", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "volume": volume, "sl": sl, "tp": tp, "deviation": deviation}),
         Order::Close { ticket, volume } => json!({"cmd": "close", "id": id, "ticket": ticket, "volume": volume}),
         Order::Modify { ticket, sl, tp } => json!({"cmd": "modify", "id": id, "ticket": ticket, "sl": sl, "tp": tp}),
         Order::Pending { symbol, buy, stop, volume, price, sl, tp } => json!({"cmd": "pending", "id": id, "symbol": symbol, "side": if *buy { "buy" } else { "sell" }, "stop": stop, "volume": volume, "price": price, "sl": sl, "tp": tp}),
         Order::Cancel { ticket } => json!({"cmd": "cancel", "id": id, "ticket": ticket}),
         Order::Move { ticket, price, stop } => json!({"cmd": "move", "id": id, "ticket": ticket, "price": price, "stop": stop}),
-    }
+    };
+    (line["login"], line["server"]) = (json!(login), json!(server));
+    line
 }
 
 fn bar(v: &Value) -> Option<Bar> {
@@ -891,20 +894,20 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                     let _ = tell.send(Note::Send(vec![(To::Slow, json!({"cmd": "symbols"}))]));
                 }
                 // The app's gate has already refused it; this holds for one sent just before.
-                Msg::Order(id, _) if !may.trading => {
+                Msg::Order(id, ..) if !may.trading => {
                     out.send(Event::Traded(id, false, TRADING_OFF.into()));
                 }
                 Msg::Cost(symbol, buy, volume, price) => {
                     let _ = tell.send(Note::Send(vec![(To::Quick, json!({"cmd": "cost", "symbol": symbol, "side": if buy { "buy" } else { "sell" }, "volume": volume, "price": price}))]));
                 }
-                Msg::Order(id, o) => {
+                Msg::Order(id, o, of) => {
                     if let Ok(mut w) = waiting.lock() {
                         w.insert(id);
                     }
                     asked.insert(id, Instant::now());
                     // An idle sender takes it; the reading helper stands in while none is ready.
                     senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
-                    let line = order_line(id, &o);
+                    let line = order_line(id, &o, &of);
                     let pick = idlest(senders.iter().map(|r| (r.ready.load(Ordering::Relaxed), r.busy.load(Ordering::Relaxed))));
                     // Written once: a failed write may still have arrived, so no other helper gets it.
                     let sent = quick.is_some()
@@ -1354,7 +1357,7 @@ print(first, short, len(down), file=real)
         // Several trades to act on at once: more helpers, ready before they are needed.
         tx.send(Msg::Hands(9)).unwrap();
         settle(2 + SENDERS);
-        tx.send(Msg::Order(1, Order::Close { ticket: 1, volume: 0.0 })).unwrap();
+        tx.send(Msg::Order(1, Order::Close { ticket: 1, volume: 0.0 }, demo())).unwrap();
         wait("an answer", &mut |e| {
             candles += usize::from(matches!(e, Event::History(..) | Event::Bar(..)));
             matches!(e, Event::Traded(1, true, _))
@@ -1364,7 +1367,7 @@ print(first, short, len(down), file=real)
         tx.send(Msg::Switches(Switches { charts: true, trading: false })).unwrap();
         wait("the candles", &mut |e| matches!(e, Event::History(..)));
         settle(2);
-        tx.send(Msg::Order(2, Order::Close { ticket: 1, volume: 0.0 })).unwrap();
+        tx.send(Msg::Order(2, Order::Close { ticket: 1, volume: 0.0 }, demo())).unwrap();
         wait("the refusal", &mut |e| matches!(e, Event::Traded(2, false, why) if why == TRADING_OFF));
         tx.send(Msg::Switches(off)).unwrap();
         wait("off again", &mut |e| matches!(e, Event::Status(_, false, t) if t == "Off"));
@@ -1372,6 +1375,22 @@ print(first, short, len(down), file=real)
         assert!(events.try_iter().all(|e| matches!(e, Event::Traded(..))), "the last words of a stopped helper are not heard");
         drop(tx);
         thread.join().unwrap();
+    }
+
+    /// The account the pretend terminal is on.
+    fn demo() -> (u64, String) {
+        (1, "Demo-Server".into())
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "needs python3 and the pretend terminal")]
+    fn an_order_for_another_account_is_refused() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let close = Order::Close { ticket: 1, volume: 0.0 };
+        let lines = [(2, "Demo-Server"), (1, "Other"), (0, "")].map(|(l, s)| order_line(1, &close, &(l, s.into())));
+        let code = "import json,sys,openview_mt5 as h\nprint([h.trade(q)[0] for q in json.loads(sys.argv[1])], h.trade({'cmd':'close','ticket':1})[0])";
+        let out = Command::new("python3").args(["-c", code, &json!(lines).to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5:{root}/mt5")).env("FAKE_CONTROL", "none").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[False, False, False] False", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// What the helper hands to the terminal's `order_send` for a market order.
@@ -1383,7 +1402,7 @@ print(first, short, len(down), file=real)
         let own = std::env::temp_dir().join(format!("openview-deviation-{}", std::process::id()));
         std::fs::create_dir_all(&own).unwrap();
         let sent = |deviation: Option<u32>| {
-            let line = order_line(1, &Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation });
+            let line = order_line(1, &Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 0.0, tp: 0.0, deviation }, &demo());
             let code = "import json,sys,MetaTrader5 as m,openview_mt5 as h\nseen=[]\nreal=m.order_send\nm.order_send=lambda r:(seen.append(r['deviation']),real(r))[1]\nh.trade(json.loads(sys.argv[1]))\nprint(seen)";
             let out = Command::new("python3").args(["-c", code, &line.to_string()]).env("PYTHONPATH", format!("{root}/tests/fake_mt5:{root}/mt5")).env("TMPDIR", &own).output().unwrap();
             String::from_utf8(out.stdout).unwrap().trim().to_string()
@@ -1436,48 +1455,48 @@ print(first, short, len(down), file=real)
             held.borrow().clone()
         };
         wait(&|e| matches!(e, Event::History(..)));
-        tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0, deviation: Some(37) })).unwrap();
+        tx.send(Msg::Order(1, Order::Market { symbol: "XAUUSD".into(), buy: true, volume: 0.1, sl: 1990.0, tp: 0.0, deviation: Some(37) }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(1, true, _)));
         let (p, _) = account(&|p, _| !p.is_empty());
         assert_eq!((p[0].volume, p[0].sl, p[0].buy), (0.1, 1990.0, true));
         // What the terminal says an order would take: 0.1 lots at 1:100.
         tx.send(Msg::Cost("XAUUSD".into(), true, 0.1, 0.0)).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Cost(..))), Event::Cost(c) if c.buy && c.volume == 0.1 && c.margin == Some(200.05)));
-        tx.send(Msg::Order(2, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
+        tx.send(Msg::Order(2, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(2, true, _)));
         // The same stops again: MetaTrader's 10025 "No changes" is done, not failed.
-        tx.send(Msg::Order(21, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 })).unwrap();
+        tx.send(Msg::Order(21, Order::Modify { ticket: p[0].ticket, sl: 1995.0, tp: 2010.0 }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(21, true, why) if why == UNCHANGED));
-        tx.send(Msg::Order(22, Order::Modify { ticket: p[0].ticket, sl: 2100.0, tp: 0.0 })).unwrap();
+        tx.send(Msg::Order(22, Order::Modify { ticket: p[0].ticket, sl: 2100.0, tp: 0.0 }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(22, false, why) if why.starts_with("Stop loss or take profit")));
-        tx.send(Msg::Order(3, Order::Close { ticket: p[0].ticket, volume: 0.0 })).unwrap();
+        tx.send(Msg::Order(3, Order::Close { ticket: p[0].ticket, volume: 0.0 }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(3, true, why) if why.is_empty()));
         account(&|p, _| p.is_empty());
         // Closed meanwhile, by a stop or in the terminal: nothing is left to do.
         for (id, order) in [(23, Order::Close { ticket: p[0].ticket, volume: 0.0 }), (24, Order::Modify { ticket: p[0].ticket, sl: 0.0, tp: 0.0 }), (25, Order::Cancel { ticket: 1 })] {
-            tx.send(Msg::Order(id, order)).unwrap();
+            tx.send(Msg::Order(id, order, demo())).unwrap();
             assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(got, true, why) if got == id && why == GONE));
         }
-        tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0, deviation: None })).unwrap();
+        tx.send(Msg::Order(4, Order::Market { symbol: "XAUUSD".into(), buy: false, volume: 99.0, sl: 0.0, tp: 0.0, deviation: None }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(4, false, _)));
-        tx.send(Msg::Order(5, Order::Pending { symbol: "XAUUSD".into(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 1890.0, tp: 1950.0 })).unwrap();
+        tx.send(Msg::Order(5, Order::Pending { symbol: "XAUUSD".into(), buy: true, stop: false, volume: 0.1, price: 1900.0, sl: 1890.0, tp: 1950.0 }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(5, true, _)));
         let (_, r) = account(&|_, r| !r.is_empty());
         assert_eq!((r[0].buy, r[0].stop, r[0].price, r[0].sl, r[0].magic), (true, false, 1900.0, 1890.0, MAGIC));
         // Another price keeps the order; across the market it becomes a stop order, never two.
-        tx.send(Msg::Order(51, Order::Move { ticket: r[0].ticket, price: 1910.0, stop: false })).unwrap();
+        tx.send(Msg::Order(51, Order::Move { ticket: r[0].ticket, price: 1910.0, stop: false }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(51, true, _)));
         let (_, moved) = account(&|_, r| r.len() == 1 && r[0].price == 1910.0);
         assert_eq!((moved[0].ticket, moved[0].sl, moved[0].tp), (r[0].ticket, 1890.0, 1950.0));
-        tx.send(Msg::Order(52, Order::Move { ticket: r[0].ticket, price: 2050.0, stop: true })).unwrap();
+        tx.send(Msg::Order(52, Order::Move { ticket: r[0].ticket, price: 2050.0, stop: true }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(52, true, _)));
         let (_, turned) = account(&|_, r| r.len() == 1 && r[0].price == 2050.0);
         assert_eq!((turned[0].buy, turned[0].stop, turned[0].volume), (true, true, 0.1));
         // A price the broker would refuse leaves the order as it was.
-        tx.send(Msg::Order(53, Order::Move { ticket: turned[0].ticket, price: 2060.0, stop: false })).unwrap();
+        tx.send(Msg::Order(53, Order::Move { ticket: turned[0].ticket, price: 2060.0, stop: false }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(53, false, _)));
         let (_, r) = account(&|_, r| r.len() == 1 && r[0].price == 2050.0);
-        tx.send(Msg::Order(6, Order::Cancel { ticket: r[0].ticket })).unwrap();
+        tx.send(Msg::Order(6, Order::Cancel { ticket: r[0].ticket }, demo())).unwrap();
         assert!(matches!(wait(&|e| matches!(e, Event::Traded(..))), Event::Traded(6, true, _)));
         account(&|_, r| r.is_empty());
         drop(tx);

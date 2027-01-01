@@ -664,7 +664,9 @@ impl App {
         let name = self.trade.name_of(&order);
         // The switches as they are now, not as they were when the frame began.
         self.feeds.guard(self.trade.gate());
-        let id = self.feeds.order(order, by)?;
+        // The account shown now; with none the helper refuses the order.
+        let of = self.trade.account.as_ref().map_or_else(Default::default, |a| (a.login, a.server.clone()));
+        let id = self.feeds.order(order, by, of)?;
         self.trade.sent.insert(id, Sent { at: Instant::now(), ticket, name });
         Ok(id)
     }
