@@ -1036,6 +1036,31 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "([(2, 'B 2')], [(1, 'A'), (3, 'C')])");
     }
 
+    #[test]
+    fn the_account_goes_first_and_a_short_gap_keeps_the_link() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let code = r#"
+import io, json, sys, MetaTrader5 as m, openview_mt5 as h
+h.log = lambda what: None
+h.terminal_running = lambda: True
+out, real = io.StringIO(), sys.stdout
+sys.stdout = out
+b = h.Bridge()
+b.connect()
+b.status(True)
+first = [json.loads(l)["ev"] for l in out.getvalue().splitlines()][:5]
+down, m.account_info = [], lambda: None
+m.shutdown = lambda: down.append(1)
+b.poll()
+short = len(down)
+b.lost -= h.GAP + 1
+b.poll()
+print(first, short, len(down), file=real)
+"#;
+        let out = Command::new("python3").args(["-c", code]).env("PYTHONPATH", format!("{root}/tests/fake_mt5{}{root}/mt5", if cfg!(windows) { ";" } else { ":" })).env("FAKE_CONTROL", "none").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "['hello', 'account', 'positions', 'orders', 'seen'] 0 1", "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// The real helpers against the pretend terminal, with the mixer between them.
     struct Rig {
         lines: Receiver<String>,

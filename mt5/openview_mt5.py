@@ -9,6 +9,7 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -79,6 +80,25 @@ def emit(ev, **fields):
         sys.stdout.flush()
     else:
         _held.append(line)
+
+
+def flush():
+    """Send what `together` holds so far, ahead of slower work."""
+    if _held:
+        sys.stdout.write("".join(_held))
+        sys.stdout.flush()
+        _held.clear()
+
+
+def log(what):
+    """When a change of account went through its steps. OpenView drops stderr, so a file."""
+    try:
+        path = os.path.join(tempfile.gettempdir(), "openview-mt5.log")
+        big = os.path.exists(path) and os.path.getsize(path) > 100_000
+        with open(path, "w" if big else "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (datetime.now().isoformat(timespec="milliseconds"), what))
+    except OSError:
+        pass
 
 
 class together:
@@ -468,6 +488,8 @@ def who():
 # list; and between two at the account and its trades, while a price of theirs moves and else.
 LOOK, CALM, ASLEEP = 0.02, 0.05, 0.1
 WATCH = 0.04
+# Seconds without an account, while the terminal runs, before the link to it is opened afresh.
+GAP = 3.0
 TRADES, TRADES_CALM = 0.04, 0.1
 
 
@@ -483,6 +505,7 @@ class Bridge:
         self.next_day = 0.0
         self.day_closed = 0.0
         self.told = None  # the accounts last sent
+        self.checked = (0.0, False)  # until when, and whether the terminal runs
         self.reset()
 
     def reset(self):
@@ -502,9 +525,15 @@ class Bridge:
         self.moved = time.monotonic()
         self.valued = {}
 
+    def running(self):
+        """`terminal_running`, which is slow, asked once a second at the most."""
+        at = time.monotonic()
+        if at >= self.checked[0]:
+            self.checked = (at + 1.0, terminal_running())
+        return self.checked[1]
+
     def connect(self):
-        # Looking for the program is slow, so a login that just changed skips it.
-        if not self.first and not self.lost and not terminal_running():
+        if not self.first and not self.running():
             return False
         self.first = False
         if not mt5.initialize():
@@ -519,9 +548,17 @@ class Bridge:
     def hello(self, now):
         """Everything after this line belongs to this account."""
         self.who = now
+        self.next_slow = 0.0
+        log("hello")
         emit("hello", login=now[0], server=now[1])
+        info = mt5.account_info()
+        if info is not None:
+            # The account and its trades go out before the journal is read.
+            self.trades(info, time.monotonic(), False)
+            flush()
+            log("account")
         self.told = None
-        self.scan(mt5.terminal_info())
+        self.scan(self.terminal and self.terminal[1] or mt5.terminal_info())
 
     def scan(self, info):
         """Send the accounts of the journal when they changed."""
@@ -549,9 +586,13 @@ class Bridge:
         info = mt5.account_info()
         now = (info.login, info.server) if info is not None and info.login else None
         if now is None:
-            # Between two logins the terminal has no account for a moment.
-            self.lost = self.lost or time.monotonic()
-            if time.monotonic() - self.lost > 0.5:
+            # Between two logins the terminal has no account for a moment: look again at once,
+            # and give up the link only when that lasts or the terminal is gone.
+            at = time.monotonic()
+            if not self.lost:
+                self.lost = at
+                log("lost")
+            if at - self.lost > GAP or (at - self.lost > 1.0 and not self.running()):
                 mt5.shutdown()
                 self.status(False, str(mt5.last_error()))
             return
@@ -661,7 +702,7 @@ class Bridge:
     def rest(self):
         """How long to wait for the next look: long once every market stands still."""
         if not self.up:
-            return 0.1 if self.lost else 1.0
+            return 0.2
         still = time.monotonic() - self.moved
         return LOOK if still < 10 else CALM if still < 60 else ASLEEP
 
@@ -675,7 +716,7 @@ class Bridge:
             self.next_slow = 0.0
         elif cmd in ORDERS:
             try:
-                if not self.up:
+                if not self.up or self.lost:
                     ok, text = False, "MetaTrader 5 is not connected."
                 else:
                     ok, text = trade(q)
@@ -713,7 +754,7 @@ class History:
         self.reset()
 
     def reset(self):
-        self.next_symbols = time.monotonic() + 1.0
+        self.next_symbols = time.monotonic() + 0.5
         self.next_deals = 0.0
         self.deals_until = 0.0
         self.last_deals = None
@@ -979,13 +1020,13 @@ def main():
                     bridge.status(True)
                 else:
                     bridge.status(False, str(mt5.last_error()))
-                    # Right after a login was lost another one is on its way.
-                    retry = time.monotonic() + (0.2 if bridge.lost and time.monotonic() - bridge.lost < 20 else 5)
+                    # A running terminal may have an account any moment.
+                    retry = time.monotonic() + (0.25 if bridge.running() else 5)
             if bridge.up:
                 bridge.poll()
         except Exception as error:  # Keep serving; say what broke.
             bridge.status(False, str(error))
-            retry = time.monotonic() + 5
+            retry = time.monotonic() + 0.5
 
 
 if __name__ == "__main__":
