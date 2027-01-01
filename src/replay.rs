@@ -73,7 +73,10 @@ struct Preview {
     shown: String,
     job: Option<Job>,
     frames: Vec<egui::TextureHandle>,
-    thumbs: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Each style's picture, and when its first one came.
+    thumbs: std::collections::HashMap<String, (egui::TextureHandle, Instant)>,
+    /// When the pictures on show came.
+    arrived: Option<Instant>,
     /// Pictures of the newer choices, coming in while the old ones play.
     next: Vec<egui::TextureHandle>,
     paused: bool,
@@ -340,17 +343,22 @@ impl App {
                 p.next.push(t);
             }
             if let Some((style, t)) = line.thumb.and_then(|(s, f)| picture(ctx, &f).map(|t| (s, t))) {
-                p.thumbs.insert(style, t);
+                let came = p.thumbs.get(&style).map_or_else(Instant::now, |old| old.1);
+                p.thumbs.insert(style, (t, came));
             }
             if let Some(e) = line.error {
                 p.error = e;
             }
             if line.done.is_some() {
                 p.frames = std::mem::take(&mut p.next);
+                p.arrived = Some(Instant::now());
             }
             ended |= line.end;
         }
         // The first choice of all plays as it arrives.
+        if p.frames.is_empty() && !p.next.is_empty() {
+            p.arrived = Some(Instant::now());
+        }
         if p.frames.is_empty() || ended && !p.next.is_empty() {
             p.frames.extend(std::mem::take(&mut p.next));
         }
@@ -456,7 +464,8 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(status).size(12.0).color(pal.mute)).wrap());
             }
             if making {
-                kit::progress(ui, r.progress);
+                let at = motion::measure(ui.ctx(), egui::Id::unique("replay-progress"), r.progress, 0.0, false);
+                kit::progress(ui, at);
             }
             ui.horizontal(|ui| {
                 if !r.made.is_empty() && ui.button(format!("{}  Open the folder", icon::FOLDER_OPEN)).clicked() {
@@ -496,8 +505,13 @@ impl App {
             let on = r.style == id;
             let paint = ui.painter();
             paint.rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
-            if let Some(t) = r.preview.thumbs.get(id) {
-                paint.image(t.id(), fit(t, rect.shrink(4.0).with_max_y(rect.bottom() - 22.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            let room = rect.shrink(4.0).with_max_y(rect.bottom() - 22.0);
+            let clear = r.preview.thumbs.get(id).map_or(0.0, |(_, came)| motion::entered(ui.ctx(), came.elapsed().as_secs_f32(), motion::TIME));
+            if clear < 1.0 {
+                placeholder(paint, room, if r.wide { 16.0 / 9.0 } else { 9.0 / 16.0 }, pal.line.gamma_multiply(1.0 - clear));
+            }
+            if let Some((t, _)) = r.preview.thumbs.get(id) {
+                paint.image(t.id(), fit(t, room), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(clear));
             }
             paint.rect_stroke(rect, 8.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
             paint.text(pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), ui.visuals().text_color());
@@ -510,6 +524,7 @@ impl App {
     fn replay_preview(&mut self, ui: &mut egui::Ui, pal: Palette, size: egui::Vec2) {
         let working = self.replay.preview.job.is_some() || self.replay.preview.shown != self.replay.preview.wanted;
         let empty = self.replay.trades.is_empty();
+        let shape = if self.replay.wide { 16.0 / 9.0 } else { 9.0 / 16.0 };
         let p = &mut self.replay.preview;
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         ui.painter().rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
@@ -525,6 +540,11 @@ impl App {
             } else {
                 "Drawing the preview".into()
             };
+            // Where the video will stand, while there is one to come.
+            if p.error.is_empty() && !empty {
+                placeholder(ui.painter(), rect.shrink(4.0), shape, pal.line.gamma_multiply(0.5));
+                ui.painter().text(rect.center() - vec2(0.0, 28.0), egui::Align2::CENTER_CENTER, icon::FILM_STRIP, egui::FontId::proportional(28.0), pal.mute);
+            }
             say(ui, rect.center(), &text);
             return;
         }
@@ -538,7 +558,11 @@ impl App {
         }
         // A second's rest on the result before it starts again.
         let t = &p.frames[(p.at as usize % (p.frames.len() + 8)).min(p.frames.len() - 1)];
-        ui.painter().image(t.id(), fit(t, rect.shrink(4.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let clear = p.arrived.map_or(1.0, |at| motion::entered(ui.ctx(), at.elapsed().as_secs_f32(), motion::TIME));
+        if clear < 1.0 {
+            placeholder(ui.painter(), rect.shrink(4.0), shape, pal.line.gamma_multiply(0.5 * (1.0 - clear)));
+        }
+        ui.painter().image(t.id(), fit(t, rect.shrink(4.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(clear));
         if p.paused {
             ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(160));
             ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::PLAY, egui::FontId::proportional(24.0), Color32::WHITE);
@@ -680,6 +704,12 @@ impl App {
             }
         });
     }
+}
+
+/// A blank of the video's shape, where its picture will be.
+fn placeholder(paint: &egui::Painter, room: Rect, shape: f32, color: Color32) {
+    let wide = room.width().min(room.height() * shape);
+    paint.rect_filled(Rect::from_center_size(room.center(), vec2(wide, wide / shape)), 6.0, color);
 }
 
 /// The largest box of the picture's shape inside `room`.
