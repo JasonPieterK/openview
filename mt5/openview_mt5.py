@@ -491,6 +491,8 @@ WATCH = 0.04
 # Seconds without an account, while the terminal runs, before the link to it is opened afresh.
 GAP = 3.0
 TRADES, TRADES_CALM = 0.04, 0.1
+# Seconds after an order in which the trades are read at every look.
+RUSH = 1.0
 
 
 class Bridge:
@@ -521,6 +523,8 @@ class Bridge:
         self.terminal = None
         self.next_watch = 0.0
         self.trades_at = 0.0
+        self.rush_until = 0.0
+        self.stirred = False  # a price of an open trade moved since the trades were read
         self.settle = 0.0
         self.moved = time.monotonic()
         self.valued = {}
@@ -601,7 +605,11 @@ class Bridge:
             self.reset()
             self.hello(now)
         at = time.monotonic()
-        slow = at >= self.next_slow
+        # The trades go out first: an order's outcome never waits for prices, candles or the journal.
+        if at >= self.next_slow or at < self.rush_until or at >= self.trades_at + (TRADES if self.stirred else TRADES_CALM):
+            self.trades(info, at, at >= self.next_slow)
+            flush()
+        slow = at >= self.next_slow  # also when the read above found a new symbol
         front = list(dict.fromkeys(self.want["front"] + self.want["ticks"] + [p["symbol"] for p in self.open]))
         rest = []
         if slow or at >= self.next_watch:
@@ -647,16 +655,16 @@ class Bridge:
                 self.last[key] = got
                 for b in got:
                     emit("bar", symbol=symbol, tf=seconds, bar=b)
-        held = {p["symbol"] for p in self.open}
+        if moved & {p["symbol"] for p in self.open}:
+            self.stirred = True
         if slow:
             self.next_slow = time.monotonic() + 3
             self.scan(self.terminal and self.terminal[1] or mt5.terminal_info())
-        if slow or at >= self.trades_at + (TRADES if moved & held else TRADES_CALM):
-            self.trades(info, at, slow)
 
     def trades(self, info, at, slow):
         """The account, its open trades and its waiting orders."""
         self.trades_at = at
+        self.stirred = False
         # Whether trading is allowed changes by hand only.
         if slow or self.terminal is None or self.terminal[1] is None or at >= self.terminal[0]:
             self.terminal = (at + 0.5, mt5.terminal_info())
@@ -703,6 +711,8 @@ class Bridge:
         """How long to wait for the next look: long once every market stands still."""
         if not self.up:
             return 0.2
+        if time.monotonic() < self.rush_until:
+            return LOOK
         still = time.monotonic() - self.moved
         return LOOK if still < 10 else CALM if still < 60 else ASLEEP
 
@@ -723,7 +733,7 @@ class Bridge:
             except Exception as error:  # A failed order must always be answered.
                 ok, text = False, str(error)
             emit("result", id=q.get("id", 0), ok=ok, text=text)
-            self.next_slow = 0.0
+            self.rush_until = time.monotonic() + RUSH
         elif cmd == "switch":
             try:
                 ok, text = log_in(q)
@@ -732,7 +742,7 @@ class Bridge:
             emit("switched", ok=ok, text=text)
             self.next_slow = 0.0
         elif cmd == "refresh":
-            self.next_slow = 0.0
+            self.rush_until = time.monotonic() + RUSH
         elif cmd == "cost":
             got = margin(q["symbol"], q["side"] == "buy", q["volume"], q.get("price")) if self.up else None
             emit("cost", symbol=q["symbol"], side=q["side"], volume=q["volume"], margin=got)

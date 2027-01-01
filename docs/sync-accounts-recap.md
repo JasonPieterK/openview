@@ -21,6 +21,7 @@ Date: 2027-01-01. Status: approved.
 |---|---|
 | `account-cleanup` | Read deletion lines. Newest event wins. Remove deleted accounts, except the current one. Scan again when the journal changes. |
 | `account-sync` | Send account, positions and orders first. Retry each 0.2-0.5 s while the terminal runs. Call `shutdown()` only as a fallback. Log the timings. |
+| `order-speed` | Read and send trades first. Read them each 20 ms for 1 s after an order. Give each order to an idle sender, with one write. |
 | `recap-speed` | 30 fps default with a 60 fps option. Draw at 1080x1920. Faster x264 preset. Send raw frames to ffmpeg. Blur a small copy. Use one worker pool. Filter positions before order queries. |
 | `recap-form` | Three steps (Trades, Look, Details) with a fixed preview. Make video on each step. Remember the settings. |
 
