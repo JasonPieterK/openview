@@ -1,11 +1,19 @@
 # Changelog
 
 ## Unreleased
+- Popups are frosted glass (the second of three strengths), the first run too.
+- First run: wide, with pictures of each mode, theme and candle look, indicators to tick, and only your broker's own symbols. Enter presses Next.
+- Your computer's currency is first in the currency list.
+- Closed lists one row a trade, with a box to tick for Replay video.
+- Replay video: a preview that plays, a picture of each style, many trades as one video, a progress bar and Stop.
+- The installer shows a progress bar of the files written.
+- The Alerts button left the toolbar; alerts are in Settings, Alerts, and on the chart's right-click menu.
+- Every account but the one in use can be taken off the list at once.
 - Replay videos of closed trades (Windows): pick trades, style, tall or wide, colors, timeframe, averages, labels and extras. No AI, nothing is uploaded. Made by the script from tradereport.
+- Sign in and sign up are on Settings, Account itself, not on a page over the app.
 - The installer is one card: Install, and OpenView opens. The setup under it is the same, so updates and the uninstaller are unchanged.
 - A first run of six short, skippable steps: name, look, currency, chart, trading, child lock. Run it again from Settings.
 - The second currency can be any of 158, searched by name, with flags; amounts have each currency's own decimals.
-- Popups are more solid.
 - A message and sound 15 minutes before a big release for the chart or an open trade (Settings, Events; on by default).
 - A press on a chart tag's cross closes or removes, and no longer drags the line under it. A click never sets a stop.
 - A stop that was not sent says so; a broker's refusal stays on screen with its reason and the least distance.

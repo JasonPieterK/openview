@@ -1086,7 +1086,6 @@ impl App {
                 self.indicators_open = !self.indicators_open;
                 self.query.clear();
             }
-            self.alerts_menu(ui, self.state.alerts.iter().filter(|a| !a.fired).count());
             // What does not fit goes into "more", so the two ends never overlap.
             use Extra::*;
             const WANTED: [Extra; 3] = [Layouts, Setup, Tags];
@@ -1651,45 +1650,48 @@ impl App {
 
     /// The waiting and reached alerts, each with its delete button.
     fn alerts_menu(&mut self, ui: &mut egui::Ui, waiting: usize) {
-        ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| {
-            if ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
-                self.alert_open = true;
-                let key = self.key(self.active);
-                self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
-                ui.close();
+        ui.menu_button(RichText::new(format!("{} Alerts {waiting}", icon::BELL)).size(12.0), |ui| self.alerts_list(ui));
+    }
+
+    /// The same list, as Settings, Alerts shows it.
+    pub(crate) fn alerts_list(&mut self, ui: &mut egui::Ui) {
+        if ui.button(format!("{}  New price alert", icon::PLUS)).clicked() {
+            self.alert_open = true;
+            let key = self.key(self.active);
+            self.alert_price = self.bars.get(&key).and_then(|b| b.last()).map(|b| price(b.c)).unwrap_or_default();
+            ui.close();
+        }
+        if self.state.alerts.is_empty() {
+            ui.label(if phone::compact(ui.ctx()) { "No alerts. Hold on the chart to set one." } else { "No alerts yet." });
+        }
+        let mut remove = None;
+        let high = ui.ctx().content_rect().height() - 100.0;
+        egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
+            let key = |a: &Alert| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (&a.symbol, a.price.to_bits(), a.above).hash(&mut h);
+                h.finish()
+            };
+            let tall = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+            let moves = motion::Rows::new(ui, "alerts", &self.state.alerts.iter().map(key).collect::<Vec<_>>(), tall);
+            for (i, a) in self.state.alerts.iter().enumerate() {
+                moves.show(ui, key(a), |ui| ui.horizontal(|ui| {
+                    let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
+                    let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
+                    self.marks.inline(ui, &a.symbol, path);
+                    ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
+                    let bin = if kit::finger() { egui::Button::new(icon::TRASH).min_size(vec2(44.0, 44.0)) } else { egui::Button::new(icon::TRASH).small() };
+                    if ui.add(bin).on_hover_text("Delete this alert").clicked() {
+                        remove = Some(i);
+                    }
+                }));
             }
-            if self.state.alerts.is_empty() {
-                ui.label(if phone::compact(ui.ctx()) { "No alerts. Hold on the chart to set one." } else { "No alerts yet." });
-            }
-            let mut remove = None;
-            let high = ui.ctx().content_rect().height() - 100.0;
-            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
-                let key = |a: &Alert| {
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (&a.symbol, a.price.to_bits(), a.above).hash(&mut h);
-                    h.finish()
-                };
-                let tall = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-                let moves = motion::Rows::new(ui, "alerts", &self.state.alerts.iter().map(key).collect::<Vec<_>>(), tall);
-                for (i, a) in self.state.alerts.iter().enumerate() {
-                    moves.show(ui, key(a), |ui| ui.horizontal(|ui| {
-                        let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
-                        let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
-                        self.marks.inline(ui, &a.symbol, path);
-                        ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
-                        let bin = if kit::finger() { egui::Button::new(icon::TRASH).min_size(vec2(44.0, 44.0)) } else { egui::Button::new(icon::TRASH).small() };
-                        if ui.add(bin).on_hover_text("Delete this alert").clicked() {
-                            remove = Some(i);
-                        }
-                    }));
-                }
-                moves.end(ui);
-            });
-            if let Some(i) = remove {
-                self.state.alerts.remove(i);
-            }
+            moves.end(ui);
         });
+        if let Some(i) = remove {
+            self.state.alerts.remove(i);
+        }
     }
 
     fn indicator_window(&mut self, ctx: &egui::Context, pal: Palette) {
@@ -2203,7 +2205,7 @@ impl App {
                 });
             });
             ui.add_space(8.0);
-            if kit::primary(ui, value.is_some() && last.is_some(), &format!("{}  Set alert", icon::BELL_RINGING)) {
+            if kit::primary_enter(ui, value.is_some() && last.is_some(), &format!("{}  Set alert", icon::BELL_RINGING)) {
                 if let (Some(v), Some(l)) = (value, last) {
                     self.state.alerts.push(Alert::new(symbol.clone(), v, l));
                     done = true;
@@ -2739,10 +2741,10 @@ impl App {
         let new = now & !self.shown;
         let toast_up = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("toast-up"))) == Some(ctx.cumulative_pass_nr());
         let fading = ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("dialog-fading"))) == Some(ctx.cumulative_pass_nr());
-        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up, &self.stage.glass(ctx)) || fading;
+        let more = blur::menus(ctx, self.state.blur && now == 0, self.updates.is_open() || toast_up || self.setup_up(), &self.stage.glass(ctx)) || fading;
         // The press that opens a box or a menu is the last moment without it on screen.
         let (pressed, held) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_down() || i.pointer.any_released()));
-        if self.state.blur && pressed && now == 0 && !egui::Popup::is_any_open(ctx) {
+        if self.state.blur && pressed && now == 0 && !self.setup_up() && !egui::Popup::is_any_open(ctx) {
             blur::request(ctx);
         } else if self.shown == 0 && now != 0 {
             if !blur::ready(ctx) {

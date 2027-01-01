@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
+use std::process::Child;
 
 #[derive(Clone, Debug, serde::Deserialize)]
 pub(super) struct Trade {
@@ -28,13 +29,64 @@ struct Line {
     progress: Option<f32>,
     done: Option<Vec<String>>,
     error: Option<String>,
+    /// A picture of the preview, and of one style: its name and the file.
+    frame: Option<String>,
+    thumb: Option<(String, String)>,
+    /// The script is gone.
+    end: bool,
+}
+
+/// The script at work. Dropping it stops the script and what it started.
+struct Job {
+    child: Child,
+    lines: Receiver<Line>,
+    /// Where it keeps its passing files.
+    work: PathBuf,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // The renderer has helpers of its own; ending only the first would leave them running.
+            let id = self.child.id().to_string();
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &id]).creation_flags(0x0800_0000).status();
+            }
+            #[cfg(unix)]
+            {
+                let _ = Command::new("kill").args(["-KILL", "--", &format!("-{id}")]).status();
+            }
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.work);
+    }
+}
+
+#[derive(Default)]
+struct Preview {
+    /// The choices the pictures show, and when they last changed.
+    wanted: String,
+    since: Option<Instant>,
+    shown: String,
+    job: Option<Job>,
+    frames: Vec<egui::TextureHandle>,
+    thumbs: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Pictures of the newer choices, coming in while the old ones play.
+    next: Vec<egui::TextureHandle>,
+    paused: bool,
+    at: f64,
+    error: String,
 }
 
 pub(super) struct Replay {
     pub open: bool,
     days: i64,
     trades: Vec<Trade>,
-    chosen: BTreeSet<u64>,
+    /// Picked positions; the Closed list ticks them too.
+    pub chosen: BTreeSet<u64>,
     /// Picked before the list came.
     pub wanted: Option<u64>,
     symbol: String,
@@ -61,7 +113,8 @@ pub(super) struct Replay {
     watermark: String,
     note: String,
     music: String,
-    lines: Option<Receiver<Line>>,
+    job: Option<Job>,
+    preview: Preview,
     status: String,
     progress: f32,
     made: Vec<String>,
@@ -97,7 +150,8 @@ impl Default for Replay {
             watermark: String::new(),
             note: String::new(),
             music: String::new(),
-            lines: None,
+            job: None,
+            preview: Preview::default(),
             status: String::new(),
             progress: 0.0,
             made: Vec::new(),
@@ -108,41 +162,60 @@ impl Default for Replay {
 const EMA: [u32; 4] = [9, 21, 34, 90];
 
 /// Run the script with one question; its answers come line by line.
-fn run(ask: serde_json::Value, again: egui::Context) -> Result<Receiver<Line>, String> {
+fn run(ask: impl FnOnce(&std::path::Path) -> serde_json::Value, again: egui::Context) -> Result<Job, String> {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let (python, helper) = openview::mt5::helper().ok_or("Videos need the MetaTrader link. Run Setup again and keep it ticked.")?;
     let script = helper.with_file_name("openview_replay.py");
+    let work = std::env::temp_dir().join(format!("openview-replay-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let mut c = Command::new(&python);
     if cfg!(windows) {
         c.arg("-I");
     }
     c.arg("-u").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    c.env("OPENBLAS_NUM_THREADS", "1");
+    c.env("OPENBLAS_NUM_THREADS", "1").env("TMP", &work).env("TEMP", &work).env("TMPDIR", &work);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // no console window
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
     let mut child = c.spawn().map_err(|e| e.to_string())?;
+    let ask = ask(&work);
     writeln!(child.stdin.take().ok_or("no input")?, "{ask}").map_err(|e| e.to_string())?;
     let out = child.stdout.take().ok_or("no output")?;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut ended = false;
         for text in BufReader::new(out).lines().map_while(Result::ok) {
             // The script also says things for people; only its JSON lines count.
             if let Ok(line) = serde_json::from_str::<Line>(&text) {
-                ended |= line.trades.is_some() || line.done.is_some() || line.error.is_some();
                 let _ = tx.send(line);
                 again.request_repaint();
             }
         }
-        let _ = child.wait();
-        if !ended {
-            let _ = tx.send(Line { error: Some("The video maker stopped without saying why.".into()), ..Line::default() });
-            again.request_repaint();
-        }
+        let _ = tx.send(Line { end: true, ..Line::default() });
+        again.request_repaint();
     });
-    Ok(rx)
+    Ok(Job { child, lines: rx, work })
+}
+
+fn picture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut reader = png::Decoder::new(file).read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    let size = [info.width as usize, info.height as usize];
+    let pixels = &pixels[..info.buffer_size()];
+    let image = match info.color_type {
+        png::ColorType::Rgb => egui::ColorImage::from_rgb(size, pixels),
+        png::ColorType::Rgba => egui::ColorImage::from_rgba_unmultiplied(size, pixels),
+        _ => return None,
+    };
+    Some(ctx.load_texture(path, image, egui::TextureOptions::LINEAR))
 }
 
 /// Where the videos go.
@@ -165,26 +238,31 @@ impl App {
     pub(super) fn open_replay(&mut self, ctx: &egui::Context, wanted: Option<u64>) {
         self.replay.open = true;
         self.replay.wanted = wanted;
+        // Ticks made in the Closed list reach as far back as that list does.
+        if !self.replay.chosen.is_empty() || wanted.is_some() {
+            self.replay.days = self.replay.days.max(i64::from(self.trade.days()));
+        }
         self.list_replays(ctx);
     }
 
     fn list_replays(&mut self, ctx: &egui::Context) {
         let r = &mut self.replay;
-        if r.lines.is_some() {
+        if r.job.is_some() {
             return;
         }
         r.status = "Reading your history".into();
-        match run(serde_json::json!({ "cmd": "list", "days": r.days }), ctx.clone()) {
-            Ok(lines) => r.lines = Some(lines),
+        let days = r.days;
+        match run(|_| serde_json::json!({ "cmd": "list", "days": days }), ctx.clone()) {
+            Ok(job) => r.job = Some(job),
             Err(e) => r.status = e,
         }
     }
 
-    fn make_replays(&mut self, ctx: &egui::Context) {
+    fn replay_options(&self) -> serde_json::Value {
         let currency = self.trade.account.as_ref().map_or(String::new(), |a| a.currency.clone());
         let rate = if self.state.second_rate > 0.0 { self.state.second_rate } else { self.second.known.as_ref().map_or(0.0, |r| r.rate) };
         let second = self.state.second_currency.clone();
-        let r = &mut self.replay;
+        let r = &self.replay;
         let (code, rate) = if r.second && !second.is_empty() && rate > 0.0 { (second, rate) } else { (currency, 1.0) };
         let hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
         let mut options = serde_json::json!({
@@ -200,25 +278,93 @@ impl App {
             options["up"] = hex(r.up).into();
             options["down"] = hex(r.down).into();
         }
+        options
+    }
+
+    fn make_replays(&mut self, ctx: &egui::Context) {
+        let options = self.replay_options();
+        let r = &mut self.replay;
         let out = folder();
         if let Err(e) = std::fs::create_dir_all(&out) {
             r.status = e.to_string();
             return;
         }
+        // The video has the computer to itself.
+        r.preview.job = None;
         r.made.clear();
         r.progress = 0.0;
         r.status = "Starting".into();
-        match run(serde_json::json!({ "cmd": "make", "days": r.days, "ids": r.chosen, "out": out, "options": options }), ctx.clone()) {
-            Ok(lines) => r.lines = Some(lines),
+        let ask = serde_json::json!({ "cmd": "make", "days": r.days, "ids": r.chosen, "out": out, "options": options });
+        match run(|_| ask, ctx.clone()) {
+            Ok(job) => r.job = Some(job),
             Err(e) => r.status = e,
+        }
+    }
+
+    /// Draws the pictures again, a moment after the choices stop changing.
+    fn keep_preview(&mut self, ctx: &egui::Context) {
+        let first = self.replay.trades.iter().find(|t| self.replay.chosen.contains(&t.id)).or(self.replay.trades.first()).map(|t| t.id);
+        let Some(first) = first else { return };
+        let options = self.replay_options();
+        let r = &mut self.replay;
+        let wanted = format!("{first} {options}");
+        if r.preview.wanted != wanted {
+            r.preview.wanted = wanted;
+            r.preview.since = Some(Instant::now());
+        }
+        // Not while a video or the list is being made.
+        if r.job.is_some() || r.preview.shown == r.preview.wanted {
+            return;
+        }
+        let waited = r.preview.since.map_or(Duration::MAX, |t| t.elapsed());
+        if waited < Duration::from_millis(400) {
+            ctx.request_repaint_after(Duration::from_millis(400) - waited);
+            return;
+        }
+        r.preview.shown = r.preview.wanted.clone();
+        r.preview.next.clear();
+        r.preview.error.clear();
+        let days = r.days;
+        match run(|work| serde_json::json!({ "cmd": "preview", "days": days, "ids": [first], "out": work, "options": options }), ctx.clone()) {
+            Ok(job) => r.preview.job = Some(job),
+            Err(e) => r.preview.error = e,
+        }
+    }
+
+    fn hear_preview(&mut self, ctx: &egui::Context) {
+        let p = &mut self.replay.preview;
+        let Some(job) = &p.job else { return };
+        let mut ended = false;
+        while let Ok(line) = job.lines.try_recv() {
+            if let Some(t) = line.frame.and_then(|f| picture(ctx, &f)) {
+                p.next.push(t);
+            }
+            if let Some((style, t)) = line.thumb.and_then(|(s, f)| picture(ctx, &f).map(|t| (s, t))) {
+                p.thumbs.insert(style, t);
+            }
+            if let Some(e) = line.error {
+                p.error = e;
+            }
+            if line.done.is_some() {
+                p.frames = std::mem::take(&mut p.next);
+            }
+            ended |= line.end;
+        }
+        // The first choice of all plays as it arrives.
+        if p.frames.is_empty() || ended && !p.next.is_empty() {
+            p.frames.extend(std::mem::take(&mut p.next));
+        }
+        if ended {
+            p.job = None;
         }
     }
 
     fn hear_replays(&mut self) {
         let r = &mut self.replay;
-        let Some(rx) = &r.lines else { return };
-        let mut ended = false;
-        while let Ok(line) = rx.try_recv() {
+        let Some(job) = &r.job else { return };
+        let (mut ended, mut answered) = (false, false);
+        while let Ok(line) = job.lines.try_recv() {
+            answered |= line.trades.is_some() || line.done.is_some() || line.error.is_some();
             if let Some(list) = line.trades {
                 r.trades = list;
                 r.chosen.retain(|id| r.trades.iter().any(|t| t.id == *id));
@@ -230,7 +376,6 @@ impl App {
             }
             if let Some(s) = line.status {
                 r.status = s;
-                r.progress = 0.0;
             }
             if let Some(p) = line.progress {
                 r.progress = p;
@@ -244,42 +389,98 @@ impl App {
                 r.status = e;
                 ended = true;
             }
+            if line.end {
+                if !answered && !ended {
+                    r.status = "The video maker stopped without saying why.".into();
+                }
+                ended = true;
+            }
         }
         if ended {
-            r.lines = None;
+            r.job = None;
         }
     }
 
     pub(super) fn replay_window(&mut self, ctx: &egui::Context, pal: Palette) {
         // A render goes on with the box closed.
         self.hear_replays();
-        let Some(t) = dialog_open(ctx, "replay", self.replay.open) else { return };
+        self.hear_preview(ctx);
+        let Some(t) = dialog_open(ctx, "replay", self.replay.open) else {
+            self.replay.preview.job = None;
+            self.replay.preview.shown.clear();
+            return;
+        };
+        self.keep_preview(ctx);
+        let screen = ctx.content_rect().size();
+        let width = (screen.x - 64.0).min(1240.0);
+        let wide = width >= 1000.0;
+        let high = (screen.y - 270.0).clamp(240.0, 620.0);
         let mut open = true;
-        let (mut list, mut make) = (false, false);
+        let (mut list, mut make, mut stop) = (false, false, false);
         dialog(ctx, "Replay video", "replay", t, &mut open, |ui| {
-            kit::width(ui, 420.0);
-            let high = (ui.ctx().content_rect().height() - 260.0).clamp(200.0, 520.0);
-            egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| list = self.replay_choices(ui, pal));
+            kit::width(ui, if wide { width } else { width.min(460.0) });
+            if wide {
+                let gap = ui.spacing().item_spacing.x;
+                let thumbs = 128.0;
+                let shape = if self.replay.wide { 16.0 / 9.0 } else { 9.0 / 16.0 };
+                let shot = (high * shape).min(width * 0.4).max(220.0);
+                let rest = ((width - thumbs - shot - 3.0 * gap) / 2.0).max(250.0);
+                ui.horizontal_top(|ui| {
+                    let column = |ui: &mut egui::Ui, w: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.allocate_ui_with_layout(vec2(w, high), Layout::top_down(Align::Min), |ui| {
+                            ui.set_min_size(vec2(w, high));
+                            ui.set_max_width(w);
+                            add(ui);
+                        });
+                    };
+                    column(ui, thumbs, &mut |ui| self.replay_styles(ui, pal, vec2(thumbs, (high - 2.0 * gap) / 3.0)));
+                    column(ui, shot, &mut |ui| self.replay_preview(ui, pal, vec2(shot, high)));
+                    column(ui, rest, &mut |ui| list |= self.replay_trades(ui, pal, high));
+                    column(ui, rest, &mut |ui| _ = egui::ScrollArea::vertical().id_salt("replay-options").max_height(high).show(ui, |ui| self.replay_choices(ui, pal)));
+                });
+            } else {
+                egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| {
+                    let w = ui.available_width();
+                    ui.horizontal(|ui| self.replay_styles(ui, pal, vec2((w - 24.0) / 3.0, 120.0)));
+                    self.replay_preview(ui, pal, vec2(w, 300.0));
+                    list |= self.replay_trades(ui, pal, 320.0);
+                    self.replay_choices(ui, pal);
+                });
+            }
             ui.add_space(8.0);
             let r = &mut self.replay;
+            let making = r.job.is_some() && r.status != "Reading your history";
             if !r.status.is_empty() {
                 theme::need_glyphs(ui.ctx(), &r.status);
-                ui.add(egui::Label::new(RichText::new(&r.status).size(12.0).color(pal.mute)).wrap());
+                let status = if making && r.progress > 0.0 { format!("{} · {:.0}%", r.status, r.progress * 100.0) } else { r.status.clone() };
+                ui.add(egui::Label::new(RichText::new(status).size(12.0).color(pal.mute)).wrap());
             }
-            if r.lines.is_some() {
-                if r.progress > 0.0 {
-                    kit::progress(ui, r.progress);
+            if making {
+                kit::progress(ui, r.progress);
+            }
+            ui.horizontal(|ui| {
+                if !r.made.is_empty() && ui.button(format!("{}  Open the folder", icon::FOLDER_OPEN)).clicked() {
+                    let _ = Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(folder()).spawn();
                 }
-                return;
-            }
-            if !r.made.is_empty() && ui.button(format!("{}  Open the folder", icon::FOLDER_OPEN)).clicked() {
-                let _ = Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(folder()).spawn();
-            }
-            let n = r.chosen.len();
-            let label = if n > 1 && !r.combine { format!("{}  Make {n} videos", icon::FILM_STRIP) } else { format!("{}  Make video", icon::FILM_STRIP) };
-            make = kit::primary(ui, n > 0, &label);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let n = r.chosen.len();
+                    let label = if n > 1 && !r.combine { format!("{}  Make {n} videos", icon::FILM_STRIP) } else { format!("{}  Make video", icon::FILM_STRIP) };
+                    let size = vec2(ui.available_width().min(240.0), 36.0);
+                    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| make = kit::primary_enter(ui, n > 0 && r.job.is_none(), &label));
+                    if making {
+                        let button = egui::Button::new(RichText::new(format!("{}  Stop", icon::STOP)).color(pal.down)).min_size(vec2(120.0, 36.0));
+                        stop = ui.add(button).clicked();
+                    }
+                });
+            });
         });
         self.replay.open = open;
+        if stop {
+            self.replay.job = None;
+            self.replay.progress = 0.0;
+            self.replay.status = "Stopped. Nothing half made was kept.".into();
+            self.replay.preview.shown.clear();
+        }
         if list {
             self.list_replays(ctx);
         }
@@ -288,24 +489,84 @@ impl App {
         }
     }
 
-    /// Everything that can be chosen. True when the trades have to be read again.
-    fn replay_choices(&mut self, ui: &mut egui::Ui, pal: Palette) -> bool {
-        let second = self.state.second_currency.clone();
+    fn replay_styles(&mut self, ui: &mut egui::Ui, pal: Palette, size: egui::Vec2) {
+        let r = &mut self.replay;
+        for (id, name) in [("night", "Night Desk"), ("terminal", "Terminal"), ("ledger", "Ledger")] {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let on = r.style == id;
+            let paint = ui.painter();
+            paint.rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
+            if let Some(t) = r.preview.thumbs.get(id) {
+                paint.image(t.id(), fit(t, rect.shrink(4.0).with_max_y(rect.bottom() - 22.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            paint.rect_stroke(rect, 8.0, Stroke::new(if on { 2.0 } else { 1.0 }, if on { pal.accent } else { pal.line }), egui::StrokeKind::Inside);
+            paint.text(pos2(rect.center().x, rect.bottom() - 12.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.0), ui.visuals().text_color());
+            if named(response.on_hover_cursor(egui::CursorIcon::PointingHand), name).clicked() {
+                r.style = id;
+            }
+        }
+    }
+
+    fn replay_preview(&mut self, ui: &mut egui::Ui, pal: Palette, size: egui::Vec2) {
+        let working = self.replay.preview.job.is_some() || self.replay.preview.shown != self.replay.preview.wanted;
+        let empty = self.replay.trades.is_empty();
+        let p = &mut self.replay.preview;
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        ui.painter().rect_filled(rect, 8.0, ui.visuals().extreme_bg_color);
+        let say = |ui: &egui::Ui, at: egui::Pos2, text: &str| {
+            let galley = ui.painter().layout(text.to_string(), egui::FontId::proportional(12.0), pal.mute, rect.width() - 24.0);
+            ui.painter().galley(at - galley.size() / 2.0, galley, pal.mute);
+        };
+        if p.frames.is_empty() {
+            let text = if !p.error.is_empty() {
+                p.error.clone()
+            } else if empty {
+                "No closed trades in this period.".into()
+            } else {
+                "Drawing the preview".into()
+            };
+            say(ui, rect.center(), &text);
+            return;
+        }
+        if response.clicked() {
+            p.paused = !p.paused;
+        }
+        let rate = 8.0;
+        if !p.paused {
+            p.at += f64::from(ui.input(|i| i.stable_dt).min(0.2)) * rate;
+            ui.ctx().request_repaint_after(Duration::from_millis(60));
+        }
+        // A second's rest on the result before it starts again.
+        let t = &p.frames[(p.at as usize % (p.frames.len() + 8)).min(p.frames.len() - 1)];
+        ui.painter().image(t.id(), fit(t, rect.shrink(4.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if p.paused {
+            ui.painter().circle_filled(rect.center(), 24.0, Color32::from_black_alpha(160));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon::PLAY, egui::FontId::proportional(24.0), Color32::WHITE);
+        }
+        if working {
+            say(ui, pos2(rect.center().x, rect.bottom() - 14.0), "Updating");
+        }
+        named(response.on_hover_text("Play or pause the preview"), "Preview");
+    }
+
+    /// The trades to make videos of. True when they have to be read again.
+    fn replay_trades(&mut self, ui: &mut egui::Ui, pal: Palette, high: f32) -> bool {
         let r = &mut self.replay;
         let mut reread = false;
-        kit::group(ui, "Trades", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (days, text) in [(7, "Week"), (30, "Month"), (90, "3 months"), (365, "Year")] {
-                    if ui.selectable_label(r.days == days, text).clicked() && r.days != days {
-                        r.days = days;
-                        reread = true;
-                    }
+        let top = ui.cursor().top();
+        ui.horizontal_wrapped(|ui| {
+            for (days, text) in [(7, "Week"), (30, "Month"), (90, "3 months"), (365, "Year")] {
+                if ui.selectable_label(r.days == days, text).clicked() && r.days != days {
+                    r.days = days;
+                    reread = true;
                 }
+            }
+        });
+        let symbols: BTreeSet<&str> = r.trades.iter().map(|t| t.symbol.as_str()).collect();
+        ui.horizontal_wrapped(|ui| {
+            pick(ui, &mut r.result, &[(0, "All"), (1, "Won"), (2, "Lost")]);
+            if symbols.len() > 1 {
                 ui.separator();
-                pick(ui, &mut r.result, &[(0, "All"), (1, "Won"), (2, "Lost")]);
-            });
-            let symbols: BTreeSet<&str> = r.trades.iter().map(|t| t.symbol.as_str()).collect();
-            ui.horizontal_wrapped(|ui| {
                 if ui.selectable_label(r.symbol.is_empty(), "Any symbol").clicked() {
                     r.symbol.clear();
                 }
@@ -314,91 +575,115 @@ impl App {
                         r.symbol = s.to_string();
                     }
                 }
-            });
-            let shown: Vec<&Trade> = r
-                .trades
-                .iter()
-                .filter(|t| r.symbol.is_empty() || t.symbol == r.symbol)
-                .filter(|t| match r.result {
-                    1 => t.profit + t.commission + t.swap > 0.0,
-                    2 => t.profit + t.commission + t.swap < 0.0,
-                    _ => true,
-                })
-                .collect();
-            ui.horizontal(|ui| {
-                if ui.button("Pick all shown").clicked() {
-                    r.chosen.extend(shown.iter().map(|t| t.id));
-                }
-                if ui.button("None").clicked() {
-                    r.chosen.clear();
-                }
-                ui.label(RichText::new(format!("{} picked", r.chosen.len())).size(12.0).color(pal.mute));
-            });
-            egui::ScrollArea::vertical().id_salt("replay-trades").max_height(150.0).show(ui, |ui| {
-                for t in &shown {
-                    let net = t.profit + t.commission + t.swap;
-                    let when = chrono::DateTime::from_timestamp(t.exit_time, 0).map_or(String::new(), |d| d.format("%d %b %H:%M").to_string());
-                    let mut on = r.chosen.contains(&t.id);
-                    ui.horizontal(|ui| {
-                        if ui.checkbox(&mut on, format!("{when}  {}  {} {}", t.symbol, t.side, t.lots)).changed() {
-                            if on {
-                                r.chosen.insert(t.id);
-                            } else {
-                                r.chosen.remove(&t.id);
-                            }
+            }
+        });
+        let shown: Vec<&Trade> = r
+            .trades
+            .iter()
+            .filter(|t| r.symbol.is_empty() || t.symbol == r.symbol)
+            .filter(|t| match r.result {
+                1 => t.profit + t.commission + t.swap > 0.0,
+                2 => t.profit + t.commission + t.swap < 0.0,
+                _ => true,
+            })
+            .collect();
+        ui.horizontal(|ui| {
+            if ui.button("Select all").clicked() {
+                r.chosen.extend(shown.iter().map(|t| t.id));
+            }
+            if ui.button("None").clicked() {
+                r.chosen.clear();
+            }
+            ui.label(RichText::new(format!("{} picked", r.chosen.len())).size(12.0).color(pal.mute));
+        });
+        // Under the list: one video or many, and the two words on it.
+        let below = 110.0;
+        let list = (high - (ui.cursor().top() - top) - below).max(90.0);
+        egui::ScrollArea::vertical().id_salt("replay-trades").max_height(list).min_scrolled_height(list).auto_shrink([false, false]).show(ui, |ui| {
+            for t in &shown {
+                let net = t.profit + t.commission + t.swap;
+                let when = chrono::DateTime::from_timestamp(t.exit_time, 0).map_or(String::new(), |d| d.format("%d %b %H:%M").to_string());
+                let mut on = r.chosen.contains(&t.id);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on, format!("{when}  {}  {} {}", t.symbol, t.side, t.lots)).changed() {
+                        if on {
+                            r.chosen.insert(t.id);
+                        } else {
+                            r.chosen.remove(&t.id);
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(openview::core::money(net)).color(if net < 0.0 { pal.down } else { pal.up })));
-                    });
-                }
-            });
-            if r.chosen.len() > 1 {
-                ui.checkbox(&mut r.combine, "One video for all of them (same symbol, not overlapping)");
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(openview::core::money(net)).color(if net < 0.0 { pal.down } else { pal.up })));
+                });
             }
         });
-        kit::group(ui, "Style", |ui| {
-            pick(ui, &mut r.style, &[("night", "Night Desk"), ("terminal", "Terminal"), ("ledger", "Ledger")]);
-            if r.style == "terminal" {
-                pick(ui, &mut r.theme, &[("dark", "Dark"), ("light", "Light")]);
-            }
-            pick(ui, &mut r.wide, &[(false, "Tall 9:16"), (true, "Wide 16:9")]);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut r.own_colors, "My colors");
-                if r.own_colors {
-                    ui.color_edit_button_srgb(&mut r.up);
-                    ui.label("up");
-                    ui.color_edit_button_srgb(&mut r.down);
-                    ui.label("down");
+        ui.horizontal(|ui| pick(ui, &mut r.combine, &[(true, "One video, all trades"), (false, "One video each")]));
+        for (text, hint) in [(&mut r.title, "Title"), (&mut r.watermark, "Watermark, like your @name")] {
+            ui.add(egui::TextEdit::singleline(text).hint_text(hint).margin(8).desired_width(f32::INFINITY));
+        }
+        reread
+    }
+
+    /// How the video looks.
+    fn replay_choices(&mut self, ui: &mut egui::Ui, pal: Palette) {
+        let second = self.state.second_currency.clone();
+        let r = &mut self.replay;
+        let head = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).size(12.0).color(pal.mute));
+        head(ui, "Shape");
+        pick(ui, &mut r.wide, &[(false, "Tall 9:16"), (true, "Wide 16:9")]);
+        if r.style == "terminal" {
+            pick(ui, &mut r.theme, &[("dark", "Dark"), ("light", "Light")]);
+        }
+        head(ui, "Timeframe");
+        pick(ui, &mut r.tf, &[("", "Auto"), ("M1", "1m"), ("M5", "5m"), ("M15", "15m"), ("M30", "30m"), ("H1", "1H"), ("H4", "4H")]);
+        head(ui, "Zoom");
+        pick(ui, &mut r.scale, &[("", "Auto"), ("close", "Close"), ("normal", "Normal"), ("wide", "Wide"), ("fit", "All")]);
+        head(ui, "Profit as");
+        pick(ui, &mut r.unit, &[("money", "Money"), ("percent", "%"), ("pips", "Pips"), ("hide", "Hidden")]);
+        if r.unit == "money" && !second.is_empty() {
+            ui.checkbox(&mut r.second, format!("In {second}"));
+        }
+        head(ui, "Averages");
+        ui.horizontal_wrapped(|ui| {
+            for (n, on) in EMA.iter().zip(&mut r.ema) {
+                if ui.selectable_label(*on, n.to_string()).clicked() {
+                    *on = !*on;
                 }
-            });
+            }
         });
-        kit::group(ui, "Chart", |ui| {
-            ui.label(RichText::new("Timeframe").size(12.0).color(pal.mute));
-            pick(ui, &mut r.tf, &[("", "Auto"), ("M1", "1m"), ("M5", "5m"), ("M15", "15m"), ("M30", "30m"), ("H1", "1H"), ("H4", "4H")]);
-            ui.label(RichText::new("Zoom").size(12.0).color(pal.mute));
-            pick(ui, &mut r.scale, &[("", "Auto"), ("close", "Close"), ("normal", "Normal"), ("wide", "Wide"), ("fit", "All")]);
+        head(ui, "Stop loss / take profit");
+        pick(ui, &mut r.sltp, &[(true, "Show"), (false, "Hide")]);
+        head(ui, "Colors");
+        ui.horizontal_wrapped(|ui| {
+            const SETS: [([u8; 3], [u8; 3], &str); 2] = [([55, 214, 160], [255, 107, 107], "Green / red"), ([64, 140, 255], [255, 150, 50], "Blue / orange")];
+            if ui.selectable_label(!r.own_colors, "Style").clicked() {
+                r.own_colors = false;
+            }
+            for (up, down, name) in SETS {
+                if ui.selectable_label(r.own_colors && r.up == up && r.down == down, name).clicked() {
+                    (r.own_colors, r.up, r.down) = (true, up, down);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.color_edit_button_srgb(&mut r.up).changed() | ui.color_edit_button_srgb(&mut r.down).changed() {
+                r.own_colors = true;
+            }
+            head(ui, "up and down, your own");
+        });
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("More").id_salt("replay-more").show(ui, |ui| {
             ui.add(egui::Slider::new(&mut r.before, 5..=150).text("candles before"));
             ui.add(egui::Slider::new(&mut r.after, 0..=100).text("candles after"));
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Averages");
-                for (n, on) in EMA.iter().zip(&mut r.ema) {
-                    ui.checkbox(on, n.to_string());
-                }
-            });
-        });
-        kit::group(ui, "Labels", |ui| {
-            ui.checkbox(&mut r.sltp, "Stop loss and take profit");
-            ui.label(RichText::new("Profit shown as").size(12.0).color(pal.mute));
-            pick(ui, &mut r.unit, &[("money", "Money"), ("percent", "% of balance"), ("pips", "Pips"), ("hide", "Hidden")]);
-            if r.unit == "money" && !second.is_empty() {
-                ui.checkbox(&mut r.second, format!("In {second}"));
-            }
-        });
-        kit::group(ui, "Extras", |ui| {
             ui.add(egui::Slider::new(&mut r.length, 0..=60).text("seconds (0 = auto)"));
-            for (text, hint) in [(&mut r.title, "Title"), (&mut r.watermark, "Watermark, like your @name"), (&mut r.note, "Your note (Ledger)"), (&mut r.music, "Music file: paste its path")] {
+            for (text, hint) in [(&mut r.note, "Your note (Ledger)"), (&mut r.music, "Music file: paste its path")] {
                 ui.add(egui::TextEdit::singleline(text).hint_text(hint).margin(8).desired_width(f32::INFINITY));
             }
         });
-        reread
     }
+}
+
+/// The largest box of the picture's shape inside `room`.
+fn fit(t: &egui::TextureHandle, room: Rect) -> Rect {
+    let size = t.resolution_vec2();
+    Rect::from_center_size(room.center(), size * (room.width() / size.x).min(room.height() / size.y))
 }

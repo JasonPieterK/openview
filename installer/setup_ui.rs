@@ -7,6 +7,7 @@ use eframe::egui::{self, vec2, Color32, RichText};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, SystemTime};
 
 const PAYLOAD: &[u8] = include_bytes!(env!("SETUP_PAYLOAD"));
 const INK: Color32 = Color32::from_rgb(0xec, 0xec, 0xec);
@@ -18,16 +19,75 @@ fn run(args: &[String]) -> Result<i32, String> {
     let dir: PathBuf = std::env::temp_dir().join(format!("openview-setup-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("OpenView-Setup-core.exe");
-    let done = std::fs::write(&file, PAYLOAD).and_then(|_| Command::new(&file).args(args).status());
+    let written = std::fs::write(&file, PAYLOAD);
+    // Elsewhere than Windows a stand-in script tries the window out.
+    #[cfg(unix)]
+    let written = written.and_then(|_| std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)));
+    let done = written.and_then(|_| Command::new(&file).args(args).status());
     let _ = std::fs::remove_dir_all(&dir);
     done.map(|s| s.code().unwrap_or(1)).map_err(|e| e.to_string())
 }
 
 enum Step {
     Ask,
-    Working(Receiver<Result<i32, String>>),
+    Working(Receiver<Result<i32, String>>, Bar),
     /// It did not finish, most likely because OpenView is open.
     Stopped(String),
+}
+
+/// How far the files are: the bytes NSIS has written since it began, of all it will write.
+struct Bar {
+    folder: PathBuf,
+    since: SystemTime,
+    total: u64,
+    done: f32,
+}
+
+impl Bar {
+    fn new(metatrader: bool) -> Bar {
+        let size = |v: Option<&str>| v.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let mt5 = if metatrader { size(option_env!("SETUP_SIZE_MT5")) } else { 0 };
+        // A second's slack: some disks keep times coarsely.
+        let since = SystemTime::now() - Duration::from_secs(1);
+        Bar { folder: folder(), since, total: size(option_env!("SETUP_SIZE_APP")) + mt5, done: 0.0 }
+    }
+
+    /// Never goes back, and is only full when the setup has ended.
+    fn look(&mut self) -> f32 {
+        if self.total > 0 {
+            let done = written(&self.folder, self.since) as f64 / self.total as f64;
+            self.done = self.done.max(done.min(0.99) as f32);
+        }
+        self.done
+    }
+}
+
+/// Where NSIS will put OpenView: where it already is, or its usual place.
+fn folder() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenView";
+        if let Ok(out) = Command::new("reg").args(["query", key, "/v", "InstallLocation"]).creation_flags(0x0800_0000).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(at) = text.lines().find_map(|l| l.split_once("REG_SZ").map(|v| v.1.trim())) {
+                return PathBuf::from(at);
+            }
+        }
+    }
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("OpenView")
+}
+
+fn written(folder: &std::path::Path, since: SystemTime) -> u64 {
+    let Ok(entries) = std::fs::read_dir(folder) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => written(&e.path(), since),
+            Ok(m) if m.modified().is_ok_and(|t| t >= since) => m.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 struct Setup {
@@ -53,7 +113,7 @@ impl Setup {
             let _ = tx.send(run(&args));
             again.request_repaint();
         });
-        self.step = Step::Working(rx);
+        self.step = Step::Working(rx, Bar::new(self.metatrader));
     }
 }
 
@@ -64,7 +124,7 @@ fn wide_button(ui: &mut egui::Ui, text: &str) -> bool {
 impl eframe::App for Setup {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Step::Working(rx) = &self.step {
+        if let Step::Working(rx, _) = &self.step {
             match rx.try_recv() {
                 Ok(Ok(0)) => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Ok(Ok(code)) => self.step = Step::Stopped(format!("Setup stopped (code {code}). OpenView may still be open.")),
@@ -72,7 +132,7 @@ impl eframe::App for Setup {
                 Err(_) => (),
             }
         }
-        let working = matches!(self.step, Step::Working(_));
+        let working = matches!(self.step, Step::Working(..));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BACK).inner_margin(20)).show(ui, |ui| {
             // No title bar: the card itself drags the window.
             if ui.interact(ui.max_rect(), egui::Id::new("drag"), egui::Sense::drag()).drag_started() {
@@ -95,7 +155,7 @@ impl eframe::App for Setup {
                 ui.label(RichText::new("OpenView").size(22.0).strong());
                 ui.label(RichText::new("Chart and trade through MetaTrader 5").size(12.0).color(MUTE));
                 ui.add_space(36.0);
-                match &self.step {
+                match &mut self.step {
                     Step::Ask => {
                         if wide_button(ui, &format!("{}  Install", egui_phosphor::regular::DOWNLOAD_SIMPLE)) {
                             self.install(&ctx, false);
@@ -109,15 +169,20 @@ impl eframe::App for Setup {
                             ui.checkbox(&mut self.desktop, "Desktop shortcut");
                         }
                     }
-                    Step::Working(_) => {
-                        ui.label(RichText::new("Installing").size(16.0).strong());
+                    Step::Working(_, bar) => {
+                        let done = bar.look();
+                        let word = if done == 0.0 { "Starting".to_string() } else { format!("Installing {:.0}%", done * 100.0) };
+                        ui.label(RichText::new(word).size(16.0).strong());
                         ui.add_space(12.0);
-                        ui.add(egui::Spinner::new().size(28.0).color(INK));
+                        let (rect, _) = ui.allocate_exact_size(vec2(280.0, 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(0x2a, 0x2a, 0x2a));
+                        ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(rect.width() * done, rect.height())), 4.0, INK);
+                        ctx.request_repaint_after(Duration::from_millis(100));
                         ui.add_space(8.0);
                         ui.label(RichText::new("OpenView opens by itself when done.").size(12.0).color(MUTE));
                     }
                     Step::Stopped(why) => {
-                        ui.label(RichText::new(why).size(12.0));
+                        ui.label(RichText::new(why.as_str()).size(12.0));
                         ui.add_space(12.0);
                         if wide_button(ui, "Close OpenView and install") {
                             self.install(&ctx, true);
@@ -159,5 +224,7 @@ fn window(cc: &eframe::CreationContext) -> Setup {
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     cc.egui_ctx.set_fonts(fonts);
     cc.egui_ctx.set_theme(egui::Theme::Dark);
+    // A drag moves the window; it must not mark the words.
+    cc.egui_ctx.all_styles_mut(|s| s.interaction.selectable_labels = false);
     Setup { step: Step::Ask, options: false, metatrader: true, desktop: true, logo: None }
 }

@@ -146,15 +146,22 @@ impl App {
         let phone = cfg!(target_os = "android");
         let (now, accounts) = self.listed_accounts();
         let waiting = self.switching.waiting || self.switching.pending.is_some();
-        let (mut open, mut go, mut off) = (true, None, None);
+        let (mut open, mut go, mut off, mut clear) = (true, None, None, false);
         dialog(ctx, "MetaTrader account", "accounts", t, &mut open, |ui| {
-            kit::width(ui, 360.0);
+            let columns = if ui.ctx().content_rect().width() >= 900.0 && tree(&accounts).len() > 1 { 2 } else { 1 };
+            kit::width(ui, if columns == 2 { 720.0 } else { 420.0 });
+            if !phone && accounts.len() > 1 && ui.button(format!("{}  Remove all but the one in use", icon::BROOM)).clicked() {
+                clear = true;
+            }
             if accounts.is_empty() {
                 let why = if phone { "On the PC: sign in to OpenView, then switch on Send prices to my phone and Phone can switch account." } else { "Accounts show here once MetaTrader 5 has logged in to them." };
                 ui.label(RichText::new(why).color(pal.mute));
             }
             egui::ScrollArea::vertical().max_height(kit::rest(ui) - 40.0).show(ui, |ui| {
-                for (server, logins) in tree(&accounts) {
+                let servers = tree(&accounts);
+                ui.columns(columns, |cols| {
+                for (k, (server, logins)) in servers.into_iter().enumerate() {
+                    let ui = &mut cols[k % columns];
                     let here = logins.iter().any(|a| a.0 == now);
                     let head = RichText::new(format!("{}  {server}", icon::HARD_DRIVES));
                     let head = if here { head.font(bold(13.0)) } else { head.color(pal.mute) };
@@ -182,6 +189,7 @@ impl App {
                         }
                     });
                 }
+                });
             });
             if waiting {
                 ui.horizontal(|ui| {
@@ -193,6 +201,11 @@ impl App {
                 ui.label(RichText::new(&self.switching.error).color(pal.down).size(12.0));
             }
         });
+        if clear {
+            for k in &mut self.trade.prefs.accounts {
+                k.hidden = k.login != now;
+            }
+        }
         if let Some((login, server)) = off {
             if let Some(k) = self.trade.prefs.accounts.iter_mut().find(|k| k.login == login && k.server == server) {
                 k.hidden = true;

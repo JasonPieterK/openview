@@ -19,6 +19,8 @@ InstallDir "$LOCALAPPDATA\Programs\OpenView"
 InstallDirRegKey HKCU "${KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+; Files get the time they are written: the installer window counts the new ones for its bar.
+SetDateSave off
 ManifestDPIAware true
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "OpenView"

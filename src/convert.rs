@@ -194,6 +194,41 @@ pub fn country(code: &str) -> Option<&str> {
     }
 }
 
+/// The currency of a country, by its two letters.
+pub fn of_country(country_code: &str) -> Option<&'static str> {
+    const EURO: [&str; 20] = ["AT", "BE", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU", "LV", "MT", "NL", "PT", "SI", "SK"];
+    let cc = country_code.to_ascii_uppercase();
+    if EURO.contains(&cc.as_str()) {
+        return Some("EUR");
+    }
+    CURRENCIES.iter().map(|c| c.0).find(|c| country(c) == Some(cc.as_str()))
+}
+
+/// This computer's currency, from the region it is set to. Nothing is asked of any server
+/// and no location is read.
+pub fn local() -> Option<&'static str> {
+    static FOUND: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| region().as_deref().and_then(of_country))
+}
+
+#[cfg(windows)]
+fn region() -> Option<String> {
+    extern "system" {
+        fn GetUserDefaultGeoName(name: *mut u16, len: i32) -> i32;
+    }
+    let mut name = [0u16; 8];
+    // SAFETY: Windows writes at most `len` characters into the buffer.
+    let n = unsafe { GetUserDefaultGeoName(name.as_mut_ptr(), name.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]))
+}
+
+/// From a name like `id_ID.UTF-8`.
+#[cfg(not(windows))]
+fn region() -> Option<String> {
+    let lang = std::env::var("LC_MONETARY").or_else(|_| std::env::var("LANG")).ok()?;
+    lang.split(['.', '@']).next()?.split('_').nth(1).map(String::from)
+}
+
 /// A rate as a person reads it: four decimals, or four figures when it is very small.
 pub fn rate_text(rate: f64) -> String {
     let places = if rate >= 1.0 || rate <= 0.0 { 4 } else { (3 - rate.log10().floor() as i32).clamp(4, 12) as usize };
@@ -317,6 +352,7 @@ mod tests {
         assert_eq!(written(1234.5, "NGN"), "NGN 1,234.50");
         assert_eq!(rate_text(16000.0), "16000.0000");
         assert_eq!(rate_text(0.0000612345), "0.00006123");
+        assert_eq!((of_country("ID"), of_country("de"), of_country("US"), of_country("ZZ")), (Some("IDR"), Some("EUR"), Some("USD"), None));
         assert!(CURRENCIES.windows(2).all(|w| w[0].0 < w[1].0), "in order, none twice");
     }
 }

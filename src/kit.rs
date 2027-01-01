@@ -352,6 +352,17 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, choices: &[(T, &str)])
 }
 
 /// The one main button of a popup, as wide as the popup.
+/// A main button that Enter presses too. Never used where the press sends to a broker.
+pub fn primary_enter(ui: &mut Ui, enabled: bool, label: &str) -> bool {
+    let pressed = primary(ui, enabled, label);
+    pressed || enabled && entered(ui.ctx())
+}
+
+/// Enter, when no menu or list is open to take it.
+pub fn entered(ctx: &egui::Context) -> bool {
+    !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 pub fn primary(ui: &mut Ui, enabled: bool, label: &str) -> bool {
     let fill = accent(ui);
     let on = if fill.intensity() > 0.55 { Color32::BLACK } else { Color32::WHITE };

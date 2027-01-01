@@ -171,7 +171,7 @@ impl App {
 
     fn agent_screenshot(&mut self, ctx: &egui::Context, reply: Reply) {
         // That window shows the email address, sign-in codes and recovery codes.
-        let refused = if self.account_open {
+        let refused = if self.account_open || matches!(self.settings, Some(crate::app::settings::ACCOUNT | crate::app::settings::SECURITY)) {
             Some("the Account window is open and is private; ask the person to close it")
         } else if ctx.input(|i| i.viewport().minimized) == Some(true) {
             Some("OpenView is minimised; ask the person to bring the window back")
@@ -235,7 +235,7 @@ impl App {
                 }
             }
             let answer = match &w.what {
-                What::Screenshot(_) if late && self.account_open => Some(Err(failed("the Account window is open and is private; ask the person to close it"))),
+                What::Screenshot(_) if late && (self.account_open || matches!(self.settings, Some(crate::app::settings::ACCOUNT | crate::app::settings::SECURITY))) => Some(Err(failed("the Account window is open and is private; ask the person to close it"))),
                 What::Screenshot(_) if late => {
                     let reply = w.reply;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |shot| {

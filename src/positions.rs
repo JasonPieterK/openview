@@ -110,6 +110,86 @@ fn print(what: &impl std::hash::Hash) -> u64 {
 }
 
 /// What a press in a row asks for.
+/// One trade as a person counts it: its opening and closing deals together.
+#[derive(Debug, PartialEq)]
+struct Closed {
+    position: u64,
+    symbol: String,
+    buy: bool,
+    /// How much has been closed.
+    lots: f64,
+    /// None when it was opened before the period asked for.
+    open: Option<f64>,
+    close: f64,
+    opened: Option<i64>,
+    closed: i64,
+    swap: f64,
+    commission: f64,
+    profit: f64,
+    /// Some of it is still open.
+    partial: bool,
+}
+
+impl Closed {
+    fn net(&self) -> f64 {
+        self.profit + self.commission + self.swap
+    }
+}
+
+/// The period's deals as trades, the latest closed first.
+fn closed_trades(deals: &[openview::mt5::Deal]) -> Vec<Closed> {
+    let mut by: std::collections::BTreeMap<u64, Vec<&openview::mt5::Deal>> = Default::default();
+    for d in deals {
+        // A terminal that names no position: each deal is its own.
+        by.entry(if d.position == 0 { d.ticket } else { d.position }).or_default().push(d);
+    }
+    let average = |of: &[&openview::mt5::Deal]| of.iter().map(|d| d.price * d.volume).sum::<f64>() / of.iter().map(|d| d.volume).sum::<f64>().max(1e-9);
+    let mut out: Vec<Closed> = by
+        .into_iter()
+        .filter_map(|(position, group)| {
+            let (ins, outs): (Vec<_>, Vec<_>) = group.iter().copied().partition(|d| d.entry);
+            let last = outs.iter().max_by_key(|d| d.time)?;
+            let lots: f64 = outs.iter().map(|d| d.volume).sum();
+            Some(Closed {
+                position,
+                symbol: last.symbol.clone(),
+                buy: ins.first().map_or(!last.buy, |d| d.buy),
+                lots,
+                open: (!ins.is_empty()).then(|| average(&ins)),
+                close: average(&outs),
+                opened: ins.iter().map(|d| d.time).min(),
+                closed: last.time,
+                swap: group.iter().map(|d| d.swap).sum(),
+                commission: group.iter().map(|d| d.commission).sum(),
+                profit: group.iter().map(|d| d.profit).sum(),
+                partial: ins.iter().map(|d| d.volume).sum::<f64>() > lots + 1e-9,
+            })
+        })
+        .collect();
+    out.sort_by_key(|t| std::cmp::Reverse((t.closed, t.position)));
+    out
+}
+
+#[cfg(test)]
+mod closed_tests {
+    use super::*;
+    use openview::mt5::Deal;
+
+    #[test]
+    fn deals_become_one_row_a_trade() {
+        let d = |ticket, position, buy, entry, volume, price, profit, time| Deal { ticket, position, symbol: "XAUUSD".into(), buy, entry, volume, price, profit, commission: -1.0, swap: 0.0, time, reason: 0 };
+        // Bought 0.3, closed in two parts; another still half open; one opened before the period.
+        let deals = [d(1, 10, true, true, 0.3, 2000.0, 0.0, 100), d(2, 10, false, false, 0.1, 2003.0, 3.0, 200), d(3, 10, false, false, 0.2, 2006.0, 12.0, 300), d(4, 11, true, true, 0.2, 2000.0, 0.0, 150), d(5, 11, false, false, 0.1, 1999.0, -1.0, 250), d(6, 12, true, false, 0.1, 1990.0, 5.0, 50), d(7, 13, true, true, 0.1, 2000.0, 0.0, 400)];
+        let got = closed_trades(&deals);
+        assert_eq!(got.iter().map(|t| t.position).collect::<Vec<_>>(), [10, 11, 12], "the one still open is not listed");
+        let first = &got[0];
+        assert!(first.buy && !first.partial && (first.lots - 0.3).abs() < 1e-9 && (first.close - 2005.0).abs() < 1e-9 && first.open == Some(2000.0));
+        assert_eq!((first.profit, first.commission), (15.0, -3.0));
+        assert!(got[1].partial);
+        assert!(got[2].open.is_none() && !got[2].buy, "a buy closed it, so it was a sell");
+    }
+}
+
 enum Do {
     /// A video of closed trades, with this position picked.
     Replay(Option<u64>),
@@ -613,16 +693,12 @@ impl App {
     fn closed_table(&mut self, ui: &mut egui::Ui, pal: Palette) -> Option<Do> {
         let mut act = None;
         let before = self.trade.days;
-        let (mut sum, mut wins, mut losses, mut volume) = (0.0, 0, 0, 0.0);
-        for d in &self.trade.deals {
-            let total = d.profit + d.commission + d.swap;
-            sum += total;
-            volume += d.volume;
-            if !d.entry {
-                wins += u32::from(total > 0.0);
-                losses += u32::from(total < 0.0);
-            }
-        }
+        let trades = closed_trades(&self.trade.deals);
+        // Every deal's money, so that the commission of a trade still open counts too.
+        let sum: f64 = self.trade.deals.iter().map(|d| d.profit + d.commission + d.swap).sum();
+        let (wins, losses) = (trades.iter().filter(|t| t.net() > 0.0).count(), trades.iter().filter(|t| t.net() < 0.0).count());
+        let volume: f64 = trades.iter().map(|t| t.lots).sum();
+        let picked = trades.iter().filter(|t| self.replay.chosen.contains(&t.position)).count();
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -631,14 +707,15 @@ impl App {
                 mark.value(ui, &mut self.trade.days, days, label);
             }
             mark.end(ui, "closed-days");
-            if cfg!(not(target_os = "android")) && ui.button(format!("{}  Replay video", egui_phosphor::regular::FILM_STRIP)).clicked() {
+            let label = if picked > 0 { format!("Replay video ({picked})") } else { "Replay video".to_string() };
+            if cfg!(not(target_os = "android")) && ui.button(format!("{}  {label}", egui_phosphor::regular::FILM_STRIP)).clicked() {
                 act = Some(Do::Replay(None));
             }
             ui.add_space(10.0);
             let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
             ui.label(figure(pal, "Total for this period", &openview::convert::both(money(sum), sum, cur), result(pal, sum), 13.5));
             ui.add_space(10.0);
-            ui.label(RichText::new(format!("{} deals · {volume:.2} lots · {wins} won · {losses} lost", self.trade.deals.len())).color(pal.mute).size(12.0));
+            ui.label(RichText::new(format!("{} trades · {volume:.2} lots · {wins} won · {losses} lost", trades.len())).color(pal.mute).size(12.0));
         });
         ui.add_space(2.0);
         if before != self.trade.days {
@@ -646,56 +723,73 @@ impl App {
         }
         let avail = ui.available_width().max(LEAST);
         let at = |width: f32, share: f32| if avail > width { share } else { 0.0 };
-        let w = widths(avail, &[1.5, 0.8, 0.8, 1.0, at(560.0, 0.9), at(760.0, 1.0), at(640.0, 1.5), at(860.0, 0.8), at(940.0, 0.9), 1.1]);
-        let right = [false, false, true, true, false, true, false, true, true, true];
+        let w = widths(avail, &[0.3, 1.5, 0.8, 0.8, 1.0, 1.0, at(640.0, 1.5), at(640.0, 1.5), at(860.0, 0.8), at(940.0, 0.9), 1.1]);
+        let right = [false, false, false, true, true, true, true, true, true, true, true];
         let cur = self.trade.account.as_ref().map_or(String::new(), |a| format!(", {}", a.currency));
-        heads(ui, pal, &w, &right, &["Symbol", "Type", "Volume, lot", "Price", "   Deal", "Ticket", "   Time", "Swap", "Commission", &format!("P/L{cur}")].map(String::from));
-        let n = self.trade.deals.len();
-        egui::ScrollArea::vertical().id_salt("closed-rows").auto_shrink([false, false]).show_rows(ui, HIGH, n, |ui, seen| {
-            for i in seen {
-                // Newest first.
-                let d = &self.trade.deals[n - 1 - i];
-                let total = d.profit + d.commission + d.swap;
-                let digits = usize::from(self.digits(&d.symbol, d.price));
+        let names = ["", "Symbol", "Type", "Volume, lot", "Open price", "Close price", "Opened", "Closed", "Swap", "Commission", &format!("P/L{cur}")].map(String::from);
+        let mut all = !trades.is_empty() && picked == trades.len();
+        cells(ui, 22.0, &w, &right, |ui, k| match k {
+            0 => {
+                if ui.checkbox(&mut all, "").on_hover_text("Pick all").changed() {
+                    for t in &trades {
+                        if all {
+                            self.replay.chosen.insert(t.position);
+                        } else {
+                            self.replay.chosen.remove(&t.position);
+                        }
+                    }
+                }
+            }
+            _ => _ = ui.label(RichText::new(&names[k]).size(12.0).color(pal.mute)),
+        });
+        egui::ScrollArea::vertical().id_salt("closed-rows").auto_shrink([false, false]).show_rows(ui, HIGH, trades.len(), |ui, seen| {
+            for t in &trades[seen] {
+                let total = t.net();
+                let digits = usize::from(self.digits(&t.symbol, t.close));
                 let line = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HIGH));
-                ui.interact(line, egui::Id::unique(("closed-menu", d.ticket)), Sense::click()).context_menu(|ui| {
+                ui.interact(line, egui::Id::unique(("closed-menu", t.position)), Sense::click()).context_menu(|ui| {
                     if cfg!(not(target_os = "android")) && entry(ui, egui_phosphor::regular::FILM_STRIP, "Replay video") {
-                        act = Some(Do::Replay(Some(d.position)));
+                        act = Some(Do::Replay(Some(t.position)));
                     }
                     if entry(ui, icon::CHART_LINE_UP, "Show on chart") {
-                        act = Some(Do::Show(d.symbol.clone()));
+                        act = Some(Do::Show(t.symbol.clone()));
                     }
-                    if entry(ui, icon::COPY, "Copy ticket") {
-                        ui.ctx().copy_text(d.ticket.to_string());
+                    if entry(ui, icon::COPY, "Copy position number") {
+                        ui.ctx().copy_text(t.position.to_string());
                     }
                 });
-                ui.push_id(i, |ui| cells(ui, HIGH, &w, &right, |ui, k| {
-                    let small = |v: f64| if v.abs() < 0.005 { "0".into() } else { money(v) };
-                    match k {
-                        0 => {
-                            self.marks.mt5(ui, &self.trade.specs, &d.symbol);
-                            ui.label(RichText::new(&d.symbol).font(bold(13.0)));
-                        }
-                        1 => side(ui, d.buy, ""),
-                        2 => _ = ui.label(lots(d.volume)),
-                        3 => _ = ui.label(format!("{:.digits$}", d.price)),
-                        4 => {
-                            let word = if d.entry { "Opened" } else if total > 0.0 { "Closed, won" } else if total < 0.0 { "Closed, lost" } else { "Closed" };
-                            ui.label(RichText::new(format!("   {word}")).color(pal.mute));
-                        }
-                        5 => _ = ui.label(RichText::new(d.ticket.to_string()).color(pal.mute)),
-                        6 => _ = ui.label(format!("   {}", long_time(d.time, ui.available_width()))),
-                        7 => _ = ui.label(small(d.swap)),
-                        8 => _ = ui.label(small(d.commission)),
-                        _ => {
-                            let text = if d.entry && total == 0.0 { "—".to_string() } else { money(total) };
-                            let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
-                            if let Some(more) = openview::convert::also(total, cur).filter(|_| total != 0.0) {
-                                stacked(ui, &text, &more, result(pal, total), pal.mute);
-                                return;
+                let price = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{v:.digits$}"));
+                let small = |v: f64| if v.abs() < 0.005 { "0".into() } else { money(v) };
+                ui.push_id(t.position, |ui| cells(ui, HIGH, &w, &right, |ui, k| match k {
+                    0 => {
+                        let mut on = self.replay.chosen.contains(&t.position);
+                        if ui.checkbox(&mut on, "").changed() {
+                            if on {
+                                self.replay.chosen.insert(t.position);
+                            } else {
+                                self.replay.chosen.remove(&t.position);
                             }
-                            ui.label(RichText::new(text).color(result(pal, total)));
                         }
+                    }
+                    1 => {
+                        self.marks.mt5(ui, &self.trade.specs, &t.symbol);
+                        ui.label(RichText::new(&t.symbol).font(bold(13.0)));
+                    }
+                    2 => side(ui, t.buy, if t.partial { ", part" } else { "" }),
+                    3 => _ = ui.label(lots(t.lots)),
+                    4 => _ = ui.label(price(t.open)),
+                    5 => _ = ui.label(price(Some(t.close))),
+                    6 => _ = ui.label(t.opened.map_or("earlier".to_string(), |o| long_time(o, ui.available_width()))),
+                    7 => _ = ui.label(long_time(t.closed, ui.available_width())),
+                    8 => _ = ui.label(small(t.swap)),
+                    9 => _ = ui.label(small(t.commission)),
+                    _ => {
+                        let cur = self.trade.account.as_ref().map_or("", |a| a.currency.as_str());
+                        if let Some(more) = openview::convert::also(total, cur).filter(|_| total != 0.0) {
+                            stacked(ui, &money(total), &more, result(pal, total), pal.mute);
+                            return;
+                        }
+                        ui.label(RichText::new(money(total)).color(result(pal, total)));
                     }
                 }));
             }
