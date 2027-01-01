@@ -26,7 +26,7 @@ def when(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).replace(tzinfo=None)
 
 
-def closed(mt5, days):
+def closed(mt5, days, only=None):
     """Closed positions, newest first, each with its entry, exit and what it made."""
     now = datetime.now(timezone.utc)
     deals = mt5.history_deals_get(now - timedelta(days=days), now + timedelta(days=2))
@@ -36,6 +36,8 @@ def closed(mt5, days):
             by.setdefault(d.position_id, []).append(d)
     out = []
     for ident, group in by.items():
+        if only is not None and ident not in only:      # the order query below is one call each
+            continue
         ins = [d for d in group if d.entry == 0]
         outs = [d for d in group if d.entry != 0]
         vol_in, vol_out = sum(d.volume for d in ins), sum(d.volume for d in outs)
@@ -88,7 +90,7 @@ def setup(mt5, ask):
         pass
 
     o = ask.get("options") or {}
-    chosen = [t for t in closed(mt5, ask.get("days", 30)) if t["id"] in set(ask["ids"])]
+    chosen = closed(mt5, ask.get("days", 30), set(ask["ids"]))
     if not chosen:
         raise ValueError("Those trades are no longer in the history.")
     chosen.sort(key=lambda t: t["entry_time"])
@@ -125,12 +127,12 @@ def make(mt5, ask):
     together = bool(o.get("combine")) and total > 1
     out, made = ask["out"], []
     # Rendered aside and moved over, so that a stopped video leaves no half file behind.
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory() as work, recap.Pool() as pool:
         for n, trade in enumerate(chosen):
             say(status="Making video %d of %d" % (n + 1, total) if total > 1 else "Making the video")
             recap.OPT_PROGRESS = lambda x, n=n: say(progress=(n + 0.95 * x) / total)
             # A folder each: two trades of one minute would share a file name.
-            made.append(recap.render(story(mt5, recap, o, trade), style, os.path.join(work, str(n)), o.get("length") or None))
+            made.append(recap.render(story(mt5, recap, o, trade), style, os.path.join(work, str(n)), o.get("length") or None, pool))
             say(progress=(n + 1) / total)
         if together:
             say(status="Joining %d trades into one video" % total)
@@ -163,7 +165,7 @@ def preview(mt5, ask, frames=36):
     chosen_style = o.get("style", "terminal")
 
     def picture(style, ss, s, name):
-        im = recap.STYLES[style](recap.view(T, s["k"], s["nd"]), s).reduce(1).resize((1080, 1920), recap.Image.BOX)
+        im = recap.STYLES[style](recap.view(T, s["k"], s["nd"]), s)
         path = os.path.join(out, name)
         recap.finish(im).resize(size, recap.Image.LANCZOS).save(path + ".part", "PNG", compress_level=1)
         os.replace(path + ".part", path)
