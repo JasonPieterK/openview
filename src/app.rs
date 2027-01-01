@@ -1157,7 +1157,7 @@ impl App {
         match extra {
             Extra::Tags => {
                 let hidden = self.state.hide_tags;
-                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { tool_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
+                let hit = if menu { item(ui, icon::TAG, &format!("{} indicator names", verb(hidden))) } else { quiet_button(ui, pal, icon::TAG, "Hide or show indicator names", !hidden) };
                 self.state.hide_tags ^= hit;
             }
             Extra::Layouts => {
