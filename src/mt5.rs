@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -611,11 +611,19 @@ struct Running {
     ended: Arc<AtomicBool>,
     /// An order helper that has joined the terminal.
     ready: Arc<AtomicBool>,
+    /// Orders it was given and has not answered.
+    busy: Arc<AtomicUsize>,
+}
+
+/// The ready helper with the fewest unanswered orders, from (ready, unanswered) of each.
+fn idlest(helpers: impl Iterator<Item = (bool, usize)>) -> Option<usize> {
+    helpers.enumerate().filter(|(_, h)| h.0).min_by_key(|(_, h)| h.1).map(|(i, _)| i)
 }
 
 impl Running {
     fn send(&mut self, v: &Value) -> bool {
-        writeln!(self.stdin, "{v}").and_then(|_| self.stdin.flush()).is_ok()
+        // One write for the whole line.
+        self.stdin.write_all(format!("{v}\n").as_bytes()).and_then(|_| self.stdin.flush()).is_ok()
     }
 
     /// Closing its input ends a helper; one still at an order gets the time to answer it.
@@ -650,7 +658,7 @@ enum Note {
 type Shared = Arc<Mutex<Mixer>>;
 
 /// Starts one helper. `role` is its argument; the quick one has none.
-fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes: &Sender<Note>) -> Option<Running> {
+fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes: &Sender<Note>, up: &Arc<AtomicBool>) -> Option<Running> {
     let (python, script) = helper()?;
     let mut c = Command::new(python);
     // The packaged Python reads nothing from the person's own Python setup.
@@ -673,6 +681,8 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
     let over = ended.clone();
     let ready = Arc::new(AtomicBool::new(false));
     let joined = ready.clone();
+    let busy = Arc::new(AtomicUsize::new(0));
+    let (open, up) = (busy.clone(), up.clone());
     let (out, waiting, mixer, notes) = (out.clone(), waiting.clone(), mixer.clone(), notes.clone());
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -685,12 +695,14 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
             let Ok(mut m) = mixer.lock() else { break };
             let over = over.load(Ordering::Relaxed);
             let (events, lines) = if over && !line.contains("\"result\"") { Default::default() } else { m.line(&line) };
+            up.store(m.up == Some(true), Ordering::Relaxed);
             for e in events {
                 if let Event::Traded(id, ..) = &e {
                     if let Ok(mut w) = waiting.lock() {
                         w.remove(id);
                     }
                     if orders {
+                        open.fetch_sub(1, Ordering::Relaxed);
                         let _ = notes.send(Note::Answered);
                     }
                 }
@@ -704,7 +716,7 @@ fn start(out: &Out, waiting: &Waiting, role: Option<&str>, mixer: &Shared, notes
         }
         let _ = notes.send(Note::Gone);
     });
-    Some(Running { child, stdin, ended, ready })
+    Some(Running { child, stdin, ended, ready, busy })
 }
 
 /// Fails every request that will never be answered.
@@ -739,7 +751,8 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
     let mut slow_at = Instant::now();
     let mut senders: Vec<Running> = Vec::new();
     let mut senders_at = Instant::now();
-    let mut turn = 0usize;
+    // Whether the terminal is there, as the helpers last said, without a look at the mixer.
+    let live: Arc<AtomicBool> = Arc::default();
     // How many senders the app wants, and when it last wanted as many as there are.
     let (mut hands, mut busy_at) = (1usize, Instant::now());
     let mut ended_at: Option<Instant> = None;
@@ -757,7 +770,7 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
             slow_at = Instant::now() + Duration::from_secs(5);
         }
         if may.any() && quick.is_none() && Instant::now() >= retry_at {
-            quick = start(&out, &waiting, None, &mixer, &tell);
+            quick = start(&out, &waiting, None, &mixer, &tell, &live);
             if quick.is_some() {
                 let lines = mixer.lock().map(|mut m| m.lines()).unwrap_or_default();
                 let _ = tell.send(Note::Send(lines));
@@ -767,7 +780,7 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
             }
         }
         // Without a terminal there is nothing to send an order to.
-        let up = quick.is_some() && mixer.lock().is_ok_and(|m| m.up == Some(true));
+        let up = quick.is_some() && live.load(Ordering::Relaxed);
         if hands >= senders.len() {
             busy_at = Instant::now();
         }
@@ -776,12 +789,12 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
             let keep = crew(senders.len(), hands, busy_at.elapsed());
             senders.drain(keep.min(senders.len())..).for_each(Running::end);
             if senders.len() < keep {
-                senders.extend((senders.len()..keep).filter_map(|_| start(&out, &waiting, Some("--orders"), &mixer, &tell)));
+                senders.extend((senders.len()..keep).filter_map(|_| start(&out, &waiting, Some("--orders"), &mixer, &tell, &live)));
                 senders_at = Instant::now() + if senders.len() < keep { Duration::from_secs(5) } else { Duration::ZERO };
             }
         }
         if quick.is_some() && slow.is_none() && Instant::now() >= slow_at {
-            slow = start(&out, &waiting, Some("--history"), &mixer, &tell);
+            slow = start(&out, &waiting, Some("--history"), &mixer, &tell, &live);
             slow_at = Instant::now() + Duration::from_secs(5);
             if let Some(r) = &mut slow {
                 r.send(&json!({"cmd": "history", "days": days}));
@@ -858,6 +871,7 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                         quick.take().into_iter().chain(slow.take()).for_each(Running::end);
                         m.clear();
                         (m.dark, m.up) = (true, None);
+                        live.store(false, Ordering::Relaxed);
                         off();
                     }
                     may = now;
@@ -888,17 +902,22 @@ pub(crate) fn run(rx: Receiver<Msg>, out: Out, mut may: Switches) {
                         w.insert(id);
                     }
                     asked.insert(id, Instant::now());
-                    // Each sender takes the next order; the reading helper is the fallback.
+                    // An idle sender takes it; the reading helper stands in while none is ready.
                     senders.retain_mut(|r| matches!(r.child.try_wait(), Ok(None)));
                     let line = order_line(id, &o);
-                    turn = turn.wrapping_add(1);
-                    // One still starting would keep it waiting.
-                    let mut free: Vec<&mut Running> = senders.iter_mut().filter(|r| r.ready.load(Ordering::Relaxed)).collect();
-                    let n = free.len();
-                    let sent = quick.is_some() && (n > 0 && free[turn % n].send(&line) || quick.as_mut().is_some_and(|r| r.send(&line)));
+                    let pick = idlest(senders.iter().map(|r| (r.ready.load(Ordering::Relaxed), r.busy.load(Ordering::Relaxed))));
+                    // Written once: a failed write may still have arrived, so no other helper gets it.
+                    let sent = quick.is_some()
+                        && match pick {
+                            Some(i) => {
+                                senders[i].busy.fetch_add(1, Ordering::Relaxed);
+                                senders[i].send(&line)
+                            }
+                            None => quick.as_mut().is_some_and(|r| r.send(&line)),
+                        };
                     busy_at = Instant::now();
-                    if !sent {
-                        give_up(&out, &waiting, "MetaTrader 5 is not connected.");
+                    if !sent && waiting.lock().is_ok_and(|mut w| w.remove(&id)) {
+                        out.send(Event::Traded(id, false, "The order was not passed to MetaTrader 5. Check MetaTrader 5 before trying again.".into()));
                     }
                 }
                 Msg::Hands(n) => hands = n,
@@ -942,6 +961,12 @@ mod tests {
         assert_eq!(crew(1, 40, soon), SENDERS);
         assert_eq!(crew(4, 1, soon), 4);
         assert_eq!(crew(4, 2, SPARE + soon), 2);
+    }
+
+    #[test]
+    fn an_order_goes_to_an_idle_helper() {
+        assert_eq!(idlest([(true, 1), (false, 0), (true, 0)].into_iter()), Some(2));
+        assert_eq!(idlest([(false, 0)].into_iter()), None);
     }
 
     #[test]
@@ -1086,7 +1111,7 @@ print(first, short, len(down), file=real)
                 let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
                 let (stdin, stdout, tx) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), tx.clone());
                 std::thread::spawn(move || BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|l| tx.send(l)));
-                Running { child, stdin, ended: Default::default(), ready: Default::default() }
+                Running { child, stdin, ended: Default::default(), ready: Default::default(), busy: Default::default() }
             };
             Rig { quick: run(None), slow: run(Some("--history")), lines, mixer: Mixer::new(dir.join("ticks")), control: file, dir }
         }
