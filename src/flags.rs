@@ -67,8 +67,10 @@ pub(super) fn currency_list(ui: &mut egui::Ui, salt: &str, chosen: &mut String, 
                 let picked = chosen == code;
                 let rect = Rect::from_min_size(whole.min + vec2(k as f32 * (cell + gap), 0.0), vec2(cell, row));
                 let res = ui.interact(rect, ui.scope_id().with((salt, code)), Sense::click());
-                if picked || res.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill.gamma_multiply(if picked { 1.0 } else { 0.5 }));
+                let marked = crate::motion::presence(ui.ctx(), res.id.with("picked"), picked);
+                let lit = (0.5 * crate::motion::hover(&res)).max(marked);
+                if lit > 0.0 {
+                    ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.bg_fill.gamma_multiply(lit));
                 }
                 let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
                 inner.set_clip_rect(ui.clip_rect().intersect(rect));

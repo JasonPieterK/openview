@@ -19,11 +19,16 @@ pub(super) struct Setup {
 fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, now: T, of: &[(T, &str, &str)]) -> Option<T> {
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
+        let id = ui.next_auto_id();
+        let mut mark = motion::Choice::new(ui);
         for &(value, glyph, text) in of {
-            if ui.selectable_label(now == value, format!("{glyph}  {text}")).clicked() && now != value {
+            let res = ui.selectable_label(now == value, format!("{glyph}  {text}"));
+            if res.clicked() && now != value {
                 picked = Some(value);
             }
+            mark.saw(&res, picked.unwrap_or(now) == value);
         }
+        mark.end(ui, id);
     });
     picked
 }
@@ -345,12 +350,16 @@ impl App {
                     label(ui, pal, icon::COINS, "Symbol");
                     let symbols = broker.iter().cloned().chain([Symbol::new(Source::Binance, "BTCUSDT"), Symbol::new(Source::Binance, "ETHUSDT")]);
                     ui.horizontal_wrapped(|ui| {
+                        let mut mark = motion::Choice::new(ui);
                         for s in symbols {
                             let glyph = if s.src == Source::Mt5 { icon::PLUGS_CONNECTED } else { icon::CURRENCY_BTC };
-                            if ui.selectable_label(now == s, format!("{glyph}  {}", s.name)).clicked() && now != s {
+                            let res = ui.selectable_label(now == s, format!("{glyph}  {}", s.name));
+                            mark.saw(&res, now == s);
+                            if res.clicked() && now != s {
                                 self.set_symbol(s);
                             }
                         }
+                        mark.end(ui, "setup-symbol");
                     });
                     if broker.is_empty() {
                         ui.label(RichText::new("Your broker's symbols show here once MetaTrader is connected.").size(12.0).color(pal.mute));
@@ -372,7 +381,7 @@ impl App {
                         let ui = &mut col[at / down];
                         let mut on = studies.iter().any(|s| s.id == id);
                         ui.horizontal(|ui| {
-                            let changed = ui.checkbox(&mut on, "").changed();
+                            let changed = motion::check(ui, &mut on, "").changed();
                             ui.label(RichText::new(glyph).size(15.0).color(colour_of(pal, at, id)));
                             let word = ui.add(egui::Label::new(text).sense(Sense::click()));
                             if word.clicked() {
@@ -411,8 +420,8 @@ impl App {
                     });
                     let ui = &mut col[columns - 1];
                     label(ui, pal, icon::SIDEBAR, "Panels");
-                    ui.checkbox(&mut self.state.show_watch, format!("{}  Watchlist", icon::LIST_STAR));
-                    ui.checkbox(&mut self.state.show_tools, format!("{}  Drawing tools", icon::PENCIL_SIMPLE));
+                    motion::check(ui, &mut self.state.show_watch, format!("{}  Watchlist", icon::LIST_STAR));
+                    motion::check(ui, &mut self.state.show_tools, format!("{}  Drawing tools", icon::PENCIL_SIMPLE));
                     label(ui, pal, icon::LIGHTNING, "One-click trading");
                     if self.trade.one_click() {
                         if ui.button(format!("{}  On. Turn it off", icon::TOGGLE_RIGHT)).clicked() {
@@ -447,13 +456,13 @@ impl App {
                         if ui.button(format!("{}  Set PIN", icon::LOCK_KEY)).clicked() {
                             self.set_setup_pin();
                         }
-                        if !self.setup.said.is_empty() {
+                        motion::reveal(ui, "setup-pin-said", !self.setup.said.is_empty(), |ui| {
                             ui.label(RichText::new(&self.setup.said).color(pal.down));
-                        }
+                        });
                     }
                     let ui = &mut col[columns - 1];
                     label(ui, pal, icon::DEVICE_MOBILE, "Phone");
-                    ui.checkbox(&mut self.state.phone_relay, format!("{}  Send gold and forex prices to my phone", icon::BROADCAST));
+                    motion::check(ui, &mut self.state.phone_relay, format!("{}  Send gold and forex prices to my phone", icon::BROADCAST));
                     ui.label(RichText::new("Needs the same sign-in on both, under Account.").size(12.0).color(pal.mute));
                 });
             }

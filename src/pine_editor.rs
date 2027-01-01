@@ -72,15 +72,16 @@ impl App {
             ui.label("Paste a TradingView indicator, strategy or library (version 4 to 6). A strategy shows a backtest and never trades.");
             ui.add(egui::TextEdit::singleline(&mut editor.name).hint_text("Name (the script's title if empty)").desired_width(320.0));
             // The box fills the room it gets, so that a press anywhere in it starts typing.
-            let high = (kit::rest(ui) - if editor.error.is_empty() { 48.0 } else { 96.0 }).min(620.0);
+            let wrong = motion::presence(ui.ctx(), egui::Id::unique("pine-wrong"), !editor.error.is_empty());
+            let high = (kit::rest(ui) - 48.0 - 48.0 * wrong).min(620.0);
             let rows = (high / ui.text_style_height(&egui::TextStyle::Monospace)) as usize;
             egui::ScrollArea::vertical().max_height(high).auto_shrink([false, false]).show(ui, |ui| {
                 crate::theme::need_glyphs(ui.ctx(), &editor.code);
                 ui.add(egui::TextEdit::multiline(&mut editor.code).code_editor().desired_rows(rows.saturating_sub(1)).desired_width(f32::INFINITY).hint_text("//@version=5\nindicator(\"My EMA\", overlay=true)\nplot(ta.ema(close, 20))"));
             });
-            if !editor.error.is_empty() {
+            motion::reveal(ui, "pine-error", !editor.error.is_empty(), |ui| {
                 ui.colored_label(theme::SELL, &editor.error);
-            }
+            });
             save = ui.add_enabled(!editor.code.trim().is_empty(), egui::Button::new(format!("{}  Add to chart", icon::PLAY))).clicked();
         });
         if save {
