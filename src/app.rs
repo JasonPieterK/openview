@@ -274,6 +274,35 @@ fn named(res: egui::Response, name: &str) -> egui::Response {
 }
 
 /// A symbol name cut to what the top bar has room for.
+/// A switch that is on most of the time: a faint ground, not the accent's solid block.
+fn quiet_button(ui: &mut egui::Ui, pal: Palette, glyph: &str, tip: &str, on: bool) -> bool {
+    let lit = motion::lit(ui, on);
+    let text = RichText::new(glyph).size(18.0).color(pal.mute.lerp_to_gamma(Color32::from(pal.ink), lit));
+    let mut b = egui::Button::new(text).min_size(if kit::finger() { vec2(44.0, 44.0) } else { vec2(30.0, 28.0) });
+    if lit > 0.0 {
+        b = b.fill(pal.line.gamma_multiply(0.6 * lit));
+    }
+    named(ui.add(b).on_hover_text(tip), tip).clicked()
+}
+
+/// One data source in the status bar: a dot, hollow while it is switched off, and its name.
+fn source_dot(ui: &mut egui::Ui, pal: Palette, id: &str, line: &str, trouble: bool, off: bool) -> egui::Response {
+    let warn = motion::over(ui.ctx(), egui::Id::unique(("source", id)), trouble, motion::TIME, motion::CLOSE);
+    let color = pal.mute.lerp_to_gamma(if pal.bg.intensity() < 0.5 { Color32::from_rgb(245, 158, 11) } else { Color32::from_rgb(180, 83, 9) }, warn);
+    let words = ui.painter().layout_no_wrap(line.to_string(), theme::ui_font(12.0), color);
+    let high = words.size().y.max(if kit::finger() { 32.0 } else { 20.0 });
+    let (rect, res) = ui.allocate_exact_size(vec2(words.size().x + 22.0, high), Sense::hover());
+    let dot = pos2(rect.left() + 7.0, rect.center().y);
+    if off {
+        ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.2, color));
+    } else {
+        ui.painter().circle_filled(dot, 3.5, color);
+    }
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - words.size().y / 2.0), words, color);
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, line));
+    res
+}
+
 fn short(name: &str) -> String {
     match name.char_indices().nth(14) {
         Some(_) => name.chars().take(13).chain(['\u{2026}']).collect(),
@@ -1627,7 +1656,6 @@ impl App {
         for (src, (ok, text)) in &self.status {
             let off = self.mt5_off().filter(|_| *src == src_id(Source::Mt5));
             let name = if *src == src_id(Source::Binance) { src_name(Source::Binance) } else { "MT5" };
-            let glyph = if *ok { icon::PLUGS_CONNECTED } else { icon::PLUGS };
             // Long errors show what happened and the code; hovering gives the fix.
             let short: String = match (text.split_once(" Fix: "), text.rsplit_once(" [")) {
                 (Some((what, _)), Some((_, code))) => format!("{} [{code}", what.split(" (").next().unwrap_or(what)),
@@ -1643,8 +1671,7 @@ impl App {
             };
             let color = if off == Some("off") || off.is_some() && *ok { pal.mute } else if *ok { pal.up } else { Color32::from_rgb(245, 158, 11) };
             let text = if off.is_some() { &format!("{text}\nSwitched in Settings, MetaTrader.") } else { text };
-            let (glyph, rest) = line.split_once(' ').unwrap_or((glyph, name));
-            pill::pill(ui, glyph, rest, color, false).on_hover_text(text);
+            source_dot(ui, pal, name, &line, trouble, off_by_choice).on_hover_text(text);
         }
     }
 
@@ -1678,6 +1705,9 @@ impl App {
             for (i, a) in self.state.alerts.iter().enumerate() {
                 moves.show(ui, key(a), |ui| ui.horizontal(|ui| {
                     let state = if a.fired { "reached" } else if a.above { "rises to" } else { "falls to" };
+            // A dot and the name while all is well; words and colour only on trouble.
+            let off_by_choice = off == Some("off");
+            let trouble = !*ok && !off_by_choice;
                     let path = if a.symbol.src == Source::Mt5 { self.trade.specs.get(&a.symbol.name).map_or("", |x| x.path.as_str()) } else { "" };
                     self.marks.inline(ui, &a.symbol, path);
                     ui.label(format!("{} {state} {}", a.symbol.name, price(a.price)));
