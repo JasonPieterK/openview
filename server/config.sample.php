@@ -9,6 +9,12 @@ return [
     'url' => 'https://REPLACE_ME_HOST/openview-api',
     // Sender of the confirmation and password mails: a mailbox made in cPanel.
     'mail_from' => 'support@360framed.com',
+    // Signs short codes and encrypts authenticator secrets. Left as it is, the server makes its own
+    // and keeps it in openview-key.php beside this file. Back up whichever you use and never change
+    // it: without it, authenticator and backup codes stop working.
+    'secret' => 'REPLACE_ME_SERVER_SECRET',
+    // The terms linked where a new account is made in the browser.
+    'terms_url' => 'REPLACE_ME_TERMS_URL',
     // OAuth "Web application" client. Redirect URI: <url>/auth/v1/callback/google
     'google_id' => '',
     'google_secret' => '',

@@ -21,6 +21,10 @@ pub const URL: &str = match option_env!("OPENVIEW_SERVER") {
 };
 /// What `sign_in` answers when the account wants its two-step code as well.
 pub const NEEDS_CODE: &str = "Type the 6-digit code from your authenticator app.";
+/// The same where the account gets its two-step codes by mail; one is on its way.
+pub const NEEDS_MAIL_CODE: &str = "Type the 8-digit code we mailed you.";
+/// A Google sign-in without an account yet: age and terms are asked in the browser.
+pub const NEEDS_BROWSER: &str = "Finish in your browser";
 pub const KEY: &str = "sb_publishable_43fyx3NwQY2x6k-JiQIfqg_N7nd6ee4";
 
 /// Settings that belong to one device and never travel.
@@ -33,8 +37,39 @@ pub struct Session {
     pub refresh: String,
 }
 
+/// One line of the sign-in history.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SignIn {
+    /// Seconds since 1970.
+    pub at: i64,
+    pub how: String,
+    pub device: String,
+    pub place: String,
+}
+
+/// What the Security page shows of the account.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Overview {
+    pub email: String,
+    /// Whether it has a password, or only Google or GitHub.
+    pub password: bool,
+    /// Two-step sign-in: "app", "mail" or nothing.
+    pub step: String,
+    pub recent: Vec<SignIn>,
+}
+
+/// The person is 18 or older on this day. The server judges again; the date is not kept.
+pub fn adult(birth: &str, today: chrono::NaiveDate) -> Option<bool> {
+    let born = chrono::NaiveDate::parse_from_str(birth.trim(), "%Y-%m-%d").ok()?;
+    today.years_since(born).filter(|y| *y <= 120).map(|y| y >= 18)
+}
+
 pub struct Client {
     base: String,
+    /// A random number that tells this device from a new one; no name, no serial number.
+    device: String,
     http: ureq::Agent,
     path: PathBuf,
     pub session: Option<Session>,
@@ -42,6 +77,21 @@ pub struct Client {
 
 pub fn session_path() -> PathBuf {
     std::env::var_os("OPENVIEW_STATE").map(PathBuf::from).unwrap_or_else(crate::state::State::path).with_file_name("account.json")
+}
+
+/// Made once and kept beside the settings; removed with them.
+fn device_id(path: &Path) -> String {
+    let good = |t: &String| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(id) = std::fs::read_to_string(path).ok().filter(good) {
+        return id;
+    }
+    let mut raw = [0u8; 16];
+    if getrandom::fill(&mut raw).is_err() {
+        return String::new();
+    }
+    let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let _ = std::fs::write(path, &id);
+    id
 }
 
 impl Client {
@@ -58,7 +108,17 @@ impl Client {
             .tls_config(crate::feed::tls())
             .build()
             .into();
-        Client { base: base.to_string(), http, path, session }
+        let device = device_id(&path.with_file_name("device-id"));
+        Client { base: base.to_string(), device, http, path, session }
+    }
+
+    fn system() -> &'static str {
+        match std::env::consts::OS {
+            "windows" => "Windows",
+            "android" => "Android",
+            "macos" => "macOS",
+            _ => "Linux",
+        }
     }
 
     fn keep(&mut self, session: Option<Session>) {
@@ -86,11 +146,13 @@ impl Client {
         let bearer = format!("Bearer {}", self.session.as_ref().map_or(KEY, |s| &s.access));
         let offline = |_| errors::ACCOUNT_DOWN.report("");
         let mut response = match (method, body) {
-            ("GET", _) => self.http.get(&url).header("apikey", KEY).header("Authorization", &bearer).call().map_err(offline)?,
+            ("GET", _) => self.http.get(&url).header("apikey", KEY).header("X-OpenView-Device", &self.device).header("X-OpenView-System", Self::system()).header("Authorization", &bearer).call().map_err(offline)?,
             ("PUT", b) => self
                 .http
                 .put(&url)
                 .header("apikey", KEY)
+                .header("X-OpenView-Device", &self.device)
+                .header("X-OpenView-System", Self::system())
                 .header("Authorization", &bearer)
                 .header("Content-Type", "application/json")
                 .send(b.map(Value::to_string).unwrap_or_default())
@@ -99,6 +161,8 @@ impl Client {
                 .http
                 .post(&url)
                 .header("apikey", KEY)
+                .header("X-OpenView-Device", &self.device)
+                .header("X-OpenView-System", Self::system())
                 .header("Authorization", &bearer)
                 .header("Content-Type", "application/json")
                 .header("Prefer", prefer)
@@ -123,9 +187,10 @@ impl Client {
 
     /// True when signed in at once; false when a confirmation mail was sent, whose
     /// link comes back to this computer with a one-time code (never to a web page).
-    pub fn sign_up(&mut self, email: &str, password: &str, challenge: &str) -> Result<bool, String> {
+    /// `birth` is year-month-day; the person ticked the terms box.
+    pub fn sign_up(&mut self, email: &str, password: &str, birth: &str, challenge: &str) -> Result<bool, String> {
         let path = format!("/auth/v1/signup?redirect_to={}", crate::oauth::redirect());
-        let body = json!({"email": email, "password": password, "code_challenge": challenge, "code_challenge_method": "s256"});
+        let body = json!({"email": email, "password": password, "birth": birth.trim(), "terms": true, "code_challenge": challenge, "code_challenge_method": "s256"});
         let (status, v) = self.raw("POST", &path, Some(&body), "")?;
         if status >= 300 {
             return Err(errors::SIGN_IN.report(&Self::message(status, &v)));
@@ -137,13 +202,47 @@ impl Client {
     pub fn sign_in(&mut self, email: &str, password: &str, code: &str) -> Result<String, String> {
         let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=password", Some(&json!({"email": email, "password": password, "totp": code})), "")?;
         if v["error_code"] == "mfa_required" {
-            return Err(NEEDS_CODE.to_string());
+            return Err(Self::wants(&v).to_string());
         }
         if status < 300 && self.take_session(email, &v) {
-            Ok("Signed in".into())
+            Ok(Self::welcome(&v))
         } else {
             Err(errors::SIGN_IN.report(&Self::message(status, &v)))
         }
+    }
+
+    fn wants(v: &Value) -> &'static str {
+        if v["way"] == "mail" {
+            NEEDS_MAIL_CODE
+        } else {
+            NEEDS_CODE
+        }
+    }
+
+    /// Ask for a sign-in code by mail. The answer is the ticket it belongs to, whether or
+    /// not the address has an account.
+    pub fn mail_code(&self, email: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/otp", Some(&json!({"email": email})), "")?;
+        v["ticket"].as_str().filter(|_| status < 300).map(String::from).ok_or_else(|| errors::SIGN_IN.report(&Self::message(status, &v)))
+    }
+
+    pub fn sign_in_by_mail(&mut self, ticket: &str, code: &str) -> Result<String, String> {
+        let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=otp", Some(&json!({"ticket": ticket, "code": code})), "")?;
+        self.signed_in(status, &v)
+    }
+
+    /// The end of a sign-in whose answer names the account.
+    fn signed_in(&mut self, status: u16, v: &Value) -> Result<String, String> {
+        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
+        if status < 300 && self.take_session(&email, v) {
+            Ok(Self::welcome(v))
+        } else {
+            Err(errors::SIGN_IN.report(&Self::message(status, v)))
+        }
+    }
+
+    fn welcome(v: &Value) -> String {
+        if v["kept"] == true { "Signed in. Your account will not be deleted." } else { "Signed in" }.into()
     }
 
     /// What the server has switched on: (Google, GitHub, two-step sign-in).
@@ -174,12 +273,7 @@ impl Client {
     /// Trade the browser's one-time code for a session.
     pub fn exchange(&mut self, code: &str, verifier: &str) -> Result<String, String> {
         let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=pkce", Some(&json!({"auth_code": code, "code_verifier": verifier})), "")?;
-        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
-        if status < 300 && self.take_session(&email, &v) {
-            Ok("Signed in".into())
-        } else {
-            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
-        }
+        self.signed_in(status, &v)
     }
 
     /// Finish a sign-in made with Google itself: trade its code for Google's proof of
@@ -201,12 +295,11 @@ impl Client {
     pub fn id_token(&mut self, id_token: &str, nonce: &str) -> Result<String, String> {
         let body = json!({"provider": "google", "id_token": id_token, "nonce": nonce});
         let (status, v) = self.raw("POST", "/auth/v1/token?grant_type=id_token", Some(&body), "")?;
-        let email = v["user"]["email"].as_str().unwrap_or("your account").to_string();
-        if status < 300 && self.take_session(&email, &v) {
-            Ok("Signed in".into())
-        } else {
-            Err(errors::SIGN_IN.report(&Self::message(status, &v)))
+        // Either is finished on the server's own page.
+        if v["error_code"] == "mfa_required" || v["error_code"] == "signup_required" {
+            return Err(NEEDS_BROWSER.to_string());
         }
+        self.signed_in(status, &v)
     }
 
     /// The Google web client the account server signs in with, read from where it sends
@@ -219,30 +312,69 @@ impl Client {
         Some(id.to_string()).filter(|i| !i.is_empty())
     }
 
-    pub fn set_password(&mut self, password: &str) -> Result<String, String> {
-        self.call("PUT", "/auth/v1/user", Some(&json!({"password": password})), "")?;
-        Ok("Password changed".into())
+    /// `current` is not needed just after signing in, as after a reset link.
+    pub fn set_password(&mut self, password: &str, current: &str) -> Result<String, String> {
+        let mut body = json!({"password": password});
+        if !current.is_empty() {
+            body["current"] = json!(current);
+        }
+        self.call("PUT", "/auth/v1/user", Some(&body), "")?;
+        Ok("Password changed. Other devices are signed out.".into())
     }
 
-    pub fn two_step_on(&mut self) -> Result<bool, String> {
-        Ok(self.call("GET", "/auth/v1/factors", None, "")?["on"] == true)
+    pub fn overview(&mut self) -> Result<Overview, String> {
+        let v = self.call("GET", "/auth/v1/user", None, "")?;
+        serde_json::from_value(v).map_err(|e| errors::ACCOUNT_DOWN.report(&e.to_string()))
+    }
+
+    /// Mail a code to the address of the account. The changes below ask for it as `proof`.
+    pub fn ask_proof(&mut self) -> Result<(), String> {
+        self.call("POST", "/auth/v1/proof", Some(&json!({})), "").map(|_| ())
+    }
+
+    /// Start a change of address; the link in the mail to the new one ends it. An account
+    /// without a password gets a number to type on that page. `code` is the authenticator's.
+    pub fn change_email(&mut self, email: &str, proof: &str, code: &str) -> Result<Option<String>, String> {
+        let v = self.call("POST", "/auth/v1/email", Some(&json!({"email": email, "proof": proof, "code": code})), "")?;
+        Ok(v["number"].as_str().map(String::from))
+    }
+
+    /// The account goes in 30 days, unless the person signs in before.
+    pub fn delete_account(&mut self, proof: &str, code: &str) -> Result<(), String> {
+        self.call("POST", "/auth/v1/delete", Some(&json!({"proof": proof, "code": code})), "")?;
+        self.keep(None);
+        Ok(())
+    }
+
+    pub fn sign_out_everywhere(&mut self) -> Result<(), String> {
+        self.call("POST", "/auth/v1/logout?scope=global", None, "")?;
+        self.keep(None);
+        Ok(())
     }
 
     /// The secret to add to an authenticator app.
-    pub fn two_step_start(&mut self) -> Result<String, String> {
-        let v = self.call("POST", "/auth/v1/factors", Some(&json!({})), "")?;
+    pub fn two_step_start(&mut self, proof: &str) -> Result<String, String> {
+        let v = self.call("POST", "/auth/v1/factors", Some(&json!({"proof": proof})), "")?;
         v["secret"].as_str().map(String::from).ok_or_else(|| errors::ACCOUNT_DOWN.report("no secret"))
+    }
+
+    fn backup(v: &Value) -> Vec<String> {
+        v["backup_codes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default()
     }
 
     /// A first code from the app switches it on; the answer is the backup codes.
     pub fn two_step_confirm(&mut self, code: &str) -> Result<Vec<String>, String> {
-        let v = self.call("POST", "/auth/v1/factors/verify", Some(&json!({"code": code})), "")?;
-        Ok(v["backup_codes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default())
+        Ok(Self::backup(&self.call("POST", "/auth/v1/factors/verify", Some(&json!({"code": code})), "")?))
     }
 
-    pub fn two_step_off(&mut self, code: &str) -> Result<(), String> {
-        self.call("POST", "/auth/v1/factors/remove", Some(&json!({"code": code})), "")?;
-        Ok(())
+    /// Two-step sign-in with codes by mail; the answer is the backup codes.
+    pub fn two_step_by_mail(&mut self, proof: &str) -> Result<Vec<String>, String> {
+        Ok(Self::backup(&self.call("POST", "/auth/v1/factors/mail", Some(&json!({"proof": proof})), "")?))
+    }
+
+    /// With an authenticator its code (or a backup code); with codes by mail the `proof`.
+    pub fn two_step_off(&mut self, code: &str, proof: &str) -> Result<(), String> {
+        self.call("POST", "/auth/v1/factors/remove", Some(&json!({"code": code, "proof": proof})), "").map(|_| ())
     }
 
     pub fn sign_out(&mut self) {
@@ -278,10 +410,11 @@ impl Client {
             self.renew()?;
             (status, v) = self.raw(method, path, body, prefer)?;
         }
-        if status < 300 {
-            Ok(v)
-        } else {
-            Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v)))
+        match status {
+            0..=299 => Ok(v),
+            // The server answered: its own words say what is wrong and what to do.
+            400..=499 if v["msg"].is_string() => Err(Self::message(status, &v)),
+            _ => Err(errors::ACCOUNT_DOWN.report(&Self::message(status, &v))),
         }
     }
 
@@ -517,6 +650,16 @@ mod tests {
         let hostile = json!({"agent_control": false, "phone_relay": true, "dark": false});
         let got = merged(&mine, &hostile).unwrap();
         assert!(got.agent_control && !got.phone_relay && !got.dark);
+    }
+
+    #[test]
+    fn eighteen_on_the_birthday_itself() {
+        let today = chrono::NaiveDate::from_ymd_opt(2027, 1, 2).unwrap();
+        assert_eq!(adult("2009-01-02", today), Some(true));
+        assert_eq!(adult("2009-01-03", today), Some(false));
+        for bad in ["", "02-01-1990", "1990-02-30", "2030-01-01", "1850-01-01"] {
+            assert_eq!(adult(bad, today), None, "{bad}");
+        }
     }
 
     /// A stand-in for Google and the account server: the code becomes a session.

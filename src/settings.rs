@@ -268,6 +268,7 @@ impl App {
             SECURITY => two(ui, |ui, side| {
                 if side == 0 {
                     kit::group(ui, "Password", |ui| self.password_body(ui));
+                    kit::group(ui, "Address and devices", |ui| self.owner_body(ui));
                     kit::group(ui, "Local agent", |ui| {
                         kit::toggle(ui, icon::ROBOT, "Agent control", "A local program may drive this app", &mut self.state.agent_control);
                         ui.add_enabled_ui(self.state.agent_control && !cfg!(target_os = "android"), |ui| {
@@ -276,6 +277,7 @@ impl App {
                     });
                 } else {
                     kit::group(ui, "Two-step sign-in", |ui| self.two_step_body(ui));
+                    kit::group(ui, "Recent sign-ins", |ui| self.recent_body(ui));
                 }
             }),
             LAYOUT => self.layout_page(ui),

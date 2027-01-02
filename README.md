@@ -297,7 +297,7 @@ Then press **Agent** at the bottom of OpenView and switch control on. It listens
 
 ## <img src="assets/icons/cloud-check.svg" width="22" height="22" alt=""> Account and sync (optional)
 
-Press **Account** to sign in with email, Google or GitHub (the last two once they are switched on for the service), reset a forgotten password, or reset the account. A new email account is confirmed by the mail's link on the same device, which signs you in; the eye in the password box shows what you type. Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on OpenView's own server (`server/`); each account can read only its own data.
+Press **Account** to sign in with email, Google or GitHub (the last two once they are switched on for the service), a code by mail, reset a forgotten password, or reset the account. Accounts are for people of 18 and older; the app itself needs none. A new email account is confirmed by the mail's link on the same device, which signs you in; the eye in the password box shows what you type. **Settings, Security** has two-step sign-in (authenticator app or codes by mail, with backup codes), the last ten sign-ins, sign out everywhere, a change of address and deleting the account (30 days to change your mind). Layouts, drawings and settings then follow you between devices. Without an account everything stays on your computer. Accounts run on OpenView's own server (`server/`); each account can read only its own data.
 
 ## <img src="assets/icons/device-mobile.svg" width="22" height="22" alt=""> Android
 

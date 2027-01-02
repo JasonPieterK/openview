@@ -1,219 +1,25 @@
 <?php
 // OpenView accounts, settings sync and the PC-to-phone relay for shared hosting.
 // It answers the same requests the app already makes, so only the app's address changes.
-// Kept to PHP 7.2, which some shared hosts still run.
+// Kept to PHP 7.2, which some shared hosts still run. The parts are in lib.php.
 declare(strict_types=1);
 
-$path = getenv('OPENVIEW_CONFIG') ?: dirname(__DIR__, 2) . '/openview-config.php';
-$config = require $path;
+require __DIR__ . '/lib.php';
+set_exception_handler(function (Throwable $e): void {
+    error_log('OpenView: ' . $e);
+    http_response_code(500);
+    header('Content-Type: application/json');
+    echo json_encode(['msg' => 'The account server had a problem. Try again later.', 'error_code' => '']);
+});
+register_shutdown_function('send_later');
+
+$config_path = getenv('OPENVIEW_CONFIG') ?: dirname(__DIR__, 2) . '/openview-config.php';
+$config = require $config_path;
 $db = new PDO($config['dsn'], $config['db_user'] ?? null, $config['db_password'] ?? null, [
     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
 ]);
-
-function out($body, int $status = 200): void {
-    http_response_code($status);
-    header('Content-Type: application/json');
-    header('Cache-Control: no-store');
-    echo json_encode($body);
-    exit;
-}
-function fail(string $msg, int $status = 400, string $code = ''): void {
-    out(['msg' => $msg, 'error_code' => $code], $status);
-}
-function run(string $sql, array $args = []): PDOStatement {
-    global $db;
-    $s = $db->prepare($sql);
-    $s->execute($args);
-    return $s;
-}
-function one(string $sql, array $args = []): ?array {
-    return run($sql, $args)->fetch() ?: null;
-}
-function random(int $bytes = 32): string {
-    return bin2hex(random_bytes($bytes));
-}
-function now_text(): string {
-    return (new DateTime('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.uP');
-}
-/** Only hashes of secrets are stored. */
-function make_token(string $kind, ?string $user, int $seconds, array $data = [], string $family = ''): string {
-    $token = random();
-    run('INSERT INTO tokens (hash, user_id, kind, family, data, expires) VALUES (?, ?, ?, ?, ?, ?)',
-        [hash('sha256', $token), $user, $kind, $family, json_encode($data), time() + $seconds]);
-    return $token;
-}
-function find_token(string $kind, string $token): ?array {
-    $row = one('SELECT * FROM tokens WHERE hash = ? AND kind = ? AND expires > ?', [hash('sha256', $token), $kind, time()]);
-    if ($row) {
-        $row['data'] = json_decode($row['data'] ?? '[]', true);
-    }
-    return $row;
-}
-/** Good for one use. */
-function take_token(string $kind, string $token): ?array {
-    $row = find_token($kind, $token);
-    if ($row && run('DELETE FROM tokens WHERE hash = ?', [$row['hash']])->rowCount() !== 1) {
-        return null;
-    }
-    return $row;
-}
-function session(array $user): void {
-    $family = random(16);
-    run('DELETE FROM tokens WHERE expires <= ?', [time()]);
-    out([
-        'access_token' => make_token('access', $user['id'], 3600, [], $family),
-        'refresh_token' => make_token('refresh', $user['id'], 60 * 86400, [], $family),
-        'user' => ['id' => $user['id'], 'email' => $user['email']],
-    ]);
-}
-/** Ten wrong tries in a quarter of an hour, per name and per address. */
-function slow_down(string $name): void {
-    foreach ([$name, $_SERVER['REMOTE_ADDR'] ?? ''] as $who) {
-        $n = one('SELECT COUNT(*) AS n FROM attempts WHERE who = ? AND at > ?', [hash('sha256', $who), time() - 900]);
-        if ((int) $n['n'] >= 10) {
-            fail('Too many tries. Wait 15 minutes.', 429);
-        }
-    }
-}
-function missed(string $name): void {
-    foreach ([$name, $_SERVER['REMOTE_ADDR'] ?? ''] as $who) {
-        run('INSERT INTO attempts (who, at) VALUES (?, ?)', [hash('sha256', $who), time()]);
-    }
-}
-
-// Two-step codes (RFC 6238), as authenticator apps make them.
-const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-function totp(string $secret, int $step): string {
-    $bits = '';
-    foreach (str_split($secret) as $c) {
-        $bits .= str_pad(decbin(strpos(B32, $c)), 5, '0', STR_PAD_LEFT);
-    }
-    $key = '';
-    foreach (str_split($bits, 8) as $b) {
-        if (strlen($b) === 8) {
-            $key .= chr(bindec($b));
-        }
-    }
-    $mac = hash_hmac('sha1', pack('J', $step), $key, true);
-    $at = ord($mac[19]) & 15;
-    $num = unpack('N', substr($mac, $at, 4))[1] & 0x7fffffff;
-    return str_pad((string) ($num % 1000000), 6, '0', STR_PAD_LEFT);
-}
-/** A current code (each usable once) or an unused backup code. */
-function second_step(array $user, string $code): bool {
-    $code = strtolower(preg_replace('/\s+/', '', $code));
-    $step = intdiv(time(), 30);
-    foreach ([$step - 1, $step, $step + 1] as $s) {
-        if ($s > (int) $user['totp_used'] && hash_equals(totp($user['totp_secret'], $s), $code)) {
-            run('UPDATE users SET totp_used = ? WHERE id = ?', [$s, $user['id']]);
-            return true;
-        }
-    }
-    $backup = json_decode($user['backup_codes'] ?? '[]', true) ?: [];
-    $at = array_search(hash('sha256', $code), $backup, true);
-    if ($at === false) {
-        return false;
-    }
-    unset($backup[$at]);
-    run('UPDATE users SET backup_codes = ? WHERE id = ?', [json_encode(array_values($backup)), $user['id']]);
-    return true;
-}
-function need_second_step(array $user, array $body): void {
-    if (!$user['totp_on']) {
-        return;
-    }
-    $code = (string) ($body['totp'] ?? '');
-    if ($code === '') {
-        fail('Type the 6-digit code from your authenticator app.', 401, 'mfa_required');
-    }
-    slow_down($user['email']);
-    if (!second_step($user, $code)) {
-        missed($user['email']);
-        fail('That code is wrong.', 401, 'mfa_required');
-    }
-}
-
-/** The app listens on this computer only, so nothing else may receive a sign-in code. */
-function loopback(string $url): string {
-    if ($url !== 'http://127.0.0.1:53682/callback') {
-        fail('Unknown return address.');
-    }
-    return $url;
-}
-function back(array $user, array $data): void {
-    $code = make_token('code', $user['id'], 300, ['challenge' => $data['challenge']]);
-    header('Location: ' . $data['redirect'] . '?code=' . $code);
-    exit;
-}
-/** A page asking for the two-step code before the browser goes back to the app. */
-function ask_code(array $user, array $data, string $wrong = ''): void {
-    $ticket = make_token('ticket', $user['id'], 600, $data);
-    header('Content-Type: text/html; charset=utf-8');
-    header('Cache-Control: no-store');
-    echo '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenView</title>'
-        . '<style>body{font:16px system-ui;background:#111418;color:#e3e7ec;display:grid;place-items:center;height:90vh;margin:0}'
-        . 'input,button{font:inherit;border:0;border-radius:10px;padding:12px;margin:4px 0;width:240px;box-sizing:border-box;display:block}'
-        . 'button{background:#5b8def;color:#0b1220}</style>'
-        . '<form method="post" action="step"><p>Type the code from your authenticator app.</p><p>' . htmlspecialchars($wrong) . '</p>'
-        . '<input type="hidden" name="ticket" value="' . $ticket . '"><input name="totp" inputmode="numeric" autocomplete="one-time-code" autofocus>'
-        . '<button>Continue</button></form>';
-    exit;
-}
-function finish(array $user, array $data): void {
-    if ($user['totp_on']) {
-        ask_code($user, $data);
-    }
-    back($user, $data);
-}
-
-function send_link(string $email, string $subject, string $text, string $token): void {
-    global $config;
-    $body = $text . "\n\n" . $config['url'] . '/auth/v1/verify?token=' . $token . "\n\nDid not ask for this? Ignore this mail.\n";
-    if (!empty($config['mail_log'])) {
-        file_put_contents($config['mail_log'], $body, FILE_APPEND);
-        return;
-    }
-    mail($email, $subject, $body, "From: OpenView <{$config['mail_from']}>\r\nContent-Type: text/plain; charset=utf-8");
-}
-
-/** The account for an address its owner has just proved. */
-function proved(string $email): array {
-    $email = strtolower($email);
-    $user = one('SELECT * FROM users WHERE email = ?', [$email]);
-    if (!$user) {
-        run('INSERT INTO users (id, email, confirmed) VALUES (?, ?, 1)', [random(16), $email]);
-    } elseif (!$user['confirmed']) {
-        // Somebody signed up with this address and never proved it: their password goes.
-        run('UPDATE users SET confirmed = 1, password_hash = NULL WHERE id = ?', [$user['id']]);
-    }
-    return one('SELECT * FROM users WHERE email = ?', [$email]);
-}
-
-function fetch(string $url, ?array $form = null, array $headers = []): array {
-    $c = curl_init($url);
-    curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 12, CURLOPT_HTTPHEADER => array_merge(['Accept: application/json', 'User-Agent: OpenView'], $headers)]);
-    if ($form !== null) {
-        curl_setopt($c, CURLOPT_POSTFIELDS, http_build_query($form));
-    }
-    $text = curl_exec($c);
-    $ok = curl_getinfo($c, CURLINFO_RESPONSE_CODE) < 300;
-    curl_close($c);
-    return $ok && $text !== false ? (json_decode($text, true) ?: []) : [];
-}
-/** Google's own check of its ID token, then who it was made for. */
-function google_email(string $token, ?string $nonce): string {
-    global $config;
-    $t = fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' . rawurlencode($token));
-    $audiences = array_filter(array_merge([$config['google_id']], $config['google_also']));
-    if (!in_array($t['aud'] ?? '', $audiences, true)
-        || !in_array($t['iss'] ?? '', ['accounts.google.com', 'https://accounts.google.com'], true)
-        || ($t['email_verified'] ?? '') !== 'true' || (int) ($t['exp'] ?? 0) < time()
-        || ($nonce !== null && !hash_equals(hash('sha256', $nonce), (string) ($t['nonce'] ?? '')))) {
-        fail('Google did not confirm this sign-in.', 401);
-    }
-    return $t['email'];
-}
+upgrade();
 
 $method = $_SERVER['REQUEST_METHOD'];
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -225,85 +31,229 @@ $raw = file_get_contents('php://input', false, null, 0, 2 << 20);
 $body = json_decode($raw ?: '[]', true) ?: [];
 $q = $_GET;
 
+/** What to remember of the app that started a sign-in, until the browser comes back. */
+function started(array $q, array $body): array {
+    return ['redirect' => loopback((string) ($q['redirect_to'] ?? '')), 'challenge' => (string) ($body['code_challenge'] ?? '')];
+}
+
 if ($area === 'auth') {
+    $in_browser = in_array($what, ['verify', 'step', 'adult', 'confirm', 'undo'], true) || strpos($what, 'callback/') === 0;
+    tidy();
     if ($what === 'settings') {
-        out(['external' => ['google' => $config['google_id'] !== '', 'github' => $config['github_id'] !== ''], 'mfa' => true]);
+        out(['external' => ['google' => $config['google_id'] !== '', 'github' => $config['github_id'] !== ''], 'mfa' => true, 'accounts' => 2]);
     }
     if ($what === 'signup' && $method === 'POST') {
-        $email = strtolower(trim((string) ($body['email'] ?? '')));
+        $email = clean_email((string) ($body['email'] ?? ''));
         $password = (string) ($body['password'] ?? '');
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 190) {
-            fail('That is not an email address.');
+        $data = started($q, $body);
+        if (!isset($body['birth'])) {
+            fail('Update OpenView to create an account.', 400, 'update_required');
         }
-        if (strlen($password) < 8) {
-            fail('The password needs 8 characters or more.');
+        if (($body['terms'] ?? false) !== true) {
+            fail('Accept the terms of use to create an account.', 400, 'terms_required');
         }
-        slow_down($email);
-        missed($email);
-        $redirect = loopback((string) ($q['redirect_to'] ?? ''));
-        $user = one('SELECT * FROM users WHERE email = ?', [$email]);
-        // The answer is the same whether or not the address has an account.
-        if (!$user || !$user['confirmed']) {
-            $id = $user['id'] ?? random(16);
-            $hash = password_hash($password, PASSWORD_DEFAULT);
-            if ($user) {
-                run('UPDATE users SET password_hash = ? WHERE id = ?', [$hash, $id]);
-                run("DELETE FROM tokens WHERE user_id = ? AND kind = 'mail'", [$id]);
-            } else {
-                run('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)', [$id, $email, $hash]);
-            }
-            $token = make_token('mail', $id, 1800, ['redirect' => $redirect, 'challenge' => (string) ($body['code_challenge'] ?? '')]);
-            send_link($email, 'Confirm your OpenView account', 'Press this link on the computer where OpenView is open:', $token);
+        check_new_password($password, $email);
+        $problem = age_problem((string) $body['birth'], $email);
+        if ($problem !== null) {
+            fail($problem, 400, 'age');
+        }
+        $user = user_by('email', $email);
+        spend_mail($email, $user['id'] ?? null);
+        $hash = hash_password($password);
+        // The answer is the same whether or not the address has an account. Nothing but the
+        // link is stored before the address is proved.
+        if ($user && $user['confirmed']) {
+            post_mail($email, 'You already have an OpenView account', "Somebody, perhaps you, tried to create an OpenView account with this address. It already has one.\n\nIn OpenView press Sign in, or Forgot password.\n");
+        } else {
+            send_link($email, 'Confirm your OpenView account', 'Press this link on the computer where OpenView is open:', make_token('join', null, 1800, $data + ['email' => $email, 'hash' => $hash]));
         }
         out(['user' => null]);
     }
     if ($what === 'recover' && $method === 'POST') {
-        $email = strtolower(trim((string) ($body['email'] ?? '')));
-        slow_down($email);
-        missed($email);
-        $redirect = loopback((string) ($q['redirect_to'] ?? ''));
-        $user = one('SELECT * FROM users WHERE email = ?', [$email]);
+        $email = clean_email((string) ($body['email'] ?? ''));
+        $data = started($q, $body);
+        $user = user_by('email', $email);
+        spend_mail($email, $user['id'] ?? null);
         if ($user) {
-            $token = make_token('mail', $user['id'], 600, ['redirect' => $redirect, 'challenge' => (string) ($body['code_challenge'] ?? '')]);
-            send_link($email, 'Reset your OpenView password', 'Press this link on the computer where OpenView is open, then type a new password:', $token);
+            send_link($email, 'Reset your OpenView password', 'Press this link on the computer where OpenView is open, then type a new password. It works once, for 30 minutes:', make_token('mail', $user['id'], 1800, $data + ['reset' => true]));
         }
         out([]);
     }
+    // A sign-in code by mail. The ticket belongs to whoever asked, so nobody can use up
+    // another person's tries.
+    if ($what === 'otp' && $method === 'POST') {
+        $email = clean_email((string) ($body['email'] ?? ''));
+        $user = user_by('email', $email);
+        spend_mail($email, $user['id'] ?? null);
+        $good = $user && $user['confirmed'] && !$user['totp_on'];
+        // Somebody is guessing at this address: longer codes, rather than a lock.
+        $long = counted('guess|' . $email, DAY) >= 20 ? 10 : 6;
+        $code = '';
+        while (strlen($code) < $long) {
+            $code .= random_int(0, 9);
+        }
+        $ticket = make_token('otp', $good ? $user['id'] : null, 900, ['email' => $email, 'code' => short_hash("otp|$email", $code)]);
+        if ($good) {
+            post_mail($email, 'Your OpenView sign-in code', "Type this code in OpenView to sign in:\n\n$code\n\nIt works once, for 15 minutes. Never give it to anyone. Did not ask for it? Ignore this mail.\n");
+        } elseif ($user && $user['totp_on']) {
+            post_mail($email, 'Signing in to OpenView', "Your account uses an authenticator app, so codes by mail are off. Sign in with your password and the code from that app. Did not ask for this? Ignore this mail.\n");
+        }
+        out(['ticket' => $ticket]);
+    }
     if ($what === 'verify') {
-        $t = take_token('mail', (string) ($q['token'] ?? '')) ?? fail('This link has been used or is too old.');
+        $token = (string) ($q['token'] ?? '');
+        $t = take_token('join', $token);
+        if ($t) {
+            $user = user_by('email', $t['data']['email']);
+            if ($user && $user['confirmed']) {
+                fail('This address already has an account. Sign in with it in OpenView.');
+            }
+            back(new_user($t['data']['email'], $t['data']['hash']), $t['data']);
+        }
+        $t = take_token('mail', $token) ?? fail('This link has been used or is too old.');
+        if (!empty($t['data']['reset'])) {
+            // The password of an account that nobody had proved may be a stranger's.
+            run('UPDATE users SET password_hash = NULL WHERE id = ? AND confirmed = 0', [$t['user_id']]);
+        }
         run('UPDATE users SET confirmed = 1 WHERE id = ?', [$t['user_id']]);
-        finish(one('SELECT * FROM users WHERE id = ?', [$t['user_id']]), $t['data']);
+        finish(user_by('id', $t['user_id']), $t['data'], true);
     }
     if ($what === 'step' && $method === 'POST') {
-        $t = take_token('ticket', (string) ($_POST['ticket'] ?? '')) ?? fail('Start the sign-in again.');
-        $user = one('SELECT * FROM users WHERE id = ?', [$t['user_id']]);
-        slow_down($user['email']);
+        $t = take_token('ticket', (string) ($_POST['token'] ?? '')) ?? fail('Start the sign-in again.');
+        $user = user_by('id', $t['user_id']);
         if (!second_step($user, (string) ($_POST['totp'] ?? ''))) {
-            missed($user['email']);
             ask_code($user, $t['data'], 'That code is wrong.');
         }
         back($user, $t['data']);
+    }
+    if ($what === 'adult' && $method === 'POST') {
+        $t = take_token('adult', (string) ($_POST['token'] ?? '')) ?? fail('Start the sign-in again.');
+        if (($_POST['terms'] ?? '') !== '1') {
+            ask_age($t['data'], 'Accept the terms of use to create an account.');
+        }
+        $problem = age_problem((string) ($_POST['birth'] ?? ''), $t['data']['email']);
+        if ($problem !== null) {
+            ask_age($t['data'], $problem);
+        }
+        finish(new_user($t['data']['email'], null), $t['data'], false);
+    }
+    // The link in the mail to a new address: the password once more, then the change.
+    if ($what === 'confirm') {
+        $token = (string) ($_POST['token'] ?? $q['token'] ?? '');
+        $t = find_token('newmail', $token) ?? fail('This link has been used or is too old.');
+        $user = user_by('id', $t['user_id']);
+        if (!$user || $user['email'] !== $t['data']['from']) {
+            fail('This link has been used or is too old.');
+        }
+        $shown = isset($t['data']['shown']);
+        $ask = form('confirm', $token, $shown
+            ? '<label>Type the 8-digit number OpenView shows<input name="answer" inputmode="numeric" required autofocus></label>'
+            : '<label>Your OpenView password<input type="password" name="answer" autocomplete="current-password" required autofocus></label>', 'Change my address', $method === 'POST' ? 'That is wrong.' : '');
+        $ask = '<h1>Change your address</h1><p>New address: ' . html($t['data']['email']) . '</p><p>This signs out every device.</p>' . $ask;
+        if ($method !== 'POST') {
+            page($ask);
+        }
+        $try = spend('confirm|' . $user['id'], [[5, 900], [20, DAY]]);
+        $answer = (string) ($_POST['answer'] ?? '');
+        if (!($shown ? hash_equals($t['data']['shown'], short_hash('shown|' . $user['id'], (string) preg_replace('/\D+/', '', $answer))) : right_password($user, $answer))) {
+            page($ask);
+        }
+        refund([$try]);
+        take_token('newmail', $token) ?? fail('This link has been used or is too old.');
+        $taken = user_by('email', $t['data']['email']);
+        if ($taken && $taken['confirmed']) {
+            fail('That address cannot be used.');
+        }
+        // A sign-up of the earlier release that was never proved does not stand in the way.
+        run('DELETE FROM users WHERE email = ? AND confirmed = 0', [$t['data']['email']]);
+        $undo = ['email' => $user['email'], 'totp_secret' => $user['totp_secret'], 'totp_on' => (int) $user['totp_on'], 'backup_codes' => $user['backup_codes'], 'mail_step' => (int) security($user['id'])['mail_step']];
+        run('UPDATE users SET email = ? WHERE id = ? AND email = ?', [$t['data']['email'], $user['id'], $user['email']]);
+        end_sessions($user['id']);
+        send_link($user['email'], 'Your OpenView address was changed', 'Your OpenView account now uses another address. Was this not you? This link puts the old address back, for 7 days:', make_token('undo', $user['id'], UNDO_WAIT, $undo), 'undo');
+        page('<h1>Address changed</h1><p>Go back to OpenView and sign in with the new address.</p>');
+    }
+    if ($what === 'undo') {
+        $token = (string) ($_POST['token'] ?? $q['token'] ?? '');
+        $t = find_token('undo', $token) ?? fail('This link has been used or is too old.');
+        if ($method !== 'POST') {
+            page('<h1>Put the old address back</h1><p>Your account goes back to ' . html($t['data']['email']) . '. Every device is signed out and the password is removed. Then press Forgot password in OpenView to choose a new one.</p>' . form('undo', $token, '', 'Put it back'));
+        }
+        $owner = user_by('email', $t['data']['email']);
+        if ($owner && $owner['id'] !== $t['user_id']) {
+            fail('Another account uses that address now. Write to support.');
+        }
+        take_token('undo', $token) ?? fail('This link has been used or is too old.');
+        $d = $t['data'];
+        // Whoever changed the address may also have changed the two-step sign-in.
+        run('UPDATE users SET email = ?, password_hash = NULL, totp_secret = ?, totp_on = ?, backup_codes = ? WHERE id = ?', [$d['email'], $d['totp_secret'], $d['totp_on'], $d['backup_codes'], $t['user_id']]);
+        set_security($t['user_id'], 'mail_step', $d['mail_step']);
+        set_security($t['user_id'], 'delete_at', 0);
+        end_sessions($t['user_id']);
+        run('DELETE FROM tokens WHERE user_id = ?', [$t['user_id']]);
+        page('<h1>Done</h1><p>The old address is back. In OpenView press Forgot password and choose a new password.</p>');
     }
     if ($what === 'token' && $method === 'POST') {
         $grant = $q['grant_type'] ?? '';
         if ($grant === 'password') {
             $email = strtolower(trim((string) ($body['email'] ?? '')));
-            slow_down($email);
-            $user = one('SELECT * FROM users WHERE email = ?', [$email]);
-            if (!$user || !$user['password_hash'] || !password_verify((string) ($body['password'] ?? ''), $user['password_hash'])) {
-                missed($email);
+            $user = user_by('email', $email);
+            $wait = 'Too many tries. Wait 15 minutes.';
+            $tries = [
+                spend('sign|' . address(), [[60, 900]], $wait),
+                spend('sign|' . $email . '|' . address(), [[10, 900]], $wait),
+            ];
+            if (!familiar($user['id'] ?? null)) {
+                // Strangers together. A network that has signed in before is not held up by them,
+                // and neither is a code by mail or a reset link.
+                $tries[] = spend('sign|' . $email, [[100, 3600]], 'Too many tries on this account. Sign in with a code by mail, or press Forgot password.');
+            }
+            if (!right_password($user, (string) ($body['password'] ?? ''))) {
                 fail('Wrong email or password.', 400);
             }
+            refund($tries);
             if (!$user['confirmed']) {
                 fail('Press the link in the confirmation mail first.');
             }
             need_second_step($user, $body);
-            session($user);
+            session($user, 'password');
+        }
+        if ($grant === 'otp') {
+            $ticket = (string) ($body['ticket'] ?? '');
+            $t = find_token('otp', $ticket) ?? fail('That code is too old. Ask for a new one.');
+            $email = $t['data']['email'];
+            $tries = [
+                spend('otp|' . $t['hash'], [[5, 900]], 'Too many wrong codes. Ask for a new one.'),
+                spend('otp|' . $email . '|' . address(), [[10, 900]]),
+                spend('otp|' . address(), [[60, 900]]),
+            ];
+            $code = (string) preg_replace('/\D+/', '', (string) ($body['code'] ?? ''));
+            if (!hash_equals($t['data']['code'], short_hash("otp|$email", $code)) || $t['user_id'] === null) {
+                count_try('guess|' . $email);
+                fail('That code is wrong.');
+            }
+            refund($tries);
+            take_token('otp', $ticket) ?? fail('That code has been used.');
+            $user = user_by('id', $t['user_id']);
+            if (!$user || $user['email'] !== $email || $user['totp_on']) {
+                fail('Codes by mail are off for this account. Use your password and authenticator app.');
+            }
+            session($user, 'mail code');
         }
         if ($grant === 'refresh_token') {
             $t = take_token('refresh', (string) ($body['refresh_token'] ?? '')) ?? fail('Sign in again.', 401);
+            $user = user_by('id', $t['user_id']) ?? fail('Sign in again.', 401);
             run('DELETE FROM tokens WHERE family = ?', [$t['family']]);
-            session(one('SELECT * FROM users WHERE id = ?', [$t['user_id']]));
+            $s = one('SELECT created FROM sessions WHERE family = ?', [$t['family']]);
+            if (!$s) {
+                // Signed in with the earlier release, whose tokens were good for 60 days.
+                $s = ['created' => (int) $t['expires'] - 60 * DAY];
+                run('INSERT INTO sessions (family, user_id, created, seen) VALUES (?, ?, ?, ?)', [$t['family'], $user['id'], $s['created'], time()]);
+            }
+            if ((int) $s['created'] + LONGEST <= time()) {
+                fail('Sign in again.', 401);
+            }
+            run('UPDATE sessions SET seen = ? WHERE family = ?', [time(), $t['family']]);
+            tokens_out($user, $t['family'], (int) $s['created']);
         }
         if ($grant === 'pkce') {
             $t = take_token('code', (string) ($body['auth_code'] ?? '')) ?? fail('Start the sign-in again.');
@@ -311,12 +261,15 @@ if ($area === 'auth') {
             if (!hash_equals((string) $t['data']['challenge'], $seen)) {
                 fail('Start the sign-in again.');
             }
-            session(one('SELECT * FROM users WHERE id = ?', [$t['user_id']]));
+            session(user_by('id', $t['user_id']), $t['data']['how'] ?? 'link');
         }
         if ($grant === 'id_token') {
-            $user = proved(google_email((string) ($body['id_token'] ?? ''), (string) ($body['nonce'] ?? '')));
+            $user = user_by('email', google_email((string) ($body['id_token'] ?? ''), (string) ($body['nonce'] ?? '')));
+            if (!$user || !$user['confirmed']) {
+                fail('Create the account in your browser first.', 403, 'signup_required');
+            }
             need_second_step($user, $body);
-            session($user);
+            session($user, 'google');
         }
         fail('Unknown request');
     }
@@ -359,68 +312,145 @@ if ($area === 'auth') {
             $main = array_values(array_filter($list, function ($e) {
                 return is_array($e) && !empty($e['primary']) && !empty($e['verified']);
             }));
-            $email = $main[0]['email'] ?? fail('GitHub gave no confirmed email address.', 401);
+            $email = clean_email((string) ($main[0]['email'] ?? fail('GitHub gave no confirmed email address.', 401)));
         }
-        finish(proved($email), $t['data']);
+        $user = user_by('email', $email);
+        $data = ['how' => $provider, 'email' => $email] + $t['data'];
+        if (!$user || !$user['confirmed']) {
+            ask_age($data);
+        }
+        finish($user, $data, false);
     }
 }
 
 // Everything below needs a signed-in account.
 $bearer = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
 $token = find_token('access', preg_replace('/^Bearer\s+/i', '', $bearer)) ?? fail('Sign in again.', 401);
-$user = one('SELECT * FROM users WHERE id = ?', [$token['user_id']]) ?? fail('Sign in again.', 401);
+$user = user_by('id', $token['user_id']) ?? fail('Sign in again.', 401);
 $id = $user['id'];
 
 if ($area === 'auth') {
     if ($what === 'logout') {
+        if (($q['scope'] ?? '') === 'global') {
+            end_sessions($id);
+            out([]);
+        }
         run('DELETE FROM tokens WHERE family = ?', [$token['family']]);
+        run('DELETE FROM sessions WHERE family = ?', [$token['family']]);
+        out([]);
+    }
+    if ($what === 'user' && $method === 'GET') {
+        out([
+            'id' => $id,
+            'email' => $user['email'],
+            'password' => $user['password_hash'] !== null,
+            'step' => step_of($user),
+            'recent' => array_map(function ($r) {
+                return ['at' => (int) $r['at'], 'how' => $r['how'], 'device' => $r['label'], 'place' => $r['place']];
+            }, run('SELECT * FROM signins WHERE user_id = ? ORDER BY at DESC LIMIT 10', [$id])->fetchAll()),
+        ]);
+    }
+    if ($what === 'proof' && $method === 'POST') {
+        mail_code($user, 'proof', $token['family']);
         out([]);
     }
     if ($what === 'user' && $method === 'PUT') {
         $password = (string) ($body['password'] ?? '');
-        if (strlen($password) < 8) {
-            fail('The password needs 8 characters or more.');
+        check_new_password($password, $user['email']);
+        $s = one('SELECT created FROM sessions WHERE family = ?', [$token['family']]);
+        if (!$s || (int) $s['created'] < time() - FRESH) {
+            if (isset($body['current'])) {
+                $try = spend('sign|' . $id . '|own', [[8, 60], [20, DAY]]);
+                if (!right_password($user, (string) $body['current'])) {
+                    fail('Your password now is not right.', 403, 'password_required');
+                }
+                refund([$try]);
+            } elseif (isset($body['proof'])) {
+                need_proof($user, $token['family'], $body, false);
+            } else {
+                fail('Sign out, sign in again and change the password within 15 minutes.', 403, 'password_required');
+            }
         }
-        run('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($password, PASSWORD_DEFAULT), $id]);
+        run('UPDATE users SET password_hash = ? WHERE id = ?', [hash_password($password), $id]);
         // Every other sign-in ends.
-        run('DELETE FROM tokens WHERE user_id = ? AND family <> ?', [$id, $token['family']]);
+        end_sessions($id, $token['family']);
+        notice($user['email'], 'The password was changed');
         out(['id' => $id, 'email' => $user['email']]);
     }
+    if ($what === 'email' && $method === 'POST') {
+        $email = clean_email((string) ($body['email'] ?? ''));
+        if ($email === $user['email']) {
+            fail('That is your address already.');
+        }
+        need_proof($user, $token['family'], $body);
+        spend_mail($email, null);
+        $data = ['from' => $user['email'], 'email' => $email];
+        $shown = null;
+        if ($user['password_hash'] === null) {
+            // Nothing to type on the page but this, so a wrong address cannot take the account.
+            $shown = str_pad((string) random_int(0, 99999999), 8, '0', STR_PAD_LEFT);
+            $data['shown'] = short_hash('shown|' . $id, $shown);
+        }
+        run("DELETE FROM tokens WHERE user_id = ? AND kind = 'newmail'", [$id]);
+        // The answer is the same for an address that is taken.
+        $taken = user_by('email', $email);
+        if (!$taken || !$taken['confirmed']) {
+            send_link($email, 'Confirm your new OpenView address', 'Press this link to use this address for your OpenView account. It works for 30 minutes:', make_token('newmail', $id, 1800, $data), 'confirm');
+        }
+        out(['number' => $shown]);
+    }
+    if ($what === 'delete' && $method === 'POST') {
+        need_proof($user, $token['family'], $body);
+        set_security($id, 'delete_at', time() + DELETE_WAIT);
+        end_sessions($id);
+        notice($user['email'], 'The account will be deleted on ' . gmdate('j F Y', time() + DELETE_WAIT) . '. Sign in before then to keep it');
+        out([]);
+    }
     if ($what === 'factors' && $method === 'GET') {
-        out(['on' => (bool) $user['totp_on']]);
+        out(['on' => (bool) $user['totp_on'], 'step' => step_of($user)]);
     }
     if ($what === 'factors' && $method === 'POST') {
         if ($user['totp_on']) {
             fail('Two-step sign-in is already on.');
         }
-        $secret = '';
-        for ($i = 0; $i < 32; $i++) {
-            $secret .= B32[random_int(0, 31)];
-        }
-        run('UPDATE users SET totp_secret = ? WHERE id = ?', [$secret, $id]);
+        need_proof($user, $token['family'], $body);
+        $key = random_bytes(20);
+        $secret = b32($key);
+        run('UPDATE users SET totp_secret = ? WHERE id = ?', [seal($key, $id), $id]);
         out(['secret' => $secret, 'uri' => 'otpauth://totp/OpenView:' . rawurlencode($user['email']) . "?secret=$secret&issuer=OpenView"]);
     }
     if ($what === 'factors/verify' && $method === 'POST') {
-        slow_down($user['email']);
-        if (!$user['totp_secret'] || $user['totp_on'] || !second_step($user, (string) ($body['code'] ?? ''))) {
-            missed($user['email']);
+        $try = spend('step|' . $id, [[8, 60], [20, DAY], [60, 7 * DAY]], 'Too many wrong codes. Wait, then try again.');
+        if (!$user['totp_secret'] || $user['totp_on'] || !right_totp($user, (string) preg_replace('/\D+/', '', (string) ($body['code'] ?? '')))) {
             fail('That code is wrong.');
         }
-        $codes = array_map(function () {
-            return random(5);
-        }, range(1, 8));
-        run('UPDATE users SET totp_on = 1, backup_codes = ? WHERE id = ?', [json_encode(array_map(function ($c) {
-            return hash('sha256', $c);
-        }, $codes)), $id]);
+        refund([$try]);
+        $codes = new_backup($id);
+        run('UPDATE users SET totp_on = 1 WHERE id = ?', [$id]);
+        set_security($id, 'mail_step', 0);
+        notice($user['email'], 'Two-step sign-in with an authenticator app was switched on');
+        out(['backup_codes' => $codes]);
+    }
+    // Two-step sign-in with codes by mail.
+    if ($what === 'factors/mail' && $method === 'POST') {
+        if (step_of($user) !== '') {
+            fail('Two-step sign-in is already on.');
+        }
+        need_proof($user, $token['family'], $body);
+        $codes = new_backup($id);
+        set_security($id, 'mail_step', 1);
+        notice($user['email'], 'Two-step sign-in with codes by mail was switched on');
         out(['backup_codes' => $codes]);
     }
     if ($what === 'factors/remove' && $method === 'POST') {
-        slow_down($user['email']);
-        if (!$user['totp_on'] || !second_step($user, (string) ($body['code'] ?? ''))) {
-            missed($user['email']);
+        if (step_of($user) === 'mail') {
+            need_proof($user, $token['family'], $body);
+        } elseif (!$user['totp_on'] || !second_step($user, (string) ($body['code'] ?? ''))) {
             fail('That code is wrong.');
         }
         run('UPDATE users SET totp_on = 0, totp_secret = NULL, backup_codes = NULL WHERE id = ?', [$id]);
+        set_security($id, 'mail_step', 0);
+        notice($user['email'], 'Two-step sign-in was switched off');
         out([]);
     }
     fail('Not found', 404);

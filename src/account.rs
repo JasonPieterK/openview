@@ -12,39 +12,66 @@ use std::sync::mpsc::{self, Receiver, Sender};
 /// Set to end the wait for a confirmation mail, so another sign-in can listen.
 static STOP_WAITING: AtomicBool = AtomicBool::new(false);
 
+/// The fewest characters in a new password. An older, shorter one still signs in.
+const NEW_PASSWORD: usize = 10;
+/// The terms of use, given at build time. Until then the words in Settings, Legal open.
+const TERMS_URL: &str = match option_env!("OPENVIEW_TERMS_URL") {
+    Some(v) => v,
+    None => "REPLACE_ME_TERMS_URL",
+};
+
 pub(super) enum Ask {
     /// Email, password, and the two-step code or nothing.
     SignIn(String, String, String),
-    SignUp(String, String),
+    /// Email, password and birth date; the terms box is ticked.
+    SignUp(String, String, String),
+    /// A sign-in code by mail, then the ticket and the code typed.
+    MailCode(String),
+    SignInByMail(String, String),
     SignOut,
+    SignOutEverywhere,
+    /// What the Security page shows.
+    Look,
+    /// Mail a code that proves this is the owner, before a change.
+    Proof,
+    /// The change, the mailed code, and the authenticator's.
+    Change(Change, String, String),
     /// Which browser sign-ins are on.
     Providers,
     /// Sign in with Google or GitHub.
     Browser(&'static str),
     /// Send a password reset mail and wait for its link.
     Recover(String),
-    NewPassword(String),
-    TwoStep(Step),
-    /// The sign-up mail's link was opened: its code and our secret.
-    Code(String, String),
+    /// The new one, and the one now unless a reset link was followed.
+    NewPassword(String, String),
+    /// The first code from the authenticator app.
+    Confirm(String),
+    /// Switch off two-step sign-in with the authenticator's code.
+    Off(String),
+    /// The browser came back: its code, our secret, and whether to ask for a new password.
+    Code(String, String, bool),
+    /// The browser did not come back.
+    NoCode(String),
     /// Replace the settings kept in the account with these.
     Wipe(Value),
     /// The settings as they are now, and what the PC can offer a phone.
     Tick(Value, Option<Offer>),
 }
 
-pub(super) enum Step {
-    Look,
-    Start,
-    Confirm(String),
-    Off(String),
+/// A change to the account that needs a code from the mail first.
+#[derive(Clone, PartialEq)]
+pub(super) enum Change {
+    Email(String),
+    Delete,
+    /// Two-step sign-in: with an authenticator app, with codes by mail, and no longer by mail.
+    App,
+    Mail,
+    MailOff,
 }
 
-/// Where two-step sign-in stands, for the Security page.
+/// Switching two-step sign-in on, for the Security page.
 #[derive(Default)]
 pub(super) struct TwoStep {
-    /// None until the server has said.
-    on: Option<bool>,
     secret: String,
     backup: Vec<String>,
 }
@@ -61,8 +88,14 @@ pub(super) enum Told {
     Settings(Value),
     Wanted(Want),
     Providers(bool, bool, bool),
-    NeedCode,
+    /// A second code is wanted; true when it comes by mail.
+    NeedCode(bool),
     Two(TwoStep),
+    /// A sign-in code was mailed.
+    Ticket(String),
+    Overview(cloud::Overview),
+    /// The change went through.
+    Changed,
     /// A reset link was followed: ask for the new password.
     Choose,
 }
@@ -76,11 +109,23 @@ pub(super) struct Account {
     ticked: Instant,
     /// (Google, GitHub), once the server has said.
     providers: Option<(bool, bool, bool)>,
-    /// The server asked for a two-step code.
-    need_code: bool,
+    /// The server asked for a two-step code; true when it comes by mail.
+    need_code: Option<bool>,
     code: String,
     two: TwoStep,
     choose: bool,
+    /// The address a sign-in code went to, and its ticket.
+    ticket: Option<(String, String)>,
+    birth: String,
+    terms: bool,
+    /// The birth date typed was of somebody under 18: no second guess until the next start.
+    young: bool,
+    /// None until asked for; empty until the server has said.
+    overview: Option<cloud::Overview>,
+    /// The change under way, and the codes typed for it.
+    change: Option<Change>,
+    proof: String,
+    current: String,
 }
 
 impl Account {
@@ -96,18 +141,92 @@ impl Account {
                 ok
             })
         });
-        Account { ask, told, email: None, message: String::new(), wanted: Want::default(), ticked: Instant::now(), providers: None, need_code: false, code: String::new(), two: TwoStep::default(), choose: false }
+        Account { ask, told, email: None, message: String::new(), wanted: Want::default(), ticked: Instant::now(), providers: None, need_code: None, code: String::new(), two: TwoStep::default(), choose: false, ticket: None, birth: String::new(), terms: false, young: false, overview: None, change: None, proof: String::new(), current: String::new() }
     }
 }
 
-/// Open the listener, send the person to the browser, and trade the code that comes back.
-fn through_browser(c: &mut Client, tell: &impl Fn(Told) -> bool, minutes: u64, start: impl FnOnce(&Client, &str) -> Result<(), String>) -> Result<(), String> {
+impl Account {
+    /// What the server says of the account, asked for once.
+    fn look(&mut self) -> cloud::Overview {
+        if self.overview.is_none() {
+            self.overview = Some(cloud::Overview::default());
+            let _ = self.ask.send(Ask::Look);
+        }
+        self.overview.clone().unwrap_or_default()
+    }
+
+    /// Start a change: a code goes to the mail of the account.
+    fn begin(&mut self, change: Change) {
+        self.change = Some(change);
+        self.proof.clear();
+        self.code.clear();
+        self.message = "Sending a code to your mail".into();
+        let _ = self.ask.send(Ask::Proof);
+    }
+
+    /// What a change asks for, with its button.
+    fn change_form(&mut self, ui: &mut egui::Ui) {
+        let app = self.look().step == "app";
+        let Some(change) = &mut self.change else { return };
+        let (what, button) = match change {
+            Change::Email(_) => ("Change the address of your account. This signs out every device.", "Change address"),
+            Change::Delete => ("Delete your account with its synced settings and drawings. It goes after 30 days; signing in before then keeps it. Files on this device stay.", "Delete account"),
+            Change::App => ("Switch on two-step sign-in with an authenticator app.", "Continue"),
+            Change::Mail => ("Switch on two-step sign-in with codes by mail.", "Switch on"),
+            Change::MailOff => ("Switch off two-step sign-in.", "Switch off"),
+        };
+        ui.label(what);
+        let mut ready = !self.proof.trim().is_empty();
+        if let Change::Email(to) = change {
+            ui.add(egui::TextEdit::singleline(to).hint_text("New address").desired_width(240.0));
+            ready &= to.contains('@');
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.proof).hint_text("8-digit code from the mail").desired_width(240.0));
+        if app {
+            ui.add(egui::TextEdit::singleline(&mut self.code).hint_text("Code from your authenticator app").desired_width(240.0));
+            ready &= !self.code.trim().is_empty();
+        }
+        if !self.message.is_empty() {
+            ui.label(RichText::new(&self.message).size(12.0));
+        }
+        let mut stop = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(ready, egui::Button::new(button)).clicked() {
+                let change = match change {
+                    Change::Email(to) => Change::Email(to.trim().to_string()),
+                    other => other.clone(),
+                };
+                let _ = self.ask.send(Ask::Change(change, self.proof.clone(), self.code.clone()));
+            }
+            if ui.button("Send another code").clicked() {
+                let _ = self.ask.send(Ask::Proof);
+            }
+            stop = ui.button("Cancel").clicked();
+        });
+        if stop {
+            self.change = None;
+            self.proof.clear();
+            self.code.clear();
+            self.message.clear();
+        }
+    }
+}
+
+/// Open the listener and send the person to the browser or their mail. The wait is apart, so
+/// that signing in another way still works meanwhile; the answer comes back as a job.
+fn through_browser(again: &Sender<Ask>, minutes: u64, choose: bool, start: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
     let (verifier, challenge) = oauth::pkce().ok_or_else(|| openview::errors::SIGN_IN.report("no random numbers"))?;
     let waiting = oauth::listen(oauth::PORT).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
-    start(c, &challenge)?;
-    let code = waiting.code(Duration::from_secs(minutes * 60)).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
-    let done = c.exchange(&code, &verifier)?;
-    tell(Told::Message(done));
+    start(&challenge)?;
+    let again = again.clone();
+    std::thread::spawn(move || {
+        let _ = again.send(match waiting.code_unless(Duration::from_secs(minutes * 60), &STOP_WAITING) {
+            Ok(code) => Ask::Code(code, verifier, choose),
+            // Another sign-in took its place, so there is nothing to say.
+            Err(_) if STOP_WAITING.load(Ordering::Relaxed) => return,
+            Err(why) => Ask::NoCode(openview::errors::SIGN_IN.report(&why)),
+        });
+    });
     Ok(())
 }
 
@@ -122,7 +241,7 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
     tell(Told::Who(c.session.as_ref().map(|s| s.email.clone())));
     for job in jobs {
         let signed_before = c.session.is_some();
-        if matches!(job, Ask::SignIn(..) | Ask::SignUp(..) | Ask::Browser(_) | Ask::Recover(_) | Ask::SignOut) {
+        if matches!(job, Ask::SignIn(..) | Ask::SignInByMail(..) | Ask::SignUp(..) | Ask::Browser(_) | Ask::Recover(_) | Ask::SignOut) {
             STOP_WAITING.store(true, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(250));
             STOP_WAITING.store(false, Ordering::Relaxed);
@@ -148,36 +267,83 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
         }
         let result: Result<(), String> = match job {
             Ask::SignIn(e, p, code) => c.sign_in(&e, &p, &code).inspect_err(|why| {
-                if why == cloud::NEEDS_CODE {
-                    tell(Told::NeedCode);
+                if why == cloud::NEEDS_CODE || why == cloud::NEEDS_MAIL_CODE {
+                    tell(Told::NeedCode(why == cloud::NEEDS_MAIL_CODE));
                 }
             }).map(|m| {
                 agreed = None;
                 stamp.clear();
                 tell(Told::Message(m));
             }),
-            Ask::SignUp(e, p) => (|| {
-                let (verifier, challenge) = oauth::pkce().ok_or_else(|| openview::errors::SIGN_IN.report("no random numbers"))?;
-                let waiting = oauth::listen(oauth::PORT).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
-                if c.sign_up(&e, &p, &challenge)? {
-                    tell(Told::Message("Account made".into()));
-                    return Ok(());
-                }
-                tell(Told::Message("Check your email and press the link on this device. OpenView signs you in by itself. Opened it elsewhere? Come back and press Sign in.".into()));
-                let again = again.clone();
-                // Waiting apart, so that signing in by password still works meanwhile.
-                std::thread::spawn(move || {
-                    if let Ok(code) = waiting.code_unless(Duration::from_secs(30 * 60), &STOP_WAITING) {
-                        let _ = again.send(Ask::Code(code, verifier));
-                    }
-                });
-                Ok(())
-            })(),
-            Ask::Code(code, verifier) => c.exchange(&code, &verifier).map(|m| {
+            Ask::SignUp(e, p, birth) => {
+                let mut made = false;
+                through_browser(&again, 30, false, |challenge| {
+                    made = c.sign_up(&e, &p, &birth, challenge)?;
+                    Ok(())
+                })
+                .map(|()| {
+                    tell(Told::Message(if made { "Account made" } else { "Check your email and press the link on this device. OpenView signs you in by itself. Opened it elsewhere? Come back and press Sign in." }.into()));
+                })
+            }
+            Ask::MailCode(email) => c.mail_code(&email).map(|ticket| {
+                tell(Told::Ticket(ticket));
+                tell(Told::Message("If this address has an account, a code is on its way.".into()));
+            }),
+            Ask::SignInByMail(ticket, code) => c.sign_in_by_mail(&ticket, &code).map(|m| {
                 agreed = None;
                 stamp.clear();
                 tell(Told::Message(m));
             }),
+            Ask::Code(code, verifier, choose) => c.exchange(&code, &verifier).map(|m| {
+                agreed = None;
+                stamp.clear();
+                tell(Told::Message(m));
+                if choose {
+                    tell(Told::Choose);
+                }
+            }),
+            Ask::NoCode(why) => Err(why),
+            Ask::SignOutEverywhere => c.sign_out_everywhere().map(|()| {
+                agreed = None;
+                tell(Told::Message("Signed out on every device".into()));
+            }),
+            Ask::Look => c.overview().map(|o| {
+                tell(Told::Overview(o));
+            }),
+            Ask::Proof => c.ask_proof().map(|()| {
+                tell(Told::Message("We mailed you a code.".into()));
+            }),
+            Ask::Change(change, proof, code) => (|| {
+                let done = match change {
+                    Change::Email(to) => match c.change_email(&to, &proof, &code)? {
+                        Some(number) => format!("Press the link in the mail to {to} and type this number there: {number}"),
+                        None => format!("Press the link in the mail to {to}. Then sign in again with that address."),
+                    },
+                    Change::Delete => {
+                        c.delete_account(&proof, &code)?;
+                        agreed = None;
+                        "Your account will be deleted in 30 days. Sign in before then to keep it.".to_string()
+                    }
+                    Change::App => {
+                        tell(Told::Two(TwoStep { secret: c.two_step_start(&proof)?, ..TwoStep::default() }));
+                        String::new()
+                    }
+                    Change::Mail => {
+                        tell(Told::Two(TwoStep { backup: c.two_step_by_mail(&proof)?, ..TwoStep::default() }));
+                        "Two-step sign-in is on".to_string()
+                    }
+                    Change::MailOff => {
+                        c.two_step_off("", &proof)?;
+                        "Two-step sign-in is off".to_string()
+                    }
+                };
+                tell(Told::Changed);
+                tell(Told::Message(done));
+                if c.session.is_some() {
+                    tell(Told::Overview(c.overview()?));
+                }
+                Ok(())
+            })(),
             Ask::SignOut => {
                 c.sign_out();
                 agreed = None;
@@ -187,22 +353,18 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
             Ask::Providers => c.providers().map(|(g, h, two)| {
                 tell(Told::Providers(g, h, two));
             }),
-            Ask::TwoStep(step) => (|| {
-                let two = match step {
-                    Step::Look => TwoStep { on: Some(c.two_step_on()?), ..TwoStep::default() },
-                    Step::Start => TwoStep { on: Some(false), secret: c.two_step_start()?, ..TwoStep::default() },
-                    Step::Confirm(code) => {
-                        let backup = c.two_step_confirm(&code)?;
-                        tell(Told::Message("Two-step sign-in is on".into()));
-                        TwoStep { on: Some(true), backup, ..TwoStep::default() }
-                    }
-                    Step::Off(code) => {
-                        c.two_step_off(&code)?;
-                        tell(Told::Message("Two-step sign-in is off".into()));
-                        TwoStep { on: Some(false), ..TwoStep::default() }
-                    }
-                };
-                tell(Told::Two(two));
+            Ask::Confirm(code) => (|| {
+                let backup = c.two_step_confirm(&code)?;
+                tell(Told::Two(TwoStep { backup, ..TwoStep::default() }));
+                tell(Told::Message("Two-step sign-in is on".into()));
+                tell(Told::Overview(c.overview()?));
+                Ok(())
+            })(),
+            Ask::Off(code) => (|| {
+                c.two_step_off(&code, "")?;
+                tell(Told::Two(TwoStep::default()));
+                tell(Told::Message("Two-step sign-in is off".into()));
+                tell(Told::Overview(c.overview()?));
                 Ok(())
             })(),
             Ask::Browser("google") if oauth::google_direct() => (|| {
@@ -213,32 +375,33 @@ fn work(mut c: Client, jobs: Receiver<Ask>, again: Sender<Ask>, browse: impl Fn(
                 browse(&oauth::google_url(oauth::GOOGLE_CLIENT_ID, &challenge, &nonce));
                 tell(Told::Message("Finish in your browser".into()));
                 let code = waiting.code(Duration::from_secs(180)).map_err(|e| openview::errors::SIGN_IN.report(&e))?;
-                let done = c.google(oauth::GOOGLE_TOKEN_URL, (oauth::GOOGLE_CLIENT_ID, oauth::GOOGLE_CLIENT_SECRET), &code, &verifier, &nonce)?;
+                let done = match c.google(oauth::GOOGLE_TOKEN_URL, (oauth::GOOGLE_CLIENT_ID, oauth::GOOGLE_CLIENT_SECRET), &code, &verifier, &nonce) {
+                    // No account yet, or a second code is wanted: the server's own pages ask.
+                    Err(why) if why == cloud::NEEDS_BROWSER => {
+                        return through_browser(&again, 15, false, |challenge| {
+                            browse(&c.authorize_url("google", challenge));
+                            Ok(())
+                        });
+                    }
+                    done => done?,
+                };
                 agreed = None;
                 stamp.clear();
                 tell(Told::Message(done));
                 Ok(())
             })(),
-            Ask::Browser(provider) => through_browser(&mut c, &tell, 3, |c, challenge| {
+            Ask::Browser(provider) => through_browser(&again, 15, false, |challenge| {
                 browse(&c.authorize_url(provider, challenge));
                 tell(Told::Message("Finish in your browser".into()));
                 Ok(())
-            })
-            .map(|()| {
-                agreed = None;
-                stamp.clear();
             }),
-            Ask::Recover(email) => through_browser(&mut c, &tell, 10, |c, challenge| {
+            Ask::Recover(email) => through_browser(&again, 30, true, |challenge| {
                 c.recover(&email, challenge)?;
-                tell(Told::Message("Press the link in the mail, on this computer, within 10 minutes. OpenView waits.".into()));
+                tell(Told::Message("If this address has an account, a link is on its way. Press it on this computer within 30 minutes. OpenView waits.".into()));
                 Ok(())
-            })
-            .map(|()| {
-                agreed = None;
-                stamp.clear();
-                tell(Told::Choose);
             }),
-            Ask::NewPassword(p) => c.set_password(&p).map(|m| {
+            Ask::NewPassword(p, current) => c.set_password(&p, &current).map(|m| {
+                tell(Told::Changed);
                 tell(Told::Message(m));
             }),
             Ask::Wipe(data) => c.push(&data).map(|at| {
@@ -309,11 +472,13 @@ impl App {
         for t in a.told.try_iter() {
             match t {
                 Told::Who(w) => {
-                    if w.is_some() {
-                        self.login[1].clear();
-                        a.need_code = false;
-                    } else {
+                    self.login[1].clear();
+                    a.code.clear();
+                    a.birth.clear();
+                    (a.need_code, a.ticket, a.overview, a.terms) = (None, None, None, false);
+                    if w.is_none() {
                         a.two = TwoStep::default();
+                        (a.choose, a.change) = (false, None);
                     }
                     a.email = w;
                 }
@@ -321,8 +486,17 @@ impl App {
                 Told::Settings(v) => settings = Some(v),
                 Told::Wanted(w) => a.wanted = w,
                 Told::Providers(g, h, two) => a.providers = Some((g, h, two)),
-                Told::NeedCode => a.need_code = true,
+                Told::NeedCode(mail) => a.need_code = Some(mail),
                 Told::Two(two) => a.two = two,
+                Told::Ticket(t) => a.ticket = Some((self.login[0].trim().to_string(), t)),
+                Told::Overview(o) => a.overview = Some(o),
+                Told::Changed => {
+                    (a.change, a.choose) = (None, false);
+                    a.proof.clear();
+                    a.code.clear();
+                    a.current.clear();
+                    self.login[1].clear();
+                }
                 Told::Choose => {
                     a.choose = true;
                     self.account_open = true;
@@ -379,7 +553,7 @@ impl App {
     pub(super) fn account_window(&mut self, _ctx: &egui::Context) {
         if self.account_open {
             self.account_open = false;
-            let choose = self.account.as_ref().is_some_and(|a| a.choose);
+            let choose = self.account.as_ref().is_some_and(|a| a.choose || a.change.is_some());
             self.settings = Some(if choose { crate::app::settings::SECURITY } else { crate::app::settings::ACCOUNT });
         }
     }
@@ -431,8 +605,9 @@ impl App {
     fn account_actions(&mut self, ui: &mut egui::Ui) {
         let Some(a) = &mut self.account else { return };
         ui.horizontal_wrapped(|ui| {
-            if ui.button(format!("{}  Delete account", icon::TRASH)).on_hover_text("Opens a mail that asks us to delete the account and its data").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("mailto:support@360framed.com?subject=Delete%20my%20OpenView%20account"));
+            if ui.button(format!("{}  Delete account", icon::TRASH)).on_hover_text("Deletes the account and its data after 30 days").clicked() {
+                a.begin(Change::Delete);
+                self.account_open = true;
             }
             if ui.button(format!("{}  Sign out", icon::SIGN_OUT)).on_hover_text("Your settings stay on this device").clicked() {
                 let _ = a.ask.send(Ask::SignOut);
@@ -457,57 +632,40 @@ impl App {
         });
     }
 
-    /// Two-step sign-in with an authenticator app, where the server has it.
+    /// Two-step sign-in with an authenticator app or codes by mail.
     pub(super) fn two_step_body(&mut self, ui: &mut egui::Ui) {
         let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
             ui.label("Sign in first, on the Account page.");
             return;
         };
-        match a.providers {
-            None => {
-                a.providers = Some((false, false, false));
-                let _ = a.ask.send(Ask::Providers);
-                return;
-            }
-            Some((_, _, false)) => {
-                ui.label("Arrives when accounts move to your own server.");
-                return;
-            }
-            _ => {}
-        }
-        let Some(on) = a.two.on else {
-            a.two.on = Some(false);
-            let _ = a.ask.send(Ask::TwoStep(Step::Look));
-            return;
-        };
+        let step = a.look().step;
         // Each stage of switching it on or off comes in as the next.
+        let changing = matches!(a.change, Some(Change::App | Change::Mail | Change::MailOff));
         let stage = match () {
+            () if changing => 4,
+            () if !a.two.secret.is_empty() => 1,
             () if !a.two.backup.is_empty() => 2,
-            () if on => 3,
-            () if a.two.secret.is_empty() => 0,
-            () => 1,
+            () if !step.is_empty() => 3,
+            () => 0,
         };
         let turn = motion::Page::start(ui, "two-step", stage);
         if !a.two.backup.is_empty() {
-            ui.label("Keep these backup codes somewhere safe. Each works once, and they are not shown again.");
+            ui.label("Keep these backup codes somewhere safe. Each works once in place of a code, and they are not shown again.");
             let mut all = a.two.backup.join("\n");
-            ui.add(egui::TextEdit::multiline(&mut all).font(mono(13.0)).desired_rows(8));
-        }
-        let code_box = |ui: &mut egui::Ui, code: &mut String| ui.add(egui::TextEdit::singleline(code).hint_text("6-digit code").desired_width(120.0));
-        if on {
-            ui.label(format!("{}  On. Signing in asks for a code from your authenticator app.", icon::SHIELD_CHECK));
+            ui.add(egui::TextEdit::multiline(&mut all).font(mono(13.0)).desired_rows(10));
             ui.horizontal(|ui| {
-                code_box(ui, &mut a.code);
-                if ui.add_enabled(!a.code.is_empty(), egui::Button::new("Switch off")).clicked() {
-                    let _ = a.ask.send(Ask::TwoStep(Step::Off(std::mem::take(&mut a.code))));
+                if ui.button(format!("{}  Copy codes", icon::COPY)).clicked() {
+                    ui.ctx().copy_text(all);
+                }
+                if ui.button("I kept them").clicked() {
+                    a.two.backup.clear();
                 }
             });
-        } else if a.two.secret.is_empty() {
-            ui.label("Off. A code from an authenticator app keeps others out, even with your password.");
-            if ui.button(format!("{}  Switch on", icon::SHIELD_CHECK)).clicked() {
-                let _ = a.ask.send(Ask::TwoStep(Step::Start));
-            }
-        } else {
+        }
+        let code_box = |ui: &mut egui::Ui, code: &mut String| ui.add(egui::TextEdit::singleline(code).hint_text("6-digit code").desired_width(120.0));
+        if changing {
+            a.change_form(ui);
+        } else if !a.two.secret.is_empty() {
             ui.label("In your authenticator app, add an account by key and type this one:");
             ui.add(egui::Label::new(RichText::new(&a.two.secret).font(mono(15.0))).selectable(true));
             if ui.button(format!("{}  Copy key", icon::COPY)).clicked() {
@@ -515,12 +673,73 @@ impl App {
             }
             ui.horizontal(|ui| {
                 code_box(ui, &mut a.code);
-                if ui.add_enabled(a.code.len() >= 6, egui::Button::new("Confirm")).clicked() {
-                    let _ = a.ask.send(Ask::TwoStep(Step::Confirm(std::mem::take(&mut a.code))));
+                if ui.add_enabled(a.code.trim().len() >= 6, egui::Button::new("Confirm")).clicked() {
+                    let _ = a.ask.send(Ask::Confirm(std::mem::take(&mut a.code)));
+                }
+            });
+        } else if step == "app" {
+            ui.label(format!("{}  On. Signing in asks for a code from your authenticator app.", icon::SHIELD_CHECK));
+            ui.horizontal(|ui| {
+                code_box(ui, &mut a.code);
+                if ui.add_enabled(!a.code.is_empty(), egui::Button::new("Switch off")).clicked() {
+                    let _ = a.ask.send(Ask::Off(std::mem::take(&mut a.code)));
+                }
+            });
+        } else {
+            ui.label(if step == "mail" { "On. Signing in with your password asks for a code from your mail. An authenticator app is safer." } else { "Off. A second code keeps others out, even with your password." });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(format!("{}  Use an authenticator app", icon::SHIELD_CHECK)).clicked() {
+                    a.begin(Change::App);
+                }
+                let (label, change) = if step == "mail" { ("Switch off", Change::MailOff) } else { ("Use codes by mail", Change::Mail) };
+                if ui.button(label).clicked() {
+                    a.begin(change);
                 }
             });
         }
         turn.end(ui);
+    }
+
+    /// The address, every device, and the end of the account.
+    pub(super) fn owner_body(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
+            ui.label("Sign in first, on the Account page.");
+            return;
+        };
+        if matches!(a.change, Some(Change::Email(_) | Change::Delete)) {
+            a.change_form(ui);
+            return;
+        }
+        ui.label(a.email.as_deref().unwrap_or_default());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("{}  Change address", icon::ENVELOPE)).clicked() {
+                a.begin(Change::Email(String::new()));
+            }
+            if ui.button(format!("{}  Sign out everywhere", icon::SIGN_OUT)).on_hover_text("Also on this device. Your settings stay on each").clicked() {
+                let _ = a.ask.send(Ask::SignOutEverywhere);
+            }
+            if ui.button(format!("{}  Delete account", icon::TRASH)).clicked() {
+                a.begin(Change::Delete);
+            }
+        });
+    }
+
+    /// The last ten sign-ins.
+    pub(super) fn recent_body(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.account.as_mut().filter(|a| a.email.is_some()) else {
+            ui.label("Sign in first, on the Account page.");
+            return;
+        };
+        let recent = a.look().recent;
+        if recent.is_empty() {
+            ui.label("None yet.");
+        }
+        for r in &recent {
+            let at = chrono::DateTime::from_timestamp(r.at, 0).map(|t| t.with_timezone(&chrono::Local).format("%-d %b %Y, %H:%M").to_string()).unwrap_or_default();
+            ui.label(format!("{at}  {}", r.device));
+            ui.label(RichText::new(format!("With {} from network {}", r.how, r.place)).size(12.0).color(ui.visuals().weak_text_color()));
+        }
+        ui.label(RichText::new("Not you? Change the password: that signs out every other device.").size(12.0));
     }
 
     /// Change the password, or choose one after following a reset link.
@@ -530,19 +749,24 @@ impl App {
             return;
         };
         ui.label(if a.choose { "Type your new password" } else { "Change password" });
+        let eye_id = egui::Id::unique("show-password");
+        let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
+        let ask_current = !a.choose && a.look().password;
+        if ask_current {
+            ui.add(egui::TextEdit::singleline(&mut a.current).hint_text("Password now").password(!shown).desired_width(200.0));
+        }
         ui.horizontal_wrapped(|ui| {
-            let eye_id = egui::Id::unique("show-password");
-            let shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
-            ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (8 or more)").password(!shown).desired_width(200.0));
+            ui.add(egui::TextEdit::singleline(&mut self.login[1]).hint_text("New password (10 or more)").password(!shown).desired_width(200.0));
             if kit::name(ui.button(if shown { icon::EYE_SLASH } else { icon::EYE }), "Show or hide the password").on_hover_text("Show or hide the password").clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(eye_id, !shown));
             }
-            if ui.add_enabled(self.login[1].len() >= 8, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
-                let _ = a.ask.send(Ask::NewPassword(std::mem::take(&mut self.login[1])));
-                a.choose = false;
+            let ready = self.login[1].chars().count() >= NEW_PASSWORD && !(ask_current && a.current.is_empty());
+            if ui.add_enabled(ready, egui::Button::new(format!("{}  Save", icon::KEY))).clicked() {
+                // Kept in the box until the server takes it, so a refused one can be mended.
+                let _ = a.ask.send(Ask::NewPassword(self.login[1].clone(), a.current.clone()));
             }
         });
-        motion::reveal(ui, "account-message", !a.message.is_empty(), |ui| {
+        motion::reveal(ui, "account-message", !a.message.is_empty() && a.change.is_none(), |ui| {
             ui.label(RichText::new(&a.message).size(12.0));
         });
     }
@@ -580,35 +804,59 @@ impl App {
             (google, "google", &google_mark, "Continue with Google", Color32::WHITE, Color32::from_rgb(31, 31, 31)),
             (github, "github", &github_mark, "Continue with GitHub", Color32::from_rgb(36, 41, 47), Color32::WHITE),
         ] {
-            let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), if on { Sense::click() } else { Sense::hover() });
-            let down = res.is_pointer_button_down_on() && on;
-            let body = rect;
-            let shade = if down { 0.14 } else if res.hovered() && on { 0.06 } else { 0.0 };
-            let mut p = ui.painter().clone();
+            // Not switched on for this server.
             if !on {
-                p.multiply_opacity(0.45);
+                continue;
             }
+            let (body, res) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            let shade = if res.is_pointer_button_down_on() { 0.14 } else if res.hovered() { 0.06 } else { 0.0 };
+            let p = ui.painter().clone();
             p.rect(body, 8.0, fill.lerp_to_gamma(Color32::GRAY, shade), Stroke::NONE, egui::StrokeKind::Inside);
             let text = p.layout_no_wrap(label.to_string(), bold(14.0), ink);
             let left = body.center().x - (text.size().x + 30.0) / 2.0;
             p.image(mark.id(), Rect::from_min_size(pos2(left, body.center().y - 10.0), vec2(20.0, 20.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             p.galley(pos2(left + 30.0, body.center().y - text.size().y / 2.0), text, ink);
-            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label));
-            if res.on_disabled_hover_text("Not switched on for this app yet").clicked() && on {
+            res.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if res.clicked() {
                 let _ = a.ask.send(Ask::Browser(id));
             }
         }
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new("By continuing you accept the terms and privacy policy, in Settings, Legal.").size(12.0).color(pal.mute));
-            ui.label(RichText::new("or with email").size(12.0).color(pal.mute));
-        });
+        if google || github {
+            ui.vertical_centered(|ui| ui.label(RichText::new("or with email").size(12.0).color(pal.mute)));
+        }
         let field = |ui: &mut egui::Ui, text: &mut String, hint: &str, hide: bool| {
             ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(hide).margin(egui::Margin { left: 12, right: 40, top: 10, bottom: 10 }).background_color(pal.panel2).desired_width(f32::INFINITY))
         };
+        // A code was mailed: only that is asked for.
+        if let Some((email, ticket)) = a.ticket.clone() {
+            ui.label(format!("Type the code we mailed to {email}."));
+            field(ui, &mut a.code, &format!("{}  Code from the mail", icon::SHIELD_CHECK), false);
+            let go = egui::Button::new(RichText::new("Sign in").font(bold(14.0)).color(pal.on)).fill(pal.accent).min_size(vec2(ui.available_width(), 42.0));
+            if ui.vertical_centered_justified(|ui| ui.add_enabled(a.code.trim().len() >= 6, go)).inner.clicked() {
+                a.message = "Signing in".into();
+                let _ = a.ask.send(Ask::SignInByMail(ticket, std::mem::take(&mut a.code)));
+            }
+            ui.horizontal(|ui| {
+                if ui.link("Use my password").clicked() {
+                    a.ticket = None;
+                    a.code.clear();
+                    a.message.clear();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.link("Send another code").clicked() {
+                        let _ = a.ask.send(Ask::MailCode(email));
+                    }
+                });
+            });
+            motion::reveal(ui, "sign-in-message", !a.message.is_empty(), |ui| {
+                ui.label(RichText::new(&a.message).size(12.5));
+            });
+            return;
+        }
         field(ui, &mut self.login[0], &format!("{}  Email", icon::ENVELOPE), false);
         let eye_id = egui::Id::unique("show-password");
         let mut shown: bool = ui.ctx().data(|d| d.get_temp(eye_id)).unwrap_or(false);
-        let typed = field(ui, &mut self.login[1], &format!("{}  Password (8 or more)", icon::LOCK_SIMPLE), !shown);
+        let typed = field(ui, &mut self.login[1], &format!("{}  Password{}", icon::LOCK_SIMPLE, if creating { " (10 or more)" } else { "" }), !shown);
         let eye = Rect::from_center_size(pos2(typed.rect.right() - 20.0, typed.rect.center().y), vec2(34.0, typed.rect.height()));
         let glyph = if shown { icon::EYE_SLASH } else { icon::EYE };
         let tip = if shown { "Hide the password" } else { "Show the password" };
@@ -616,17 +864,42 @@ impl App {
             shown = !shown;
             ui.ctx().data_mut(|d| d.insert_temp(eye_id, shown));
         }
-        motion::reveal(ui, "sign-in-code", a.need_code, |ui| field(ui, &mut a.code, &format!("{}  6-digit code", icon::SHIELD_CHECK), false));
+        let hint = if a.need_code == Some(true) { "8-digit code from your mail" } else { "6-digit code" };
+        motion::reveal(ui, "sign-in-code", a.need_code.is_some() && !creating, |ui| field(ui, &mut a.code, &format!("{}  {hint}", icon::SHIELD_CHECK), false));
+        if creating {
+            field(ui, &mut a.birth, &format!("{}  Birth date: year-month-day", icon::CALENDAR_BLANK), false);
+            ui.label(RichText::new("We check that you are 18 or older. The date is not stored.").size(12.0).color(pal.mute));
+            ui.horizontal_wrapped(|ui| {
+                motion::check(ui, &mut a.terms, "I accept the terms of use");
+                if ui.link("Read them").clicked() {
+                    if TERMS_URL.starts_with("https://") {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(TERMS_URL));
+                    } else {
+                        a.message = "They are in Settings, Legal.".into();
+                    }
+                }
+            });
+        }
         let mail = self.login[0].contains('@');
-        let ready = mail && self.login[1].len() >= 8;
+        let adult = cloud::adult(&a.birth, chrono::Utc::now().date_naive());
+        let ready = mail
+            && if creating {
+                self.login[1].chars().count() >= NEW_PASSWORD && adult.is_some() && a.terms && !a.young
+            } else {
+                !self.login[1].is_empty()
+            };
         let (email, password) = (self.login[0].trim().to_string(), self.login[1].clone());
         let label = if creating { "Create account" } else { "Sign in" };
         let go = egui::Button::new(RichText::new(label).font(bold(14.0)).color(pal.on)).fill(pal.accent).min_size(vec2(ui.available_width(), 42.0));
         let go = ui.vertical_centered_justified(|ui| ui.add_enabled(ready, go)).inner;
         if go.clicked() {
-            if creating {
+            if creating && adult == Some(false) {
+                a.young = true;
+                a.birth.clear();
+                a.message = "You must be 18 or older to have an account. OpenView works without one.".into();
+            } else if creating {
                 a.message = "Creating your account".into();
-                let _ = a.ask.send(Ask::SignUp(email.clone(), password));
+                let _ = a.ask.send(Ask::SignUp(email.clone(), password, a.birth.clone()));
             } else {
                 a.message = "Signing in".into();
                 let _ = a.ask.send(Ask::SignIn(email.clone(), password, std::mem::take(&mut a.code)));
@@ -637,6 +910,11 @@ impl App {
                 creating = !creating;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !creating && ui.add_enabled(mail, egui::Link::new("Mail me a code")).on_hover_text("Signs you in without the password").clicked() {
+                    a.message = "Sending a code".into();
+                    a.code.clear();
+                    let _ = a.ask.send(Ask::MailCode(email.clone()));
+                }
                 if ui.add_enabled(mail, egui::Link::new("Forgot password")).on_hover_text("Sends a reset link to the email above").clicked() {
                     a.message = "Sending a reset link".into();
                     let _ = a.ask.send(Ask::Recover(email));
