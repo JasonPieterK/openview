@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Accounts: sign in with a code by mail; two-step sign-in with codes by mail; the last ten sign-ins and a mail about a new device; sign out everywhere; change your address, with 7 days to undo; delete the account, with 30 days to change your mind.
+- New accounts are for people of 18 and older. The birth date is asked once and not stored. New passwords have 10 characters or more.
 - Wide symbol picker with a chart preview; wide Indicators with a short description and preview; a live chart under short Settings pages.
 - Layout menu: one, two or four charts and saved layouts as picture tiles. Multi-chart is back.
 - The empty positions panel folds to its tab row; an empty Closed tab says why.
