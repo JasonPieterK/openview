@@ -1,0 +1,26 @@
+<?php
+// Passwords people pick most, as the word they are built on. `common_password` in lib.php takes
+// off digits and signs at both ends and undoes swaps such as 0 for o before it looks here.
+return array_flip(explode(' ', 'password passwort passwords passwd pass mypassword yourpassword newpassword thepassword '
+    . 'passwordpassword passpass changeme changemenow letmein letmeinnow welcome welcomeback welcomehome qwerty qwertz '
+    . 'azerty qwertyuiop qwertyuio qwertyui qwertzuiop azertyuiop asdfghjkl asdfghjk asdfgh asdf zxcvbnm zxcvbn zxcv '
+    . 'qwertyqwerty qazwsx qazwsxedc qazwsxedcrfv zaqwsx zaqxsw qweasdzxc qweasd qweqwe asdasd asdasdasd qwerasdf '
+    . 'qwerasdfzxcv poiuytrewq lkjhgfdsa mnbvcxz abc abcabc abcabcabc abcd abcdef abcdefg abcdefgh abcdefghi '
+    . 'abcdefghij abcdefghijk abcdefghijkl abcdefghijklm abcdefghijklmnopqrstuvwxyz iloveyou iloveyoubaby iloveyousomuch '
+    . 'iloveme ilovegod iloveyouforever loveyou lovelove loveme princess sunshine football baseball basketball '
+    . 'volleyball softball soccer hockey superman batman spiderman ironman pokemon starwars dragon dragonball master '
+    . 'monkey shadow jordan michael michelle jennifer jessica ashley daniel charlie thomas andrew anthony alexander '
+    . 'christopher elizabeth samantha stephanie victoria nicole matthew joshua robert william benjamin jonathan '
+    . 'computer internet samsung samsunggalaxy google googlegoogle facebook youtube instagram whatsapp microsoft windows '
+    . 'android apple iphone minecraft fortnite roblox playstation nintendo admin administrator adminadmin root rootroot '
+    . 'superuser user username login loginlogin guest test testtest testing testtesttest testpassword temp temporary '
+    . 'default secret secretsecret topsecret mysecret supersecret trustno whatever nothing blink blinkblink freedom '
+    . 'chocolate butterfly cheesecake strawberry blueberry hello hellohello helloworld hellokitty goodluck goodmorning '
+    . 'goodbye summer winter spring autumn january february september october november december monday friday saturday '
+    . 'sunday liverpool arsenal chelsea barcelona realmadrid juventus manchester manchesterunited manutd newyork '
+    . 'losangeles california indonesia jakarta bandung surabaya merdeka garuda bismillah alhamdulillah sayang '
+    . 'sayangku akusayangkamu cintaku rahasia katasandi kata sandi sandiku ganteng cantik anjing kucing bitcoin ethereum '
+    . 'metatrader metatraderfive trading trader forex forextrader goldtrader openview openviewapp money moneymoney '
+    . 'business company access accessdenied letmeinplease opensesame jesus jesuschrist jesusloves jesusislord godisgood '
+    . 'family mother father mommy daddy babygirl babyboy lovely beautiful angel angels friends forever friendsforever '
+    . 'bestfriend familyfirst qwe qwer qwert asd zxc aaaaaa'));
